@@ -302,6 +302,29 @@ try {
     false,'Guest mute toggles without affecting shared play state');
   assert(await host.evaluate(()=>!document.querySelector('#player').paused),
     'Guest mute/unmute must never pause the host');
+  // Ten real pointer cycles exercise the nested icon hit target and every
+  // toggle in both directions, including recovery during ordinary playback.
+  const mute=guest.locator('#muteBtn');
+  const priorVolume=await guest.evaluate(()=>window.MarmaladeAddonBridge.state.volumePercent);
+  for(let pass=1;pass<=10;pass++){
+    for(const muted of [true,false]){
+      await guest.locator('#dropZone').evaluate(stage=>stage.classList.add('controls-visible'));
+      await mute.locator('svg').click();
+      await guest.waitForFunction(({muted,priorVolume})=>{
+        const s=window.MarmaladeAddonBridge.state,v=document.querySelector('#player'),b=document.querySelector('#muteBtn');
+        if(s.soundMuted!==muted||s.volumePercent!==priorVolume||b.getAttribute('aria-pressed')!==String(muted)||b.getAttribute('aria-label')!==(muted?'Unmute':'Mute'))return false;
+        return muted ? v.muted&&(!s.guestAudioGain||Math.abs(s.guestAudioGain.gain.value)<.001)
+          : !s.audioUnlockRequired&&(!v.muted||(s.guestAudioFallback&&s.guestAudioContext?.state==='running'&&s.guestAudioGain?.gain.value>0));
+      },{muted,priorVolume},{timeout:2500});
+      assert(await host.evaluate(()=>!document.querySelector('#player').paused),'Mute must never toggle shared transport');
+    }
+    console.log('PASS actual nested-icon mute/unmute cycle',pass);
+  }
+  await guest.locator('#volume').evaluate(input=>{input.value='0';input.dispatchEvent(new Event('input',{bubbles:true}));});
+  await guest.locator('#dropZone').evaluate(stage=>stage.classList.add('controls-visible'));
+  await mute.locator('svg').click();
+  await guest.waitForFunction(()=>{const s=window.MarmaladeAddonBridge.state;return !s.soundMuted&&s.volumePercent>0;});
+  await guest.locator('#volume').evaluate((input,level)=>{input.value=String(level);input.dispatchEvent(new Event('input',{bubbles:true}));},priorVolume);
   console.log('PASS guest mute and all non-play controls preserve host playback');
   // The host can choose to monitor a separately decoded file delayed to
   // guest presentation time without changing the transmitted video source.
@@ -427,6 +450,29 @@ try {
   console.log('1080p native pixel detail',JSON.stringify({psnr,edgeRetention}));
   assert(psnr>=25&&edgeRetention>=.80,'1080p must retain actual fine detail, not just decoded dimensions');
   console.log('PASS real 1080p delivery at 24fps target',JSON.stringify(result1080));
+  // Ten successive actual decoded-picture windows, not ten label checks.
+  // The static detail patch is compared at native pixel scale on both ends.
+  const pictureSample=()=>guest.locator('#player').evaluate(v=>{
+    const q=v.getVideoPlaybackQuality(),c=document.createElement('canvas');
+    c.width=24;c.height=16;const ctx=c.getContext('2d',{willReadFrequently:true});
+    ctx.drawImage(v,0,0,24,16);const pixel=Array.from(ctx.getImageData(12,8,1,1).data);
+    return {at:performance.now(),frames:q.totalVideoFrames-q.droppedVideoFrames,dropped:q.droppedVideoFrames,width:v.videoWidth,height:v.videoHeight,pixel,paused:v.paused};
+  });
+  let previousPicture=await pictureSample();
+  for(let pass=1;pass<=10;pass++){
+    await guest.waitForTimeout(1500);
+    const picture=await pictureSample(),actualFps=(picture.frames-previousPicture.frames)*1000/(picture.at-previousPicture.at);
+    const actual=await detail(guest);
+    const error=reference.reduce((sum,v,i)=>sum+(v-actual[i])**2,0)/reference.length;
+    const detailPsnr=10*Math.log10(255**2/Math.max(.000001,error));
+    const retention=edge(actual)/Math.max(1,edge(reference));
+    console.log('1080p sustained picture pass',pass,JSON.stringify({actualFps,detailPsnr,retention,...picture}));
+    assert(!picture.paused&&picture.width>=1920&&picture.height>=1080,'Full-HD must remain decoded throughout pass '+pass);
+    assert(picture.pixel[0]>125&&picture.pixel[0]>picture.pixel[1]*2,'No black/corrupt frame in pass '+pass);
+    assert(actualFps>=21,'Sustained playback must approach source 24 fps in pass '+pass);
+    assert(detailPsnr>=25&&retention>=.80,'Native-pixel detail must remain crisp in pass '+pass);
+    previousPicture=picture;
+  }
   // The optional delayed monitor must not overlay a healthy movie by default:
   // some browsers render a second video playback head as solid black.
   const defaultSync=await host.locator('#hostSyncMode').inputValue();

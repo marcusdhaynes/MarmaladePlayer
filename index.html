@@ -1498,12 +1498,12 @@ body.native-pip-active.floating-overlay-active .stage.pip-interactive .subtitle-
     { id: '360', height: 360, bitrate: 520000, fps: 24 },
     { id: '480', height: 480, bitrate: 950000, fps: 24 },
     { id: '540', height: 540, bitrate: 1200000, fps: 24 },
-    { id: '720', height: 720, bitrate: 3500000, fps: 24 },
-    { id: '1080', height: 1080, bitrate: 6000000, fps: 24 },
+    { id: '720', height: 720, bitrate: 5000000, fps: 24 },
+    { id: '1080', height: 1080, bitrate: 10000000, fps: 24 },
   ];
   // Allow a single 1080p movie to retain motion detail without starving the
   // encoder. This is a ceiling; WebRTC still honors actual congestion.
-  const MAX_TOTAL_VIDEO_BPS = isMobile ? 6500000 : 12000000;
+  const MAX_TOTAL_VIDEO_BPS = isMobile ? 12000000 : 24000000;
   // Start each guest at the best available picture by default.
   // Never upscale a lower-resolution source; recommendedLevel clamps to it.
   const DEFAULT_LEVEL = '1080';
@@ -4236,7 +4236,7 @@ body.native-pip-active.floating-overlay-active .stage.pip-interactive .subtitle-
       if(!outbound)return;
       const previous=entry.previousEncoderStats;
       const measured={at:now,frames:outbound.framesEncoded||0,
-        seconds:outbound.totalEncodeTime||0};
+        seconds:outbound.totalEncodeTime||0,qpSum:outbound.qpSum};
       entry.previousEncoderStats=measured;
       const secs=previous?Math.max(.01,(now-previous.at)/1000):0;
       const fps=secs?Math.max(0,(measured.frames-previous.frames)/secs):0;
@@ -4257,7 +4257,8 @@ body.native-pip-active.floating-overlay-active .stage.pip-interactive .subtitle-
       // A static shot need not spend the maximum bitrate. Only actual
       // congestion, under-resolution, or reported loss throttles bulk traffic.
       if(!media.paused&&previous&&secs>=1.4){
-        const pressure=loss>.015||networkLimited||(undersized&&outbound.qualityLimitationReason!=='cpu');
+        const pressure=loss>.015||networkLimited||undersized||fps<21||
+          !!entry.lastHealth?.freezes||!!entry.lastHealth?.stalls;
         entry.liveTransferHealth={at:now,pressure,healthy:!pressure&&fps>=21&&!undersized,local:rtt<.015};
       }
       // First preserve 720p/1080p and their true frame size. If the
@@ -4305,8 +4306,10 @@ body.native-pip-active.floating-overlay-active .stage.pip-interactive .subtitle-
         // substantial unused headroom, relax the app ceiling conservatively.
         // Never push harder into already lossy or congested Wi-Fi.
         if(healthy && outgoingCapacity>target*1.35 &&
-           outbound.qualityLimitationReason==='bandwidth' &&
-           (outbound.frameHeight||0)<height*.85) {
+           (outbound.qualityLimitationReason==='bandwidth'||
+             (frameDelta>0&&previous&&Number.isFinite(outbound.qpSum)&&Number.isFinite(previous.qpSum)&&
+              (outbound.qpSum-previous.qpSum)/frameDelta>35)) &&
+           (outbound.qualityLimitationReason==='bandwidth'||outbound.frameHeight>=targetHeight*.95)) {
           const step=outgoingCapacity>target*1.8?.12:.08;
           entry.highHeadroomFactor=Math.min(allowance,
             Math.round(((entry.highHeadroomFactor||1)+step)*100)/100);
@@ -5646,7 +5649,13 @@ body.native-pip-active.floating-overlay-active .stage.pip-interactive .subtitle-
     el.volume.value = String(state.volumePercent);
     el.volume.setAttribute('aria-valuetext',state.volumePercent+' percent'+(state.soundMuted?', muted':''));
     const silent = state.soundMuted || level === 0;
-    el.mute.innerHTML = silent ? MUTED_ICON : SPEAKER_ICON;
+    // Keep the hit target stable during document-level audio recovery and
+    // pointerdown/up. Replacing the SVG on every applyVolume() can retarget
+    // the click to the stage before the button receives it.
+    if(el.mute.dataset.personalMuted!==String(silent)){
+      el.mute.innerHTML = silent ? MUTED_ICON : SPEAKER_ICON;
+      el.mute.dataset.personalMuted=String(silent);
+    }
     el.mute.setAttribute('aria-label',silent ? 'Unmute' : 'Mute');
     el.mute.setAttribute('aria-pressed',String(silent));
     el.mute.title = silent ? 'Unmute' : 'Mute';
@@ -6089,6 +6098,8 @@ body.native-pip-active.floating-overlay-active .stage.pip-interactive .subtitle-
   }
   function onGuestGesture(event){
     if(event?.isTrusted===false)return;
+    // The mute button owns its gesture; do not run recovery before its toggle.
+    if(event?.target instanceof Element&&event.target.closest('#muteBtn'))return;
     if(state.role==='host'&&state.source&&state.source!=='screen'){
       if(state.audioContext||state.volumePercent>100||(!(media.captureStream||media.mozCaptureStream)&&['file','native'].includes(state.source)))
         void ensureAudioPlayback().catch(()=>{});
@@ -7740,14 +7751,26 @@ body.native-pip-active.floating-overlay-active .stage.pip-interactive .subtitle-
   $('audioEqReset').addEventListener('click',()=>{eqMode='flat';eqBands=EQ_PRESETS.flat.slice();commitEq();});
   el.mute.addEventListener('click', event => {
     event.stopPropagation();
-    state.soundMuted = state.volumePercent>0&&!state.soundMuted;
-    if (!state.soundMuted && !state.volumePercent) state.volumePercent = Math.min(volumeMax,Math.round(state.lastVolume*100/volumeStep)*volumeStep||100);
+    // The button toggles the user's effective personal mute, not the video
+    // element's internal autoplay/relay mute (which can be true while audible).
+    const wasSilent=state.soundMuted||state.volumePercent===0;
+    state.soundMuted=!wasSilent;
+    if(wasSilent&&state.volumePercent===0){
+      state.volumePercent=Math.min(volumeMax,Math.max(volumeStep,
+        Math.round((Number(state.lastVolume)||1)*100/volumeStep)*volumeStep));
+      state.lastVolume=state.volumePercent/100;
+    }
     applyVolume();
-    // Unmuting cannot be treated as Play: keep the current transport
-    // state untouched even when the browser still needs an audio gesture.
-    // Host audio processing may need to resume for boosted local volume.
     rememberPreference('volume-level',state.volumePercent);
-    if(!state.soundMuted){if(state.role==='guest'){primeGuestAudioFromGesture(true);recoverGuestSound();}else if(state.audioContext||state.volumePercent>100)void ensureAudioPlayback().catch(()=>{});}
+    if(state.soundMuted)return;
+    // Recover only audio, in this trusted click. Never issue a transport command.
+    if(state.role==='guest'&&state.source==='remote'){
+      primeGuestAudioFromGesture(true);
+      if(state.audioContext?.state==='suspended')void state.audioContext.resume().then(recoverGuestSound).catch(()=>{});
+      recoverGuestSound();
+    }else if(state.audioContext||state.volumePercent>100||state.hostMonitorActive){
+      void ensureAudioPlayback().then(()=>applyVolume()).catch(()=>{});
+    }
   });
   el.qualitySelect.addEventListener('change', () => {
     if (state.role !== 'guest') return;
