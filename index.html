@@ -4044,11 +4044,11 @@ body.native-pip-active.floating-overlay-active .stage.pip-interactive .subtitle-
           // A connected room is only the control channel. Make sure there is
           // actually a movie stream, including when the first capture failed.
           if (!state.outgoing) {
-            if (state.source === 'file' && state.fileReady && !media.paused)
+            if (['file','native'].includes(state.source) && state.fileReady)
               autoStartIfPlaying();
           } else {
             const now = Date.now();
-            if (!entry.call || now - entry.lastMediaRetry >= 14000) callGuest(conn.peer);
+            if ((!entry.call || now - entry.lastMediaRetry >= 14000) && !entry.mediaRetryTimer) callGuest(conn.peer);
           }
         }
         if (data.type === 'transport' && typeof data.action === 'string' &&
@@ -4671,7 +4671,8 @@ body.native-pip-active.floating-overlay-active .stage.pip-interactive .subtitle-
   function callGuest(peerId) {
     if (!state.peer || !state.outgoing || state.source==='hosted') return;
     const entry = state.connections.get(peerId);
-    if (!entry?.conn.open || entry.localMirror) return;
+    if (!entry?.conn.open || entry.localMirror || entry.callStarting) return;
+    entry.callStarting=true;
     // First offer uses reliable base capture; revive painter until the new
     // sender has been replaced with its preferred high-tier track.
     if (state.basePaintIdle && state.basePaint) {
@@ -4694,10 +4695,13 @@ body.native-pip-active.floating-overlay-active .stage.pip-interactive .subtitle-
       const preferred=level.height>STREAM_HEIGHT?getHighVideoTrack(level.height,!!(entry.compatCanvas||entry.captureRescue)):null;
       const firstStream=preferred?.readyState==='live'?
         new MediaStream([preferred,...state.outgoing.getAudioTracks()]):state.outgoing;
-      const call = state.peer.call(peerId, firstStream, {
-        metadata: { mediaId },sdpTransform:preferEfficientVideoCodec
-      });
-      if (!call) { notify('Could not start the media call.'); return; }
+      // On a failed negotiation retry with the browser's native codec order.
+      // The requested resolution remains unchanged; only SDP preference changes.
+      const options={metadata:{mediaId}};
+      if(!entry.mediaFailureCount&&!entry.offerFailureCount)options.sdpTransform=preferEfficientVideoCodec;
+      const call=state.peer.call(peerId,firstStream,options);
+      if(!call)throw Error('PeerJS did not create a media call');
+      entry.offerFailureCount=0;
       entry.call = call;
       entry.applied = '';
       entry.healthy = 0;
@@ -4725,7 +4729,20 @@ body.native-pip-active.floating-overlay-active .stage.pip-interactive .subtitle-
         if(Date.now()-entry.lastMediaRetry>=12000)
           scheduleHostMediaRetry(entry,call,'media-unconfirmed');
       }, 14000);
-    } catch (error) { console.error(error); notify('Unable to establish the video call.'); }
+    } catch (error) {
+      console.error('Unable to establish the video call',error);
+      // A synchronous capture/SDP/signaling failure used to abandon the offer.
+      // Retry independently of the guest's control channel.
+      const failures=entry.offerFailureCount=(entry.offerFailureCount||0)+1;
+      send(entry.conn,{type:'media-retrying',attempt:failures});
+      if(failures<=6&&!entry.mediaRetryTimer){
+        entry.mediaRetryTimer=setTimeout(()=>{
+          entry.mediaRetryTimer=null;
+          if(state.connections.get(peerId)===entry&&entry.conn.open&&!entry.localMirror&&state.outgoing)
+            callGuest(peerId);
+        },Math.min(10000,700*2**(failures-1)));
+      }else notify('Unable to establish the video call. Check connection or relay settings.');
+    }finally{entry.callStarting=false;}
   }
   let hostRecoveryTimer=null,hostRecoveryAttempt=0,hostRecoveryStarted=null,hostRegistrationTimer=null;
   function stopHostRecovery(){
@@ -5011,16 +5028,21 @@ body.native-pip-active.floating-overlay-active .stage.pip-interactive .subtitle-
         connection('Reconnecting video…','error');
         setTimeout(()=>requestMissingMedia('guest-call-closed'),400);
       });
-      call.answer(); // Receive-only call: guest never sends camera or microphone.
+      try{call.answer();}catch(error){
+        console.warn('Guest could not answer media offer',error);
+        try{call.close();}catch{}
+        setTimeout(()=>requestMissingMedia('guest-call-error'),600);
+      } // Receive-only call: guest never sends camera or microphone.
     });
   }
   function requestMissingMedia(reason = 'waiting-for-video') {
     if (state.role !== 'guest' || state.localVerified || !state.guestConn?.open) return;
     const buffered=state.source==='buffered-guest';
-    if((state.bufferedMode&&!buffered)||state.source==='remote')return;
+    if(state.bufferedMode&&!buffered)return;
+    if(state.source==='remote'&&!['guest-call-error','guest-call-closed','no-decoded-video-frames'].includes(reason))return;
     if(buffered&&state.guestCall&&state.guestLiveStream?.getVideoTracks().some(t=>t.readyState==='live'))return;
     const now=performance.now();
-    if (now - state.mediaRequestAt < 3000) return;
+    if (state.mediaRequestAt && now - state.mediaRequestAt < 3000) return;
     state.mediaRequestAt = now;
     send(state.guestConn,{type:'requestmedia',reason});
   }
@@ -5242,8 +5264,9 @@ body.native-pip-active.floating-overlay-active .stage.pip-interactive .subtitle-
         if(recovering)window.MarmaladeRollingBuffer?.announce();
         // If the media connection raced ahead of the data channel, the
         // earlier acknowledgment could not have been transmitted.
-        if (state.source === 'remote' && state.guestCall)
+        if (state.guestCall && state.guestLiveStream?.getTracks().some(t=>t.readyState==='live'))
           send(conn,{type:'media-received',id:state.guestCall.metadata?.mediaId});
+        else if(!state.localVerified&&!state.bufferedMode)requestMissingMedia('control-open');
         sendQualityPreference();
       });
       conn.on('data', (data) => {
@@ -5363,7 +5386,7 @@ body.native-pip-active.floating-overlay-active .stage.pip-interactive .subtitle-
     peer.on('open',()=>{
       if(!activeGuest())return;
       clearTimeout(signalingTimer);signalingTimer=0;signalingAttempt=0;
-      if(state.connecting)connectControl();
+      if(state.connecting&&!state.guestConn)connectControl();
       else if(replacing&&controlRecoveryStarted!==null){
         clearTimeout(state.joinTimeout);state.joinTimeout=null;
         if(!controlRetryTimer)connectControl(true);

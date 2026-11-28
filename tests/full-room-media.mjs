@@ -45,7 +45,7 @@ execFileSync('ffmpeg',['-hide_banner','-loglevel','error','-f','lavfi',
   '-i','sine=frequency=440:sample_rate=48000','-f','lavfi',
   '-i','testsrc2=size=320x180:rate=24',
   '-filter_complex','[0:v][2:v]overlay=24:24:shortest=1[base];color=c=black:s=384x216:r=24,drawgrid=w=12:h=12:t=2:c=white@0.85[detail];[base][detail]overlay=1536:0:shortest=1[v]',
-  '-map','[v]','-map','1:a','-t','70',
+  '-map','[v]','-map','1:a','-t','180',
   '-c:v','libvpx','-deadline','realtime','-cpu-used','5','-crf','24','-b:v','0','-c:a','libopus',
   '-b:a','64k','-shortest','-y',video],{timeout:150000});
 return readFileSync(video);
