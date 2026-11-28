@@ -72,14 +72,14 @@
  const turn=document.createElement('details');
  turn.className='rapid-turn';turn.id='rapidTurn';turn.innerHTML=
    '<summary>VPN / Restricted Network Relay</summary>'+
-   '<p class="rapid-turn-tip">Direct connections are tried automatically. Managed TURN is used when configured by the deployment. Restricted VPNs may need authenticated TURN over TLS/TCP 443. Manual routes are optional.</p>'+
+   '<p class="rapid-turn-tip">Direct connections are tried automatically. A public relay is used when it answers and a direct route is not possible. Add your own TURN credentials for a relay you control. Restricted VPNs may need authenticated TURN over TLS/TCP 443.</p>'+
    '<div class="rapid-turn-fields">'+
    '<label>TURN addresses<input id="rapidTurnUrl" type="text" maxlength="1200" placeholder="turns:relay.example.com:443?transport=tcp"></label>'+
    '<label>Username<input id="rapidTurnUser" type="text" maxlength="200" autocomplete="off" placeholder="Username"></label>'+
    '<label>Password<input id="rapidTurnPassword" type="password" maxlength="300" autocomplete="off" placeholder="Credential"></label>'+
    '<label class="rapid-turn-force"><input id="rapidTurnForce" type="checkbox"> Force relay (VPN only)</label>'+
    '<button id="rapidTurnSave" class="rapid-turn-save" type="button">Apply To Next Connection</button>'+
-   '<p class="rapid-turn-tip" style="grid-column:1/-1" id="rapidTurnStatus" aria-live="polite">Public STUN servers are available. TURN requires real credentials.</p></div>';
+   '<p class="rapid-turn-tip" style="grid-column:1/-1" id="rapidTurnStatus" aria-live="polite">Direct STUN is tried first. A public relay is added only after it allocates an address.</p></div>';
  party.querySelector('#settingsAdvanced')?.appendChild(turn);
  const getSession=k=>{try{return sessionStorage.getItem('marmalade:'+k)||'';}catch{return '';}};
  const putSession=(k,value)=>{try{if(value)sessionStorage.setItem('marmalade:'+k,value);
@@ -105,7 +105,7 @@
    window.MarmaladeConfigureIce?.();
    $('rapidTurnStatus').textContent=url?
      'Relay configured for the next room/guest connection. Reconnect if already online.':
-     'Custom relay cleared. Managed TURN is used if configured; otherwise direct STUN routes only.';
+     'Custom relay cleared. Managed TURN is used if configured; otherwise the probed public relay is used when it answers.';
  });
  const LAST_ROOM_KEY='marmalade:last-joined-room-code';
  const lastJoinedRoom=()=>{
