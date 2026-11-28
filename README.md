@@ -39,7 +39,7 @@ native media-range header fixes; the `.mext` alone cannot patch an older EXE.
 
 ## VPN and restricted-network deployment
 
-Marmaladeum attempts direct ICE connections first. Both host and guest automatically accept managed TURN credentials when a deployment configures the credential endpoint in `relay-config.json`. The checked-in default is `null`: no relay is provisioned by this repository.
+Marmaladeum attempts direct ICE connections first. Before a room opens, it asks each configured TURN server for a relay address and keeps only the servers that answer. The PeerJS cloud hostnames `eu-0.turn.peerjs.com` and `us-0.turn.peerjs.com` do not resolve, so they are not used. A published free relay (`turn.evan-brass.net`, credentials `guest` / `password`, UDP plus TCP and TLS on 443) is the automatic fallback when that probe succeeds. It is one donated server, not a capacity guarantee. Both host and guest also accept managed TURN credentials when a deployment configures the credential endpoint in `relay-config.json`. The checked-in default is `null`.
 
 For production, set `credentialEndpoint` to an HTTPS backend that issues short-lived, rate-limited TURN credentials. It must accept POST with `{"application":"marmaladeum"}`, allow the deployed app origin via CORS, and return:
 
@@ -49,7 +49,7 @@ For production, set `credentialEndpoint` to an HTTPS backend that issues short-l
 
 Replace the example addresses and credentials with the real provider's values; never publish the provider API token or a permanent shared secret. Configure the relay to support TLS on port 443 as well as UDP when available. The app can also accept multiple manual TURN URLs (comma or space separated) under Settings → Party → Advanced on each participant's device.
 
-A valid relay is necessary where VPN/firewall policy prevents direct connections. Even a relay cannot bypass a VPN that blocks its endpoint or all permitted outbound media traffic. No claim of end-to-end VPN compatibility is made until an authenticated relay is provisioned and tested.
+A valid relay is necessary where VPN/firewall policy or symmetric NAT prevents direct connections. The public fallback above is best-effort. For a relay you control, Metered and Cloudflare both have free tiers that require an account; put that provider's short-lived credential URL in `relay-config.json`, or enter the TURN address on each device under Settings → Party → Advanced. Even a relay cannot bypass a VPN that blocks its endpoint or all permitted outbound media traffic.
 
 ## Mini-player and guest audio
 
@@ -59,7 +59,7 @@ Mobile defaults to tap-to-reveal controls, not tap-to-play/pause; the toggle is 
 
 - GitHub Pages hosts only the application files; it is **not** a video relay.
 - [PeerJS](https://peerjs.com/) 1.5.5 is loaded from jsDelivr, and the public PeerJS service handles signaling. The app needs an internet connection.
-- WebRTC sends audio/video directly when a peer-to-peer connection is possible. Some NAT/firewall combinations **require an authenticated TURN relay**, which this zero-configuration version does not provide. The public PeerJS service may also be rate-limited or unavailable.
+- WebRTC sends audio/video directly when a peer-to-peer connection is possible. Some NAT/firewall combinations require TURN. The app probes a free public relay and uses it only if that relay allocates an address. That relay can be down or too small for several HD streams. A guaranteed relay needs a free-tier account (Metered or Cloudflare) configured through `relay-config.json`. The public PeerJS signaling service may also be rate-limited or unavailable.
 - **No app can guarantee zero internet latency.** Actual end-to-end delay depends on devices, encoding, connection quality, and guest bandwidth.
 - **Any format is not possible with a browser decoder alone.** Browser-supported MP4/WebM/media can be played locally; for MKV/AVI and unusual codecs, play them in a desktop video player and use the window/tab-share fallback. Audio for that fallback is OS/browser-dependent.
 - Media is not uploaded to a backend, but WebRTC networking can expose peers' IP addresses to each other and signaling metadata passes through PeerJS. Room codes are not passwords.
