@@ -4903,11 +4903,15 @@ body.native-pip-active.floating-overlay-active .stage.pip-interactive .subtitle-
   async function createRoom(){
     if(!requirePeerJS()||state.connecting)return;
     state.connecting=true;
+    // The room code is part of the active session identity. Publish it before
+    // the relay probe so a typed seek started while ICE is being prepared is
+    // not discarded when the code appears a moment later.
+    const code=previousHostCode()||newCode();
+    state.code=code;
     await prepareManagedRelay();
-    if(!state.connecting||state.role!=='host')return;
+    if(!state.connecting||state.role!=='host'||state.code!==code)return;
     configureIce();
     stopHostRecovery();
-    const code=previousHostCode()||newCode();
     closeConnections();
     state.role='host';state.connecting=true;state.code=code;
     el.createRoom.disabled=true;
