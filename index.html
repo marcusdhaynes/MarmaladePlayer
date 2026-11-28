@@ -2117,7 +2117,8 @@ body.native-pip-active.floating-overlay-active .stage.pip-interactive .subtitle-
     const actual = state.source === 'remote' && Number.isFinite(state.latencyStats?.height) &&
       state.latencyStats.height > 0 ?
       ` · Actually decoding: ${state.latencyStats.height}p` : '';
-    el.qualityHint.textContent = `Recommended: ${rec}p (${basis})${bps} · Selected: ${selected}p${actual}. Quality changes only when you choose it.${extra ? ' · ' + extra : ''}`;
+    const recovering=pictureGuardMinimum&&pictureGuard&&!pictureGuard.hidden?' · Holding last clear picture until '+pictureGuardMinimum+'p is decoded.':'';
+    el.qualityHint.textContent = `Recommended: ${rec}p (${basis})${bps} · Selected: ${selected}p${actual}.${recovering}${extra ? ' · ' + extra : ''}`;
   }
   function sendQualityPreference() {
     if (state.role !== 'guest' || !state.guestConn?.open) return;
@@ -2132,7 +2133,7 @@ body.native-pip-active.floating-overlay-active .stage.pip-interactive .subtitle-
   // Keep a single private last-presented frame during source changes.
   // The canvas is never transmitted, stored on disk or used to judge whether
   // a legitimately dark scene is black. Release only on a presented frame.
-  let pictureGuard=null,pictureGuardAt=0,pictureGuardEpoch=0,pictureGuardSource=null;
+  let pictureGuard=null,pictureGuardAt=0,pictureGuardEpoch=0,pictureGuardSource=null,pictureGuardMinimum=0;
   function rememberGuestPicture(now=performance.now(),force=false){
     if(state.role!=='guest'||!['remote','buffered-guest'].includes(state.source)||media.readyState<2||!media.videoWidth||!media.videoHeight)return false;
     if(pictureGuard&&!pictureGuard.hidden)return false;
@@ -2157,7 +2158,13 @@ body.native-pip-active.floating-overlay-active .stage.pip-interactive .subtitle-
     // Only sample a genuinely presented picture. During a seek or source
     // reset drawImage can already return an empty frame despite readyState.
     if(!pictureGuard||!pictureGuardAt)rememberGuestPicture(performance.now(),true);
-    if(pictureGuard&&pictureGuardAt){pictureGuard.hidden=false;pictureGuardEpoch++;pictureGuardSource=null;}
+    if(pictureGuard&&pictureGuardAt){
+      // Never reveal a low-resolution standby over a previously clear picture.
+      if(state.source==='buffered-guest'){
+        pictureGuardMinimum=Math.min(pictureGuard.height,Number(state.requestedQuality)||1080,Number(state.sourceHeight)||1080);
+      }
+      pictureGuard.hidden=false;pictureGuardEpoch++;pictureGuardSource=null;
+    }
   }
   function armGuestPictureRelease(){
     if(!pictureGuard||pictureGuard.hidden)return;
@@ -2165,13 +2172,18 @@ body.native-pip-active.floating-overlay-active .stage.pip-interactive .subtitle-
     pictureGuardSource=source;
     const release=()=>{
       if(epoch!==pictureGuardEpoch||pictureGuardSource!==source||(media.srcObject||media.getAttribute('src'))!==source||media.readyState<2)return;
-      pictureGuard.hidden=true;pictureGuardSource=null;
+      if(state.source==='remote'&&pictureGuardMinimum>0&&media.videoHeight<pictureGuardMinimum){
+        if(typeof media.requestVideoFrameCallback==='function')media.requestVideoFrameCallback(release);
+        else media.addEventListener('resize',release,{once:true});
+        return;
+      }
+      pictureGuard.hidden=true;pictureGuardSource=null;pictureGuardMinimum=0;
     };
     if(typeof media.requestVideoFrameCallback==='function')media.requestVideoFrameCallback(release);
     else media.addEventListener('loadeddata',release,{once:true});
   }
   function clearGuestPicture(){
-    pictureGuardEpoch++;pictureGuard?.remove();pictureGuard=null;pictureGuardAt=0;pictureGuardSource=null;
+    pictureGuardEpoch++;pictureGuard?.remove();pictureGuard=null;pictureGuardAt=0;pictureGuardSource=null;pictureGuardMinimum=0;
   }
   window.addEventListener('marmalade:media-cleared',clearGuestPicture);
   window.addEventListener('marmalade:video-selected',clearGuestPicture);
@@ -4419,7 +4431,8 @@ body.native-pip-active.floating-overlay-active .stage.pip-interactive .subtitle-
   // Change quality without renegotiating or restarting the movie whenever possible.
   // The guest's own signal applies only to their peer connection.
   async function tuneGuest(entry) {
-    if (!entry?.call || entry.tuning) return;
+    if(!entry?.call)return;
+    if(entry.tuning){entry.retunePending=true;return;}
     const pc = entry.call.peerConnection;
     if (!pc || pc.signalingState === 'closed') return;
     const sender = pc.getSenders?.().find(item => item.track?.kind === 'video');
@@ -4527,6 +4540,8 @@ body.native-pip-active.floating-overlay-active .stage.pip-interactive .subtitle-
       send(entry.conn, { type: 'quality-applied', level: 'limited', message: 'Browser-limited quality; playback continues' });
     } finally {
       entry.tuning = false;
+      // Re-read the current quality after any overlapping sender update.
+      if(entry.retunePending){entry.retunePending=false;entry.applied='';queueMicrotask(()=>void tuneGuest(entry));}
       // Retire unused tier tracks promptly rather than drawing two canvases
       // until the next periodic quality sweep. In-flight senders are guarded.
       refreshCaptureWork();
@@ -4673,7 +4688,12 @@ body.native-pip-active.floating-overlay-active .stage.pip-interactive .subtitle-
       const oldCall=entry.call;
       entry.call=null; // Close superseded calls without triggering their retry handlers.
       try{oldCall?.close();}catch{}
-      const call = state.peer.call(peerId, state.outgoing, {
+      // Start at the selected HD capture rather than negotiating 540p first.
+      const level=levelForGuest(entry);
+      const preferred=level.height>STREAM_HEIGHT?getHighVideoTrack(level.height,!!(entry.compatCanvas||entry.captureRescue)):null;
+      const firstStream=preferred?.readyState==='live'?
+        new MediaStream([preferred,...state.outgoing.getAudioTracks()]):state.outgoing;
+      const call = state.peer.call(peerId, firstStream, {
         metadata: { mediaId },sdpTransform:preferEfficientVideoCodec
       });
       if (!call) { notify('Could not start the media call.'); return; }
@@ -7721,6 +7741,7 @@ body.native-pip-active.floating-overlay-active .stage.pip-interactive .subtitle-
   el.qualitySelect.addEventListener('change', () => {
     if (state.role !== 'guest') return;
     state.requestedQuality = el.qualitySelect.value;
+    if(pictureGuardMinimum)pictureGuardMinimum=Math.min(pictureGuardMinimum,Number(state.requestedQuality)||1080);
     state.userChoseQuality = true;
     rememberPreference('guest-quality',state.requestedQuality);
     state.latencyStats=null;

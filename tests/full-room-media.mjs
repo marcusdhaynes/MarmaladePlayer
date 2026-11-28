@@ -44,7 +44,7 @@ execFileSync('ffmpeg',['-hide_banner','-loglevel','error','-f','lavfi',
   '-i','color=c=red:s=1920x1080:r=24','-f','lavfi',
   '-i','sine=frequency=440:sample_rate=48000','-f','lavfi',
   '-i','testsrc2=size=320x180:rate=24',
-  '-filter_complex','[0:v][2:v]overlay=24:24:shortest=1[v]',
+  '-filter_complex','[0:v][2:v]overlay=24:24:shortest=1[base];color=c=black:s=384x216:r=24,drawgrid=w=12:h=12:t=2:c=white@0.85[detail];[base][detail]overlay=1536:0:shortest=1[v]',
   '-map','[v]','-map','1:a','-t','70',
   '-c:v','libvpx','-deadline','realtime','-cpu-used','5','-crf','24','-b:v','0','-c:a','libopus',
   '-b:a','64k','-shortest','-y',video],{timeout:150000});
@@ -401,6 +401,22 @@ try {
     '1080p selection must decode real full-HD frames, not silently downscale');
   assert(encoder1080.outbound.some(x => x.height >= 1080 && (x.fps || 0) >= 21),
     'Full-HD sender must encode at approximately 24 fps on the local healthy test link');
+  // A native-pixel static fine-detail crop tests sharpness separately from
+  // decoded dimensions. The patch does not depend on the movie timestamp.
+  const detail=page=>page.locator('#player').evaluate(v=>{
+    const c=document.createElement('canvas');c.width=360;c.height=192;
+    const ctx=c.getContext('2d',{willReadFrequently:true});
+    ctx.drawImage(v,1548,12,360,192,0,0,360,192);
+    const d=ctx.getImageData(0,0,360,192).data;
+    return Array.from({length:360*192},(_,i)=>.2126*d[i*4]+.7152*d[i*4+1]+.0722*d[i*4+2]);
+  });
+  const reference=await detail(host),received=await detail(guest);
+  const mse=reference.reduce((sum,v,i)=>sum+(v-received[i])**2,0)/reference.length;
+  const psnr=10*Math.log10(255**2/Math.max(.000001,mse));
+  const edge=values=>values.reduce((sum,v,i)=>sum+(i%360?Math.abs(v-values[i-1]):0),0);
+  const edgeRetention=edge(received)/Math.max(1,edge(reference));
+  console.log('1080p native pixel detail',JSON.stringify({psnr,edgeRetention}));
+  assert(psnr>=25&&edgeRetention>=.80,'1080p must retain actual fine detail, not just decoded dimensions');
   console.log('PASS real 1080p delivery at 24fps target',JSON.stringify(result1080));
   // The optional delayed monitor must not overlay a healthy movie by default:
   // some browsers render a second video playback head as solid black.
@@ -866,6 +882,14 @@ try {
           const s=window.MarmaladeAddonBridge.state;window.__warmCall=s.guestCall;window.__warmControl=s.guestConn;
           window.MarmaladeRollingBuffer.stop(true,'Injected recoverable buffered playback failure');
           if(document.querySelector('#guestPictureGuard')?.hidden!==false)throw Error('Video transition lost its retained picture');
+          const v=document.querySelector('#player');window.__lowQualityExposed=false;
+          const inspect=()=>{
+            const state=window.MarmaladeAddonBridge.state,c=document.querySelector('#guestPictureGuard');
+            if(state.source==='remote'&&v.videoHeight>0&&v.videoHeight<Math.min(state.sourceHeight,Number(state.requestedQuality)||1080)&&c?.hidden)
+              window.__lowQualityExposed=true;
+            if(state.source==='remote')v.requestVideoFrameCallback(inspect);
+          };
+          v.requestVideoFrameCallback(inspect);
         });
         await viewer.waitForFunction(()=>{
           const s=window.MarmaladeAddonBridge.state,v=document.querySelector('#player');
@@ -873,7 +897,8 @@ try {
         },null,{timeout:10000});
         await full('automatic original-quality restoration from live standby',0);
         await viewer.waitForFunction(()=>document.querySelector('#guestPictureGuard')?.hidden===true);
-        console.log('PASS retained picture cleared only after replacement frames',height);
+        assert.equal(await viewer.evaluate(()=>window.__lowQualityExposed),false,'Low-resolution standby must not be exposed after original-quality playback');
+        console.log('PASS retained picture cleared only after qualified replacement frames',height);
         assert.equal(await viewer.evaluate(()=>{const s=window.MarmaladeAddonBridge.state;return s.guestCall===window.__warmCall&&s.guestConn===window.__warmControl;}),true);
         console.log('PASS live standby used temporarily and original-file buffering automatically restored',height);
       }
