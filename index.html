@@ -1234,10 +1234,14 @@ body.native-pip-active.floating-overlay-active .stage.pip-interactive .subtitle-
       if(delay>0){
         const node=ctx.createDelay(.5);nodes.push(node);node.delayTime.value=delay;
       }
+      // A final hard gate follows every filter, compressor, limiter and delay.
+      const outputGate=ctx.createGain();
+      outputGate.gain.value=state.soundMuted||state.volumePercent===0?0:1;
+      nodes.push(outputGate);
       for(let i=0;i<nodes.length;i++)nodes[i].connect(nodes[i+1]||ctx.destination);
       detachPersonalAudio(gain,previous,ctx);
-      gain.connect(nodes[0]||ctx.destination);
-      route={nodes,signature,ctx,source,level,delay};
+      gain.connect(nodes[0]);
+      route={nodes,signature,ctx,source,level,delay,outputGate};
       personalAudioRoutes.set(gain,route);
       if(level)startLeveling(route,gain);
     }catch(error){
@@ -1246,8 +1250,15 @@ body.native-pip-active.floating-overlay-active .stage.pip-interactive .subtitle-
       // If a browser cannot create a processing node, restore the ordinary
       // personal speaker path rather than muting playback.
       detachPersonalAudio(gain,previous,ctx);
-      gain.connect(ctx.destination);
-      personalAudioRoutes.set(gain,{nodes:[],signature,ctx,source});
+      try{
+        const outputGate=ctx.createGain();
+        outputGate.gain.value=state.soundMuted||state.volumePercent===0?0:1;
+        gain.connect(outputGate);outputGate.connect(ctx.destination);
+        personalAudioRoutes.set(gain,{nodes:[outputGate],signature,ctx,source,outputGate});
+      }catch{
+        gain.connect(ctx.destination);
+        personalAudioRoutes.set(gain,{nodes:[],signature,ctx,source});
+      }
       console.debug('Personal audio processing unavailable',error);
     }
   }
@@ -2105,7 +2116,7 @@ body.native-pip-active.floating-overlay-active .stage.pip-interactive .subtitle-
       return;
     }
     if(state.source==='buffered-guest'){
-      el.qualityHint.textContent='Buffered original movie · '+(media.videoHeight?media.videoHeight+'p · ':'')+'180-second forward target · '+(state.guestLiveStream?.getVideoTracks().some(t=>t.readyState==='live')?'Live standby connected.':'Live standby connecting…');
+      el.qualityHint.textContent='Buffered original movie · '+(media.videoHeight?media.videoHeight+'p · ':'')+'180-second forward target · '+(state.guestLiveStream?.getVideoTracks().some(t=>t.readyState==='live')?'Full-quality live stream connected.':'Live stream connecting…');
       return;
     }
     const rec = recommendedLevel(state.recommendation);
@@ -3989,20 +4000,13 @@ body.native-pip-active.floating-overlay-active .stage.pip-interactive .subtitle-
             entry.previousEncoderStats=null;entry.motionRescue=false;
             entry.applied='';
           }
-          // Keep the live call available during original-file playback.
+          // Buffer readiness does not trigger a live track replacement.
           if(state.outgoing&&!entry.localMirror&&!entry.call)callGuest(conn.peer);
-          else {
-            entry.applied='';
-            void tuneAllGuests().then(()=>{if(wasBuffered&&!entry.bufferedFile)issueKeyframe();});
-          }
+          else if(wasBuffered&&!entry.bufferedFile){void tuneAllGuests();issueKeyframe();}
+
         }
         if (data.type === 'buffer-status' && typeof data.ready==='boolean') {
-          const previousReady=entry.bufferReady;
           entry.bufferReady=data.ready;entry.lastBufferReport=performance.now();
-          if(entry.bufferedFile&&previousReady!==data.ready){
-            entry.applied='';
-            void tuneGuest(entry).then(()=>{if(!entry.bufferReady)issueKeyframe();});
-          }
           // Optional coordinated pause, only for seekable buffered sources.
           if((state.source==='hosted'||state.source==='file'||state.source==='native')&&state.strictSync){
             const active=[...state.connections.values()].filter(e=>e.conn.open&&!e.localMirror&&(state.source==='hosted'||e.bufferedFile));
@@ -4112,13 +4116,8 @@ body.native-pip-active.floating-overlay-active .stage.pip-interactive .subtitle-
   }
   function levelForGuest(entry) {
     const available = availableLevels();
-    // The visible original-file picture has priority over hidden standby
-    // encoding. Keep the standby call warm, but restore the chosen live tier
-    // immediately when buffered-file-active becomes false.
-    if(entry.bufferedFile&&entry.bufferReady!==false&&state.allowOriginalBuffer){
-      const standby=available.filter(l=>l.height<=360).at(-1);
-      if(standby)return {...standby,bitrate:Math.min(standby.bitrate,450000),fps:12};
-    }
+    // Original-file buffering supplements live video; it must never
+    // change the viewer's selected live resolution, bitrate or cadence.
     const target = available.find(l => l.id === entry.mode) ||
       available.filter(l => l.height <= Number(entry.mode)).at(-1) || available.at(-1) || LEVELS[2];
     return target; // Fixed until this guest explicitly selects another level.
@@ -4474,7 +4473,7 @@ body.native-pip-active.floating-overlay-active .stage.pip-interactive .subtitle-
       params.encodings[0].maxBitrate = bitrate;
       // Manual capture carries the source cadence. Allow scheduler jitter
       // without a second 24 fps limiter silently dropping legitimate frames.
-      const captureFpsCeiling=entry.bufferedFile&&entry.bufferReady!==false&&state.allowOriginalBuffer?12:30;
+      const captureFpsCeiling=30;
       params.encodings[0].maxFramerate = captureFpsCeiling;
       params.encodings[0].scaleResolutionDownBy = scale;
       // Preserve genuine 720p/1080p on capable networks. The original bug
@@ -4531,7 +4530,7 @@ body.native-pip-active.floating-overlay-active .stage.pip-interactive .subtitle-
           width: Math.round(naturalWidth / (scalingSupported ? scale : 1)),
           height: Math.round(naturalHeight / (scalingSupported ? scale : 1)),
           bitrate, limited: bitrate < current.bitrate,
-          message: entry.bufferedFile&&entry.bufferReady!==false&&state.allowOriginalBuffer?'Original-file playback prioritized; live standby remains connected.':entry.motionRescue
+          message: entry.motionRescue
             ? 'Frame-rate recovery active; the browser may temporarily reduce resolution'
             : scalingSupported ? '' : 'Resolution scaling unsupported by this browser; selected quality is a target' });
       }
@@ -5593,6 +5592,15 @@ body.native-pip-active.floating-overlay-active .stage.pip-interactive .subtitle-
     applyVolume();
     return true;
   }
+  function setPersonalParam(param,ctx,value,hard=false){
+    if(!param||!ctx||ctx.state==='closed')return;
+    const now=ctx.currentTime;
+    try{
+      param.cancelScheduledValues(now);
+      if(hard){param.setValueAtTime(value,now);param.value=value;}
+      else param.setTargetAtTime(value,now,.012);
+    }catch{try{param.value=value;}catch{}}
+  }
   function applyVolume() {
     const level = state.soundMuted ? 0 : state.volumePercent / 100;
     // Crossing 100% toggles the personal safety ceiling. The route signature
@@ -5607,13 +5615,16 @@ body.native-pip-active.floating-overlay-active .stage.pip-interactive .subtitle-
     // Discard buffered personal sound on mute rather than playing its tail.
     if(hardMute&&!state.personalDelayMuted)flushPersonalDelay();
     state.personalDelayMuted=hardMute;
+    for(const gain of [state.speakerGain,state.guestAudioGain,hostMonitorAudioGain]){
+      const route=gain&&personalAudioRoutes.get(gain);
+      if(route?.outputGate)setPersonalParam(route.outputGate.gain,route.ctx,hardMute?0:1,true);
+    }
     const isolatedHostAudio=state.role==='host'&&['file','native'].includes(state.source)&&state.audioDestination&&state.audioContext?.state==='running';
     media.muted = (!isolatedHostAudio&&hardMute) || (state.guestAudioFallback&&state.guestAudioContext?.state==='running') || (state.role==='guest'&&state.source==='remote'&&state.audioUnlockRequired);
     if(state.guestAudioGain && state.guestAudioContext){
       try{
         const ctx=state.guestAudioContext;
-        state.guestAudioGain.gain.setTargetAtTime(
-          hardMute?0:level,ctx.currentTime,.012);
+        setPersonalParam(state.guestAudioGain.gain,ctx,hardMute?0:level,hardMute);
       }catch{}
     }
     // An optional host-only monitor renders a delayed copy. It does NOT
@@ -5622,9 +5633,8 @@ body.native-pip-active.floating-overlay-active .stage.pip-interactive .subtitle-
     const mirror=state.role==='host' && state.hostMonitorActive;
     try { media.volume = isolatedHostAudio ? 1 : mirror ? 0 : state.speakerGain ? 1 : Math.min(1,level); } catch {}
     if (state.speakerGain) {
-      const now = state.audioContext.currentTime;
-      state.speakerGain.gain.cancelScheduledValues(now);
-      state.speakerGain.gain.setTargetAtTime(hardMute || mirror || state.guestAudioFallback ? 0 : level, now,.012);
+      const silent=hardMute||mirror||state.guestAudioFallback;
+      setPersonalParam(state.speakerGain.gain,state.audioContext,silent?0:level,silent);
     }
     const monitor=$('hostMonitor');
     if(monitor){
@@ -5639,6 +5649,7 @@ body.native-pip-active.floating-overlay-active .stage.pip-interactive .subtitle-
     const silent = state.soundMuted || level === 0;
     el.mute.innerHTML = silent ? MUTED_ICON : SPEAKER_ICON;
     el.mute.setAttribute('aria-label',silent ? 'Unmute' : 'Mute');
+    el.mute.setAttribute('aria-pressed',String(silent));
     el.mute.title = silent ? 'Unmute' : 'Mute';
   }
   function setVolume(raw,fromPointer=false) {
@@ -6034,7 +6045,7 @@ body.native-pip-active.floating-overlay-active .stage.pip-interactive .subtitle-
     }
     if(hostMonitorAudioGain){
       const ctx=hostMonitorAudioContext;
-      hostMonitorAudioGain.gain.setTargetAtTime(state.soundMuted?0:state.volumePercent/100,ctx.currentTime,.012);
+      setPersonalParam(hostMonitorAudioGain.gain,ctx,state.soundMuted?0:state.volumePercent/100,state.soundMuted||state.volumePercent===0);
       if(ctx.state!=='running')void ctx.resume().catch(()=>{});
     }
   }
@@ -7728,7 +7739,8 @@ body.native-pip-active.floating-overlay-active .stage.pip-interactive .subtitle-
     slider.addEventListener('change',commitEq);
   });
   $('audioEqReset').addEventListener('click',()=>{eqMode='flat';eqBands=EQ_PRESETS.flat.slice();commitEq();});
-  el.mute.addEventListener('click', () => {
+  el.mute.addEventListener('click', event => {
+    event.stopPropagation();
     state.soundMuted = state.volumePercent>0&&!state.soundMuted;
     if (!state.soundMuted && !state.volumePercent) state.volumePercent = Math.min(volumeMax,Math.round(state.lastVolume*100/volumeStep)*volumeStep||100);
     applyVolume();

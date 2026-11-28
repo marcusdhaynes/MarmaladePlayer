@@ -274,6 +274,11 @@ try {
   // through pointer-events:none elements onto the underlying movie.
   await guest.locator('#dropZone').evaluate(stage=>stage.classList.add('controls-visible'));
   await guest.locator('#muteBtn').click();
+  assert(await guest.evaluate(()=>{
+    const s=window.MarmaladeAddonBridge.state,v=document.querySelector('#player');
+    return s.soundMuted&&v.muted&&document.querySelector('#muteBtn').getAttribute('aria-pressed')==='true'&&
+      (!s.guestAudioGain||s.guestAudioGain.gain.value===0);
+  }),'Real mute click must immediately silence native and relay audio');
   const guestControls=[
     '#volumeMark','#currentTime','#seekArea','.theater-controls',
     '.theater-top','#statusToggle','#settingsBtn','#subtitlesBtn'
@@ -869,14 +874,25 @@ try {
       },null,{timeout:30000});
       await sender.waitForFunction(()=>[...window.MarmaladeAddonBridge.state.connections.values()].some(e=>e.bufferedFile&&e.call?.open));
       console.log('PASS simultaneous original-file buffer and live standby without duplicate media output',height);
-      // Verify standby is warm without competing at a full HD encoder budget.
-      await sender.waitForFunction(()=>{
+      // Measure actual full-quality live sender during buffering.
+      await sender.waitForFunction(height=>{
         const e=[...window.MarmaladeAddonBridge.state.connections.values()].find(x=>x.bufferedFile&&x.call?.open);
-        const p=e?.call.peerConnection?.getSenders().find(x=>x.track?.kind==='video')?.getParameters().encodings?.[0];
-        return p?.maxBitrate<=450000&&p?.maxFramerate===12;
-      },null,{timeout:30000});
+        const video=e?.call.peerConnection?.getSenders().find(x=>x.track?.kind==='video');
+        const p=video?.getParameters().encodings?.[0];
+        return video?.track?.getSettings().height>=height&&p?.maxBitrate>=2000000&&p?.maxFramerate>=24;
+      },height,{timeout:30000});
       await viewer.waitForFunction(()=>{const c=document.querySelector('#guestPictureGuard');return c?.hidden&&c.width>0;});
-      console.log('PASS bounded standby encoder and private last-presented-frame guard',height);
+      console.log('PASS full-quality live encoder remains active during original-file buffering',height);
+      if(scenario!=='network'){
+        await viewer.locator('#dropZone').evaluate(stage=>stage.classList.add('controls-visible'));
+        await viewer.locator('#muteBtn').click();
+        assert(await viewer.evaluate(()=>{const s=window.MarmaladeAddonBridge.state,v=document.querySelector('#player');return s.soundMuted&&v.muted&&document.querySelector('#muteBtn').getAttribute('aria-pressed')==='true';}),'Buffered guest mute must silence native media');
+        await viewer.locator('#dropZone').evaluate(stage=>stage.classList.add('controls-visible'));
+        await viewer.locator('#muteBtn').click();
+        assert(await viewer.evaluate(()=>!window.MarmaladeAddonBridge.state.soundMuted),'Buffered guest unmute restores personal volume');
+        assert(await sender.evaluate(()=>!document.querySelector('#player').paused),'Guest mute must not pause host');
+        console.log('PASS real buffered guest mute and unmute without transport interruption',height);
+      }
       if(scenario!=='network'){
         await viewer.evaluate(()=>{
           const s=window.MarmaladeAddonBridge.state;window.__warmCall=s.guestCall;window.__warmControl=s.guestConn;
