@@ -62,9 +62,10 @@ try{
   // Exercise each direction rather than assuming a successful Pages-only test
   // means production invitations work on different installed versions.
   const production='https://marmaladeum.com/';
-  for(const [hostUrl,guestUrl] of [[production,url],[url,production],[production,production]]){
+  for(const [hostUrl,guestUrl,forceRelay] of [[production,url,false],[url,production,false],[production,production,false],[production,production,true]]){
     const h=await browser.newPage(),g=await browser.newPage();
     try{
+      if(forceRelay)await g.addInitScript(()=>sessionStorage.setItem('marmalade:turn-force-relay','true'));
       await h.goto(hostUrl,{waitUntil:'domcontentloaded'});
       await h.waitForFunction(()=>typeof Peer==='function',null,{timeout:25000});
       await h.locator('#createRoom').evaluate(b=>b.click());
@@ -77,7 +78,16 @@ try{
       await g.waitForFunction(()=>window.MarmaladeAddonBridge?.state.guestConn?.open,null,{timeout:60000});
       assert.equal(await g.evaluate(()=>window.MarmaladeAddonBridge.state.code),code);
       assert(await h.evaluate(()=>[...window.MarmaladeAddonBridge.state.connections.values()].some(e=>e.conn.open)));
-      console.log('PASS cross-origin actual room handshake',hostUrl,guestUrl);
+      if(forceRelay){
+        const route=await g.evaluate(async()=>{
+          const pc=window.MarmaladeAddonBridge.state.guestConn.peerConnection,stats=await pc.getStats();
+          const transport=[...stats.values()].find(x=>x.type==='transport'&&x.selectedCandidatePairId);
+          const pair=stats.get(transport?.selectedCandidatePairId)||[...stats.values()].find(x=>x.type==='candidate-pair'&&x.nominated&&x.state==='succeeded');
+          return {local:stats.get(pair?.localCandidateId)?.candidateType,remote:stats.get(pair?.remoteCandidateId)?.candidateType};
+        });
+        assert.equal(route.local,'relay','Forced relay must actually negotiate a TURN candidate');
+        console.log('PASS actual public TURN relay handshake',JSON.stringify(route));
+      }else console.log('PASS cross-origin actual room handshake',hostUrl,guestUrl);
     }finally{await Promise.all([h.close(),g.close()]);}
   }
 }finally{await browser.close();}

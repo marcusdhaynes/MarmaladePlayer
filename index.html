@@ -5157,8 +5157,22 @@ body.native-pip-active.floating-overlay-active .stage.pip-interactive .subtitle-
     }
   }
   const JOIN_TIMEOUT_MS = 24000;
-  const SIGNALING_READY_DIAGNOSTIC_MS=2600;
   const MAX_JOIN_ATTEMPTS = 6;
+  // Diagnostics contain only connection states and candidate TYPES, never
+  // addresses, invitation codes or TURN credentials.
+  let joinDiagnostics=[],joinRelayRetry=false;
+  function noteJoinDiagnostic(attempt,details){
+    joinDiagnostics.push({attempt,...details});
+    if(joinDiagnostics.length>18)joinDiagnostics.shift();
+  }
+  window.MarmaladeJoinDiagnostics=()=>joinDiagnostics.map(x=>({...x}));
+  function describeJoinRoute(){
+    const last=joinDiagnostics.at(-1);
+    if(!last)return '';
+    const types=[...new Set(joinDiagnostics.flatMap(x=>x.candidateTypes||[]))];
+    return ' Connection details: '+(last.policy||'all')+' / '+(last.ice||'not established')+
+      '; candidates: '+(types.join(', ')||'none observed')+'.';
+  }
   function joinFailed(message, fatal = false, expectedPeer = state.peer) {
     if (state.peer !== expectedPeer || !state.connecting) return;
     clearTimeout(state.joinTimeout);
@@ -5180,6 +5194,7 @@ body.native-pip-active.floating-overlay-active .stage.pip-interactive .subtitle-
       return;
     }
     const retryCode=state.code;
+    const details=describeJoinRoute();
     closeConnections();
     state.role='guest';
     state.code=retryCode;el.joinInput.value=retryCode;
@@ -5188,7 +5203,7 @@ body.native-pip-active.floating-overlay-active .stage.pip-interactive .subtitle-
       {detail:{code:retryCode,reason:message}}));
     connection(fatal?'Room unavailable':'Unable to connect','error');
     if(!el.stage.classList.contains('has-video')){
-      setStage(message.includes('Host room is not registered')?'Host not reachable':'Room connection failed',message,'CONNECTION TROUBLE');
+      setStage(message.includes('Host room did not answer')?'Host not reachable':'Room connection failed',message+details,'CONNECTION TROUBLE');
       el.stage.classList.add('join-failed');
       document.getElementById('stageRetryJoin').hidden=false;
     }
@@ -5201,11 +5216,20 @@ body.native-pip-active.floating-overlay-active .stage.pip-interactive .subtitle-
     const previousPeer=state.peer;
     if(replacing&&(state.source!=='buffered-guest'||!window.MarmaladeRollingBuffer?.getStatus()?.ready))return;
     configureIce();
+    // Explicit user relay preference remains authoritative. Otherwise try
+    // normal ICE first and alternate with relay-only after an ICE failure.
+    // Use a per-peer copy; never mutate the shared host configuration.
+    const configuredPolicy=PEER_OPTIONS.config.iceTransportPolicy;
+    const useRelay=configuredPolicy==='relay'||(!replacing&&joinRelayRetry&&attempt%2===0);
+    const options={...PEER_OPTIONS,config:{...PEER_OPTIONS.config,iceTransportPolicy:useRelay?'relay':'all'}};
+    const diag={policy:options.config.iceTransportPolicy,ice:'not started',candidateTypes:[],signaling:'registering'};
+    const snapshot=()=>noteJoinDiagnostic(attempt,{...diag,candidateTypes:[...diag.candidateTypes]});
+    snapshot();
     state.joinAttempt = attempt;
     el.joinProgressText.textContent = `Connecting · attempt ${attempt}/${MAX_JOIN_ATTEMPTS}`;
     connection(attempt === 1 ? 'Connecting…' : `Connecting · attempt ${attempt}/${MAX_JOIN_ATTEMPTS}`);
     let peer;
-    try { peer = new window.Peer(PEER_OPTIONS); }
+    try { peer = new window.Peer(options); }
     catch {
       if(replacing){
         if(performance.now()-recoveryStarted<120000){
@@ -5225,6 +5249,8 @@ body.native-pip-active.floating-overlay-active .stage.pip-interactive .subtitle-
       else {
         const registered=peer.open&&!peer.disconnected;
         const offered=!!state.guestConn;
+        if(registered&&offered)joinRelayRetry=true;
+        snapshot();
         const message=registered&&offered?
           'Room connection timed out after contacting the signaling service. Check VPN/firewall or relay availability; the host may still be online.':
           'Could not register with the room service. Check your internet connection.';
@@ -5252,12 +5278,32 @@ body.native-pip-active.floating-overlay-active .stage.pip-interactive .subtitle-
       let conn;
       try{conn=peer.connect(PEER_PREFIX+code,{reliable:true});}
       catch{if(recovering){recoverControl(state.guestConn);return;}joinFailed('Could not reach the host. Please check the invitation.',false,peer);return;}
+      if(!conn){if(!recovering)joinFailed('The signaling service could not create the room connection.',false,peer);return;}
       state.guestConn=conn;
+      diag.signaling='offer sent';
+      const pc=conn.peerConnection;
+      if(pc){
+        const current=()=>state.peer===peer&&state.guestConn===conn;
+        pc.addEventListener('icecandidate',event=>{
+          if(!current()||!event.candidate)return;
+          const type=event.candidate.type||event.candidate.candidate?.match(/\btyp (host|srflx|prflx|relay)\b/)?.[1];
+          if(type&&!diag.candidateTypes.includes(type))diag.candidateTypes.push(type);
+        });
+        pc.addEventListener('iceconnectionstatechange',()=>{
+          if(!current())return;
+          diag.ice=pc.iceConnectionState;snapshot();
+          if(state.connecting&&diag.ice==='failed'){
+            joinRelayRetry=true;
+            joinFailed('The host connection could not negotiate a network route. Retrying with another route.',false,peer);
+          }
+        });
+      }
       if(recovering)window.MarmaladeRollingBuffer?.rebind(conn);
       const reconnectTimeout=recovering?setTimeout(()=>{if(state.guestConn===conn&&!conn.open){try{conn.close();}catch{}if(state.guestConn===conn&&!conn.open)recoverControl(conn);}},9000):null;
       el.joinProgressText.textContent = `Finding host · attempt ${attempt}/${MAX_JOIN_ATTEMPTS}`;
       conn.on('open', () => {
         if (state.guestConn !== conn || state.peer !== peer) return;
+        diag.signaling='room connected';diag.ice=conn.peerConnection?.iceConnectionState||'connected';snapshot();
         clearTimeout(reconnectTimeout);controlRetries=0;controlRecoveryStarted=null;
         clearTimeout(state.joinTimeout);
         clearTimeout(state.joinRetryTimer);
@@ -5371,7 +5417,11 @@ body.native-pip-active.floating-overlay-active .stage.pip-interactive .subtitle-
       conn.on('error', (error) => {
         if (state.guestConn !== conn || state.peer !== peer) return;
         console.warn('Guest connection error',error);
-        if (state.connecting) joinFailed('The connection to the host failed. Retrying…',false,peer);
+        if (state.connecting) {
+          diag.ice=conn.peerConnection?.iceConnectionState||diag.ice;
+          snapshot();joinRelayRetry=true;
+          joinFailed('The connection to the host failed. Retrying…',false,peer);
+        }
         else if(recovering&&!conn.open){clearTimeout(reconnectTimeout);recoverControl(conn);}
         else notify('The host connection was interrupted.');
       });
@@ -5419,9 +5469,9 @@ body.native-pip-active.floating-overlay-active .stage.pip-interactive .subtitle-
       console.error('Join signaling error',error);
       if (state.connecting) {
         const missing = error?.type === 'peer-unavailable';
-        // An immediate peer-unavailable signal means this ID is not currently
-        // registered. Retry: the host may be reconnecting or starting up.
-        joinFailed(missing ? 'Host room is not registered. Check that the host shows "Room online" and has shared the latest link.'
+        diag.signaling=missing?'offer expired':String(error?.type||'signaling error');snapshot();
+        // PeerJS reports expired offers too, not just an absent registration.
+        joinFailed(missing ? 'Host room did not answer the invitation. Check that the host shows "Room online" and has shared the latest link.'
           : 'The connection service is having trouble. Trying again…',false,peer);
       } else if (['network','server-error','socket-error','socket-closed'].includes(error?.type)) {
         connection('Signaling interrupted','error');
@@ -5458,6 +5508,7 @@ body.native-pip-active.floating-overlay-active .stage.pip-interactive .subtitle-
     state.userChoseQuality=localPreference('guest-quality','')!=='';
     buildQualitySelect();
     state.code = code;
+    joinDiagnostics=[];joinRelayRetry=false;
     state.connecting = true;
     state.joinFailure=false;
     el.stage.classList.remove('join-failed');
