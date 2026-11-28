@@ -9,7 +9,7 @@
  function installTooltips(doc){
    if(!doc||tooltipDocuments.has(doc))return;
    tooltipDocuments.add(doc);
-   const win=doc.defaultView;let active=null,tip=null,timer=0;
+   const win=doc.defaultView;let active=null,tip=null,timer=0,positioning=false;
    const selector='button[title],a[title],[role="button"][title]';
    const target=node=>node?.closest?.(selector);
    function hide(){
@@ -24,20 +24,31 @@
      active=null;if(tip)tip.hidden=true;
    }
    function show(node,pointer=false){
-     hide();
-     if(!node?.isConnected||node.disabled||!node.getClientRects().length)return;
-     const title=node.getAttribute('title')?.trim();if(!title)return;
-     const description=node.getAttribute('aria-describedby')||'';
-     if(!tip){tip=doc.createElement('div');tip.id='marmalade-ui-tooltip';tip.className='marmalade-ui-tooltip';tip.setAttribute('role','tooltip');}
-     const container=doc.fullscreenElement||doc.webkitFullscreenElement||doc.body;
-     if(tip.parentNode!==container)container.append(tip);
-     active={node,title,description,pointer};tip.textContent=title;tip.hidden=false;
-     if(pointer)node.removeAttribute('title');
-     node.setAttribute('aria-describedby',(description?description+' ':'')+tip.id);
-     const r=node.getBoundingClientRect(),w=tip.offsetWidth,h=tip.offsetHeight;
-     const x=Math.max(8,Math.min(win.innerWidth-w-8,r.left+(r.width-w)/2));
-     const y=r.top>=h+14?r.top-h-6:Math.max(8,Math.min(win.innerHeight-h-8,r.bottom+6));
-     tip.style.left=x+'px';tip.style.top=y+'px';
+     if(positioning)return;
+     positioning=true;
+     try{
+       hide();
+       if(!node?.isConnected||node.disabled||!node.getClientRects().length)return;
+       const title=node.getAttribute('title')?.trim();if(!title)return;
+       const description=node.getAttribute('aria-describedby')||'';
+       if(!tip){tip=doc.createElement('div');tip.id='marmalade-ui-tooltip';tip.className='marmalade-ui-tooltip';tip.setAttribute('role','tooltip');}
+       const container=doc.fullscreenElement||doc.webkitFullscreenElement||doc.body;
+       if(tip.parentNode!==container)container.append(tip);
+       active={node,title,description,pointer};tip.textContent=title;tip.hidden=false;
+       if(pointer)node.removeAttribute('title');
+       node.setAttribute('aria-describedby',(description?description+' ':'')+tip.id);
+       const r=node.getBoundingClientRect(),w=tip.offsetWidth,h=tip.offsetHeight;
+       const x=Math.max(8,Math.min(win.innerWidth-w-8,r.left+(r.width-w)/2));
+       const y=r.top>=h+14?r.top-h-6:Math.max(8,Math.min(win.innerHeight-h-8,r.bottom+6));
+       tip.style.left=x+'px';tip.style.top=y+'px';
+     }finally{positioning=false;}
+   }
+   // A keyboard tooltip stays with its focused control. The short 320px page
+   // can scroll by the footer overflow while the relay probe settles, and
+   // dismissing on that scroll left the tooltip with no box.
+   function followLayout(){
+     if(!active||active.pointer||doc.activeElement!==active.node){hide();return;}
+     show(active.node,false);
    }
    doc.addEventListener('pointerover',event=>{
      if(event.pointerType==='touch')return;
@@ -52,8 +63,8 @@
    doc.addEventListener('focusout',hide);
    doc.addEventListener('pointerdown',hide,true);
    win.addEventListener('keydown',event=>{if(event.key==='Escape')hide();},true);
-   win.addEventListener('resize',hide);
-   doc.addEventListener('scroll',hide,true);
+   win.addEventListener('resize',followLayout);
+   doc.addEventListener('scroll',followLayout,true);
    doc.addEventListener('fullscreenchange',hide);
  }
  window.MarmaladeInstallTooltips=installTooltips;installTooltips(document);
