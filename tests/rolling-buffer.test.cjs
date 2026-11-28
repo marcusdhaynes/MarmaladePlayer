@@ -349,3 +349,16 @@ test('initial source handoff requires a contiguous playable buffer, not disconne
  assert.equal(preflightPlayable(ranges([[0,3.2]]),2,100),false);
  assert.equal(preflightPlayable(ranges([[98,100]]),98.5,100),true);
 });
+
+test('live video pressure halves aggregate bulk budget, clean windows restore it and no live call permits full speed',()=>{
+ const {createLivePriorityBudget}=require('../rolling-buffer.js');let now=0;
+ const rate=createLivePriorityBudget({now:()=>now,initial:2097152,min:131072,max:33554432});
+ const sample=(pressure,local=false)=>({at:now,pressure,healthy:!pressure,local});
+ assert.equal(rate([],true),2097152);
+ now=2000;assert.equal(rate([sample(true),sample(false)],true),1048576);
+ now=4000;assert.equal(rate([sample(true)],true),524288);
+ now=6000;assert.equal(rate([sample(false,true)],true),524288);
+ now=8000;assert.equal(rate([sample(false,true)],true),1048576);
+ now=10000;assert.equal(rate([{at:0,pressure:true}],true),1048576);
+ assert.equal(rate([],false),33554432);
+});

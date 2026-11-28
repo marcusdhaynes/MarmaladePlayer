@@ -274,11 +274,15 @@ try {
   // through pointer-events:none elements onto the underlying movie.
   await guest.locator('#dropZone').evaluate(stage=>stage.classList.add('controls-visible'));
   await guest.locator('#muteBtn').click();
-  assert(await guest.evaluate(()=>{
+  // AudioParam automation is applied on the audio render quantum; verify
+  // both sinks converge to silence within a strict short bound.
+  try{await guest.waitForFunction(()=>{
     const s=window.MarmaladeAddonBridge.state,v=document.querySelector('#player');
     return s.soundMuted&&v.muted&&document.querySelector('#muteBtn').getAttribute('aria-pressed')==='true'&&
-      (!s.guestAudioGain||s.guestAudioGain.gain.value===0);
-  }),'Real mute click must immediately silence native and relay audio');
+      (!s.guestAudioGain||Math.abs(s.guestAudioGain.gain.value)<.0001);
+  },null,{timeout:1000});}catch(error){
+    console.error('MUTE OUTPUT DIAGNOSTIC',await guest.evaluate(()=>{const s=window.MarmaladeAddonBridge.state,v=document.querySelector('#player');return {muted:s.soundMuted,native:v.muted,relay:s.guestAudioGain?.gain.value,volume:s.volumePercent,pressed:document.querySelector('#muteBtn').getAttribute('aria-pressed')};}));throw error;
+  }
   const guestControls=[
     '#volumeMark','#currentTime','#seekArea','.theater-controls',
     '.theater-top','#statusToggle','#settingsBtn','#subtitlesBtn'

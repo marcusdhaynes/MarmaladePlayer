@@ -325,13 +325,18 @@ try{
     }
     const curve=makeBoostCeilingCurve();
     const boostedQuiet=await boostResponse(.05,true),boostedLoud=await boostResponse(.8,true);
+    const mutedContext=new Offline(1,24000,48000),mutedTone=mutedContext.createOscillator(),mutedGain=mutedContext.createGain();
+    mutedGain.gain.value=6;mutedTone.connect(mutedGain);route(mutedGain,mutedContext,undefined,false,100,true,true);
+    mutedTone.start();const mutedRendered=await mutedContext.startRendering();
+    const mutedPeak=Math.max(...mutedRendered.getChannelData(0).map(Math.abs));
     const tone=amplitude=>Float32Array.from({length:4096},(_,i)=>amplitude*Math.sin(i*2*Math.PI/48));
-    return {delayOnset,directOnset,boostedQuiet,boostedLoud,curveMax:Math.max(...curve.map(Math.abs)),off:offSpeech/offBass,mild:mildSpeech/mildBass,strong:strongSpeech/strongBass,speech:strongSpeech/offSpeech,
+    return {delayOnset,directOnset,boostedQuiet,boostedLoud,mutedPeak,curveMax:Math.max(...curve.map(Math.abs)),off:offSpeech/offBass,mild:mildSpeech/mildBass,strong:strongSpeech/strongBass,speech:strongSpeech/offSpeech,
       equalizer:{center:eqCenter/eqFlat,remote:eqRemote/offBass,relative:eqCenter/eqRemote},
       leveling:{silence:levelingGain(tone(.0001)),quiet:levelingGain(tone(.02)),loud:levelingGain(tone(.8)),normal:levelingGain(tone(.1123)),invalid:levelingGain([NaN])}};
   },routeSource);
   assert(Math.abs(response.delayOnset-4800)<=2,'100 ms personal audio delay measured in actual rendered samples '+JSON.stringify(response));
   assert.equal(response.directOnset,0,'Independent direct audio remains undelayed');
+  assert.equal(response.mutedPeak,0,'Final mute gate silences actual boosted and delayed audio samples');
   assert(Math.abs(response.boostedQuiet.personal-.3)<.005,'Quiet 600% boost remains linear');
   assert(response.boostedLoud.personal<1&&response.boostedLoud.personal>.9,'Boosted loud samples have a bounded soft ceiling');
   assert(response.curveMax<1&&response.curveMax>.99,'Ceiling curve never exceeds digital full scale');

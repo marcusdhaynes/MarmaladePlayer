@@ -1177,7 +1177,7 @@ body.native-pip-active.floating-overlay-active .stage.pip-interactive .subtitle-
     }
     return boostCeilingCurve=curve;
   }
-  function routePersonalAudio(gain,ctx,source,force=false,delayMs=typeof audioDelay==='undefined'?0:Number(audioDelay.value),boost=typeof state!=='undefined'&&state.volumePercent>100){
+  function routePersonalAudio(gain,ctx,source,force=false,delayMs=typeof audioDelay==='undefined'?0:Number(audioDelay.value),boost=typeof state!=='undefined'&&state.volumePercent>100,muted=typeof state!=='undefined'&&(state.soundMuted||state.volumePercent===0)){
     const delay=Number.isFinite(delayMs)?Math.max(0,Math.min(500,delayMs))/1000:0;
     if(!gain||!ctx)return;
     const mode=audioNightMode.checked?'night':audioProtection.checked?'peak':'off';
@@ -1236,7 +1236,7 @@ body.native-pip-active.floating-overlay-active .stage.pip-interactive .subtitle-
       }
       // A final hard gate follows every filter, compressor, limiter and delay.
       const outputGate=ctx.createGain();
-      outputGate.gain.value=state.soundMuted||state.volumePercent===0?0:1;
+      outputGate.gain.value=muted?0:1;
       nodes.push(outputGate);
       for(let i=0;i<nodes.length;i++)nodes[i].connect(nodes[i+1]||ctx.destination);
       detachPersonalAudio(gain,previous,ctx);
@@ -1252,7 +1252,7 @@ body.native-pip-active.floating-overlay-active .stage.pip-interactive .subtitle-
       detachPersonalAudio(gain,previous,ctx);
       try{
         const outputGate=ctx.createGain();
-        outputGate.gain.value=state.soundMuted||state.volumePercent===0?0:1;
+        outputGate.gain.value=muted?0:1;
         gain.connect(outputGate);outputGate.connect(ctx.destination);
         personalAudioRoutes.set(gain,{nodes:[outputGate],signature,ctx,source,outputGate});
       }catch{
@@ -4073,27 +4073,11 @@ body.native-pip-active.floating-overlay-active .stage.pip-interactive .subtitle-
           // Monitoring never selects a different resolution on the viewer's behalf.
           entry.lastLoss = Math.max(0, Math.min(1, data.loss));
           entry.lastFps = Math.max(0, Math.min(120, Number(data.decodeFps) || 0));
-          // Keep the resolution manually chosen by the viewer. At 720p+
-          // adapt only compression bitrate to favor usable 24 FPS over detail.
-          if (levelForGuest(entry).height > STREAM_HEIGHT) {
-            const loss=entry.lastLoss, freezes=Number(data.freezes)||0;
-            const fps=entry.lastFps, jitter=Number(data.jitter)||0;
-            // Decoder or CPU stalls alone are not evidence of congestion.
-            // Reduce the app bitrate only on corroborating network stress;
-            // WebRTC's own congestion controller remains in charge.
-            const stressed=loss>.025||(loss>.008&&jitter>70);
-            const severe=loss>.08;
-            entry.highStressSamples=stressed?(entry.highStressSamples||0)+1:0;
-            if (severe||entry.highStressSamples>=2) {
-              entry.highStableSamples=0;entry.highStressSamples=0;
-              entry.highBitrateFactor=Math.max(.7,Math.round(
-                (entry.highBitrateFactor||1)*.9*100)/100);
-            } else if (!stressed && ++entry.highStableSamples>=2) {
-              entry.highStableSamples=0;
-              entry.highBitrateFactor=Math.min(1,Math.round(
-                ((entry.highBitrateFactor||1)+.1)*100)/100);
-            }
-            void tuneGuest(entry);
+          // Preserve the full configured HD bitrate ceiling. Browser RTC
+          // congestion control already reduces actual transmission when
+          // necessary. Bulk traffic, not the live target, yields first.
+          if(levelForGuest(entry).height>STREAM_HEIGHT&&entry.highBitrateFactor!==1){
+            entry.highBitrateFactor=1;entry.applied='';void tuneGuest(entry);
           }
           send(conn,{type:'health',loss:entry.lastLoss,fps:entry.lastFps});
           if (levelForGuest(entry).height>STREAM_HEIGHT)
@@ -4258,13 +4242,24 @@ body.native-pip-active.floating-overlay-active .stage.pip-interactive .subtitle-
       const fps=secs?Math.max(0,(measured.frames-previous.frames)/secs):0;
       const delta=secs?(measured.seconds-previous.seconds):0;
       const frameDelta=previous?measured.frames-previous.frames:0;
-      let outgoingCapacity=0;
+      let outgoingCapacity=0,rtt=Infinity;
       stats.forEach(x=>{
-        if(x.type==='candidate-pair' && x.state==='succeeded' &&
-           Number.isFinite(x.availableOutgoingBitrate))
-          outgoingCapacity=Math.max(outgoingCapacity,x.availableOutgoingBitrate);
+        if(x.type==='candidate-pair' && x.state==='succeeded' && (x.nominated||x.selected)){
+          if(Number.isFinite(x.availableOutgoingBitrate))outgoingCapacity=Math.max(outgoingCapacity,x.availableOutgoingBitrate);
+          if(Number.isFinite(x.currentRoundTripTime))rtt=Math.min(rtt,x.currentRoundTripTime);
+        }
       });
       const height=levelForGuest(entry).height;
+      const targetHeight=Math.min(height,sourceHeight()||height);
+      const loss=entry.lastLoss||0;
+      const networkLimited=outbound.qualityLimitationReason==='bandwidth';
+      const undersized=outbound.frameHeight>0&&outbound.frameHeight<targetHeight*.95;
+      // A static shot need not spend the maximum bitrate. Only actual
+      // congestion, under-resolution, or reported loss throttles bulk traffic.
+      if(!media.paused&&previous&&secs>=1.4){
+        const pressure=loss>.015||networkLimited||(undersized&&outbound.qualityLimitationReason!=='cpu');
+        entry.liveTransferHealth={at:now,pressure,healthy:!pressure&&fps>=21&&!undersized,local:rtt<.015};
+      }
       // First preserve 720p/1080p and their true frame size. If the
       // encoder actually falls to slideshow FPS for two consecutive windows,
       // change only THIS guest's sender to a framerate-first rescue policy.
@@ -4283,7 +4278,7 @@ body.native-pip-active.floating-overlay-active .stage.pip-interactive .subtitle-
             entry.applied='';
             void tuneGuest(entry);
             send(entry.conn,{type:'quality-health',
-              message:'Motion recovery active: the browser may lower resolution to restore smooth video.'});
+              message:'Capture recovery active: preserving selected picture resolution.'});
           }
         }else if(fps>=22){
           entry.lowFpsWindows=0;
@@ -4476,6 +4471,10 @@ body.native-pip-active.floating-overlay-active .stage.pip-interactive .subtitle-
       const captureFpsCeiling=30;
       params.encodings[0].maxFramerate = captureFpsCeiling;
       params.encodings[0].scaleResolutionDownBy = scale;
+      // Ask the browser to prioritize real-time movie packets. Optional
+      // browser hints are removed in the existing compatibility retry.
+      params.encodings[0].priority='high';
+      params.encodings[0].networkPriority='high';
       // Preserve genuine 720p/1080p on capable networks. The original bug
       // was leaving maintain-resolution active permanently even while FPS
       // collapsed. Two sustained slow-encoder windows now trigger automatic
@@ -4483,7 +4482,7 @@ body.native-pip-active.floating-overlay-active .stage.pip-interactive .subtitle-
       // Respect an explicitly selected 720p/1080p resolution on a healthy
       // connection. Switch to frame-rate-first ONLY after repeated measured
       // encoder stalls activate this guest's motion-recovery path.
-      params.degradationPreference = entry.motionRescue ? 'maintain-framerate' : 'maintain-resolution';
+      params.degradationPreference = 'maintain-resolution';
       let scalingSupported=true,applied=false;
       try {
         await sender.setParameters(params);applied=true;
@@ -4498,7 +4497,7 @@ body.native-pip-active.floating-overlay-active .stage.pip-interactive .subtitle-
             compatible.encodings[0].maxBitrate=bitrate;
             compatible.encodings[0].maxFramerate=captureFpsCeiling;
             compatible.encodings[0].scaleResolutionDownBy=scale;
-            compatible.degradationPreference=entry.motionRescue?'maintain-framerate':'maintain-resolution';
+            compatible.degradationPreference='maintain-resolution';
             await sender.setParameters(compatible);
             applied=true;
           } catch { /* Existing capture-size fallback below. */ }
@@ -4531,7 +4530,7 @@ body.native-pip-active.floating-overlay-active .stage.pip-interactive .subtitle-
           height: Math.round(naturalHeight / (scalingSupported ? scale : 1)),
           bitrate, limited: bitrate < current.bitrate,
           message: entry.motionRescue
-            ? 'Frame-rate recovery active; the browser may temporarily reduce resolution'
+            ? 'Capture recovery active; selected resolution remains the target'
             : scalingSupported ? '' : 'Resolution scaling unsupported by this browser; selected quality is a target' });
       }
     } catch (error) {

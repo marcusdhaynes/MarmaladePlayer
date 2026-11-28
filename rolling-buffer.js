@@ -97,9 +97,13 @@
          if(!job.allowed()){queue.shift();job.resolve(false);continue;}
          const time=now(),elapsed=Math.max(0,time-last);
          last=Math.max(last,time);
-         tokens=Math.min(burst,tokens+elapsed*rate/1000);
+         const currentRate=typeof rate==='function'?rate():rate;
+         const safeRate=Math.max(PART,Math.min(32*BLOCK,Number(currentRate)||PART));
+         // Bound stored tokens to the current pacing budget, not yesterday's
+         // healthy-link burst allowance.
+         tokens=Math.min(burst,Math.max(PART,safeRate/16),tokens+elapsed*safeRate/1000);
          if(tokens<job.cost){
-           await sleep(Math.max(1,Math.ceil((job.cost-tokens)*1000/rate)));
+           await sleep(Math.min(250,Math.max(1,Math.ceil((job.cost-tokens)*1000/safeRate))));
            continue;
          }
          queue.shift();tokens-=job.cost;
@@ -148,7 +152,36 @@
    }
    return false;
  }
- const scheduleHostPart=createTransferScheduler({now:()=>root?.performance?.now?.()??Date.now()});
+ // Buffer traffic yields to measured RTP quality rather than the reverse.
+ // This controller is shared across all bulk lanes/guests, so parallel
+ // connections cannot evade the room's live-stream protection.
+ function createLivePriorityBudget({now=Date.now,initial=2*BLOCK,min=128*1024,max=32*BLOCK,interval=2000}={}){
+   let rate=initial,last=now(),healthy=0;
+   return (samples,hasLive)=>{
+     if(!hasLive){rate=initial;healthy=0;last=now();return max;}
+     const time=now();
+     if(time-last<interval)return rate;
+     last=time;
+     const fresh=samples.filter(s=>s&&time-s.at<=6000&&time>=s.at);
+     if(fresh.some(s=>s.pressure)){
+       healthy=0;rate=Math.max(min,Math.floor(rate*.5));
+     }else if(fresh.length&&fresh.every(s=>s.healthy)){
+       // Probe cautiously on real links; fast local links may grow faster.
+       healthy++;
+       if(healthy>=2)rate=Math.min(max,Math.round(rate*(fresh.every(s=>s.local)?2:1.2)));
+     }else{healthy=0;rate=Math.min(rate,initial);}
+     return rate;
+   };
+ }
+ const livePriorityBudget=createLivePriorityBudget({now:()=>root?.performance?.now?.()??Date.now()});
+ function roomTransferRate(){
+   const state=bridge()?.state;
+   const entries=[...(state?.connections?.values()||[])].filter(e=>e.conn?.open&&e.call&&!e.localMirror);
+   const rate=livePriorityBudget(entries.map(e=>e.liveTransferHealth),entries.length>0);
+   if(state)state.originalFileRateLimit=rate;
+   return rate;
+ }
+ const scheduleHostPart=createTransferScheduler({rate:roomTransferRate,now:()=>root?.performance?.now?.()??Date.now()});
  const MAX_BULK_GUESTS=32;
  function hostSource(state){
    if(state?.source==='file'&&state.file?.size)return state.file;
@@ -708,7 +741,7 @@
      reconnecting:!!s.reconnecting,quotaLimited:s.capacity<Math.min(TARGET+5,remaining),
      diskBytes:s.disk?.size||0,diskAvailable:!!s.disk,transferLanes:(s.conn?.open?1:0)+[...(s.aux?.values()||[])].filter(c=>c.open).length,...transferHealth(s,root?.performance?.now?.()??Date.now())};
  }
- if(typeof module!=='undefined'&&module.exports)module.exports={ahead,changedWindow,goal,playable,validRange,openDiskCache,bufferStatus,createTransferScheduler,createTransferWindow,waitTransferCapacity,resumeRange,interruptedRange,transferHealth,splitRange,readParallel,recordBlockGoodput,rejectChannelRequests,retryBufferDelay,preflightPlayable,rangeDeadline,rangeTimeoutError,recoverableRangeFailure,TARGET};
+ if(typeof module!=='undefined'&&module.exports)module.exports={ahead,changedWindow,goal,playable,validRange,openDiskCache,bufferStatus,createTransferScheduler,createLivePriorityBudget,createTransferWindow,waitTransferCapacity,resumeRange,interruptedRange,transferHealth,splitRange,readParallel,recordBlockGoodput,rejectChannelRequests,retryBufferDelay,preflightPlayable,rangeDeadline,rangeTimeoutError,recoverableRangeFailure,TARGET};
  if(!root)return;
  root.MarmaladeRollingBuffer={offer,hostChannel,closeHost,observe,stop,rebind,announce,kick:()=>{if(session)kick(session);},getStatus:()=>session?bufferStatus(session,session.buffer&&current(session)?position(session):0):null};
  root.addEventListener('marmalade:media-cleared',()=>{stop();closeHost();});
