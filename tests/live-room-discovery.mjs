@@ -77,7 +77,9 @@ try{
       await g.goto(destination.href,{waitUntil:'domcontentloaded'});
       await g.waitForFunction(()=>window.MarmaladeAddonBridge?.state.guestConn?.open,null,{timeout:60000});
       assert.equal(await g.evaluate(()=>window.MarmaladeAddonBridge.state.code),code);
-      assert(await h.evaluate(()=>[...window.MarmaladeAddonBridge.state.connections.values()].some(e=>e.conn.open)));
+      // TURN can report the guest channel open a moment before the host's
+      // connection callback. Wait for that callback instead of sampling once.
+      await h.waitForFunction(()=>[...window.MarmaladeAddonBridge.state.connections.values()].some(e=>e.conn.open),null,{timeout:10000});
       if(forceRelay){
         const route=await g.evaluate(async()=>{
           const pc=window.MarmaladeAddonBridge.state.guestConn.peerConnection,stats=await pc.getStats();
