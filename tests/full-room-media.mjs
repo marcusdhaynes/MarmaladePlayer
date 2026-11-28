@@ -817,6 +817,17 @@ try {
       await sender.locator('#playPause').click({force:true});
       await sender.waitForFunction(()=>!!window.MarmaladeRollingBuffer?.offer());
       let began=Date.now();
+      await viewer.addInitScript(()=>{
+        window.__earlyBufferedAttach=[];
+        const original=Object.getOwnPropertyDescriptor(HTMLMediaElement.prototype,'src');
+        Object.defineProperty(HTMLMediaElement.prototype,'src',{...original,set(value){
+          if(this.id==='player'&&typeof value==='string'&&value.startsWith('blob:')){
+            const status=window.MarmaladeRollingBuffer?.getStatus();
+            window.__earlyBufferedAttach.push({preparing:status?.preparing,source:window.MarmaladeAddonBridge?.state.source});
+          }
+          return original.set.call(this,value);
+        }});
+      });
       await viewer.goto(await sender.locator('#inviteLink').inputValue());
       const full=async(label,minTime,maxTime=Infinity)=>{
         await viewer.waitForFunction(({height,minTime,maxTime})=>{
@@ -831,6 +842,8 @@ try {
         console.log('PASS contiguous guest buffer',height,label,'elapsed ms',Date.now()-began);
       };
       await full('join',0);
+      assert.equal(await viewer.evaluate(()=>window.__earlyBufferedAttach.some(x=>x.preparing&&x.source==='buffered-guest')),true,'Visible MSE attach must follow original-file preflight');
+      assert.equal(await viewer.evaluate(()=>document.querySelectorAll('video[aria-hidden="true"][style*="1px"]').length),0,'Preflight video released after handoff');
       await viewer.waitForFunction(()=>{
         const s=window.MarmaladeAddonBridge.state,v=document.querySelector('#player');
         return s.source==='buffered-guest'&&s.guestCall?.open&&s.guestLiveStream?.getVideoTracks().some(t=>t.readyState==='live')&&v.srcObject===null&&!!v.currentSrc;

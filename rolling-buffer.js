@@ -224,6 +224,8 @@
    closeAux(s);try{s.conn?.close();}catch{}
    try{Promise.resolve(s.remuxer?.destroy?.()).catch(()=>{});}catch{}
    if(s.url)URL.revokeObjectURL(s.url);
+   if(s.stagingVideo){s.stagingVideo.removeAttribute('src');s.stagingVideo.load();s.stagingVideo.remove();s.stagingVideo=null;}
+   if(s.stagingUrl){URL.revokeObjectURL(s.stagingUrl);s.stagingUrl=null;}
  }
  function retryBufferDelay(reason,wasReady){
    if(/codec unavailable|unknown movie duration|decoder unavailable|no playable tracks|no longer available/i.test(String(reason)))return 60000;
@@ -464,7 +466,7 @@
    for(const [a,b] of remove)if(current(s)&&b>a)await update(s.buffer,()=>s.buffer.remove(a,b));
  }
  function kick(s,ms=0){
-   if(!current(s)||!s.buffer)return;
+   if(!current(s)||!s.buffer||s.preparing)return;
    clearTimeout(s.kickTimer);s.kickTimer=setTimeout(()=>void pump(s),ms);
  }
  function position(s){return Math.max(0,Math.min(Math.max(0,s.duration-.02),bridge().expectedHostTime()));}
@@ -576,6 +578,52 @@
    }
    if(current(s))stop(true,'Media transfer could not reconnect');
  }
+ // Prepare real MSE ranges on a detached-output element before replacing
+ // the visible player. Keep the bounded remuxed chunks to initialize its
+ // permanent MediaSource; never move a MediaSource between video elements.
+ function preflightPlayable(ranges,time,duration){
+   return ahead(ranges,time)>=Math.max(0,Math.min(LOW,duration-time)-.05);
+ }
+ async function prepareInitialBuffer(s,mime,header){
+   const v=document.createElement('video');
+   v.muted=true;v.playsInline=true;v.preload='auto';
+   v.style.cssText='position:fixed;width:1px;height:1px;opacity:0;pointer-events:none;left:0;top:0;';
+   v.setAttribute('aria-hidden','true');document.body.append(v);
+   const ms=new MediaSource(),url=URL.createObjectURL(ms);
+   s.stagingVideo=v;s.stagingUrl=url;
+   try{
+     const opened=new Promise((resolve,reject)=>{
+       const timer=setTimeout(()=>reject(Error('Preflight MediaSource open timed out')),8000);
+       ms.addEventListener('sourceopen',()=>{clearTimeout(timer);resolve();},{once:true});
+     });
+     v.src=url;await opened;
+     if(!current(s))throw Error('Buffer session cancelled');
+     const buffer=ms.addSourceBuffer(mime);buffer.mode='segments';buffer.timestampOffset=header.timestampOffset||0;ms.duration=s.duration;
+     await update(buffer,()=>buffer.appendBuffer(header.data));
+     const chunks=[];let bytes=0,empty=0,cursor=null,revision=-1;
+     const deadline=Date.now()+90000;
+     while(current(s)&&Date.now()<deadline){
+       const a=bridge(),time=position(s),rev=a.state.hostSyncVersion;
+       if(preflightPlayable(buffer.buffered,time,s.duration))return chunks;
+       const reset=cursor===null||rev!==revision;
+       const chunk=reset?await s.remuxer.seek(time):await s.remuxer.read();
+       if(!current(s))throw Error('Buffer session cancelled');
+       if(chunk?.data?.byteLength){
+         bytes+=chunk.data.byteLength;
+         if(bytes>48*BLOCK)throw Error('Preflight media memory limit');
+         // Keep an independent copy: worker output may reuse its buffer.
+         const data=new Uint8Array(chunk.data).slice();
+         await update(buffer,()=>buffer.appendBuffer(data));
+         chunks.push(data);empty=0;cursor=time;revision=rev;
+       }else if(++empty>6)throw Error('No playable segments during preflight');
+       else await delay(100);
+     }
+     throw Error('Original-file preflight timed out');
+   }finally{
+     if(s.stagingVideo===v){v.removeAttribute('src');v.load();v.remove();s.stagingVideo=null;}
+     if(s.stagingUrl===url){URL.revokeObjectURL(url);s.stagingUrl=null;}
+   }
+ }
  async function start(o,control){
    const a=bridge();
    if(!a?.state.peer||!root.MediaSource||!root.MediaSource.isTypeSupported)return;
@@ -605,6 +653,9 @@
      if(!audioMimeType||!root.MediaSource.isTypeSupported(mime))throw Error('Source codec unavailable in this browser');
      s.duration=Number(header.info.input?.duration)||a.state.sharedDuration;
      if(!Number.isFinite(s.duration)||s.duration<=0)throw Error('Unknown movie duration');
+     s.preparing=true;
+     const initial=await prepareInitialBuffer(s,mime,header);
+     if(!current(s))return;
      const ms=new MediaSource();s.ms=ms;s.url=URL.createObjectURL(ms);
      const opened=new Promise((resolve,reject)=>{const timer=setTimeout(()=>reject(Error('MediaSource open timed out')),8000);ms.addEventListener('sourceopen',()=>{clearTimeout(timer);resolve();},{once:true});});
      s.attached=true;a.state.bufferedMode=true;a.state.waitingForBuffer=true;a.state.source='buffered-guest';
@@ -615,8 +666,16 @@
      await opened;if(!current(s))return;
      s.buffer=ms.addSourceBuffer(mime);s.buffer.mode='segments';s.buffer.timestampOffset=header.timestampOffset||0;ms.duration=s.duration;
      await update(s.buffer,()=>s.buffer.appendBuffer(header.data));
+     for(const data of initial){if(!current(s))return;await update(s.buffer,()=>s.buffer.appendBuffer(data));}
      if(!current(s))return;
-     a.media.currentTime=position(s);
+     const at=position(s);
+     a.media.currentTime=at;
+     s.cursor=at+ahead(s.buffer.buffered,at);
+     if(preflightPlayable(s.buffer.buffered,at,s.duration)){
+       s.ready=true;send(s,{type:'buffered-file-active',id:s.offer.id,active:true});
+       send(s,{type:'buffer-status',ready:true});
+     }
+     s.preparing=false;a.recoveryCheck();void a.syncSeekablePlayback();
      s.timer=setInterval(()=>{kick(s);if(s.ready&&Date.now()-(s.lastReport||0)>1000){s.lastReport=Date.now();const t=position(s);send(s,{type:'buffer-status',ready:playable(s.buffer.buffered,t,s.duration)});}},250);
      kick(s);
    }catch(e){if(current(s))stop(true,e.message);}
@@ -643,11 +702,11 @@
  function bufferStatus(s,time){
    const remaining=Number.isFinite(s.duration)?Math.max(0,s.duration-time):TARGET;
    const target=Math.min(TARGET,remaining);
-   return {target,capacity:s.capacity,ready:s.ready,seconds:s.buffer?ahead(s.buffer.buffered,time):0,
+   return {target,capacity:s.capacity,ready:s.ready,preparing:!!s.preparing,seconds:s.buffer?ahead(s.buffer.buffered,time):0,
      reconnecting:!!s.reconnecting,quotaLimited:s.capacity<Math.min(TARGET+5,remaining),
      diskBytes:s.disk?.size||0,diskAvailable:!!s.disk,transferLanes:(s.conn?.open?1:0)+[...(s.aux?.values()||[])].filter(c=>c.open).length,...transferHealth(s,root?.performance?.now?.()??Date.now())};
  }
- if(typeof module!=='undefined'&&module.exports)module.exports={ahead,changedWindow,goal,playable,validRange,openDiskCache,bufferStatus,createTransferScheduler,createTransferWindow,waitTransferCapacity,resumeRange,interruptedRange,transferHealth,splitRange,readParallel,recordBlockGoodput,rejectChannelRequests,retryBufferDelay,rangeDeadline,rangeTimeoutError,recoverableRangeFailure,TARGET};
+ if(typeof module!=='undefined'&&module.exports)module.exports={ahead,changedWindow,goal,playable,validRange,openDiskCache,bufferStatus,createTransferScheduler,createTransferWindow,waitTransferCapacity,resumeRange,interruptedRange,transferHealth,splitRange,readParallel,recordBlockGoodput,rejectChannelRequests,retryBufferDelay,preflightPlayable,rangeDeadline,rangeTimeoutError,recoverableRangeFailure,TARGET};
  if(!root)return;
  root.MarmaladeRollingBuffer={offer,hostChannel,closeHost,observe,stop,rebind,announce,kick:()=>{if(session)kick(session);},getStatus:()=>session?bufferStatus(session,session.buffer&&current(session)?position(session):0):null};
  root.addEventListener('marmalade:media-cleared',()=>{stop();closeHost();});

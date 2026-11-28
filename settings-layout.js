@@ -16,14 +16,14 @@
      win.clearTimeout(timer);timer=0;
      if(active){
        const {node,title,description}=active;
-       if(!node.hasAttribute('title'))node.setAttribute('title',title);
+       if(active.pointer&&!node.hasAttribute('title'))node.setAttribute('title',title);
        if(node.getAttribute('aria-describedby')===((description?description+' ':'')+'marmalade-ui-tooltip')){
          if(description)node.setAttribute('aria-describedby',description);else node.removeAttribute('aria-describedby');
        }
      }
      active=null;if(tip)tip.hidden=true;
    }
-   function show(node){
+   function show(node,pointer=false){
      hide();
      if(!node?.isConnected||node.disabled||!node.getClientRects().length)return;
      const title=node.getAttribute('title')?.trim();if(!title)return;
@@ -31,8 +31,9 @@
      if(!tip){tip=doc.createElement('div');tip.id='marmalade-ui-tooltip';tip.className='marmalade-ui-tooltip';tip.setAttribute('role','tooltip');}
      const container=doc.fullscreenElement||doc.webkitFullscreenElement||doc.body;
      if(tip.parentNode!==container)container.append(tip);
-     active={node,title,description};tip.textContent=title;tip.hidden=false;
-     node.removeAttribute('title');node.setAttribute('aria-describedby',(description?description+' ':'')+tip.id);
+     active={node,title,description,pointer};tip.textContent=title;tip.hidden=false;
+     if(pointer)node.removeAttribute('title');
+     node.setAttribute('aria-describedby',(description?description+' ':'')+tip.id);
      const r=node.getBoundingClientRect(),w=tip.offsetWidth,h=tip.offsetHeight;
      const x=Math.max(8,Math.min(win.innerWidth-w-8,r.left+(r.width-w)/2));
      const y=r.top>=h+14?r.top-h-6:Math.max(8,Math.min(win.innerHeight-h-8,r.bottom+6));
@@ -41,7 +42,7 @@
    doc.addEventListener('pointerover',event=>{
      if(event.pointerType==='touch')return;
      const node=target(event.target);if(!node||node.contains(event.relatedTarget))return;
-     hide();timer=win.setTimeout(()=>show(node),350);
+     hide();timer=win.setTimeout(()=>show(node,true),350);
    });
    doc.addEventListener('pointerout',event=>{
      const node=active?.node||target(event.target);

@@ -61,6 +61,10 @@ try{
   assert.equal(await page.evaluate(()=>document.activeElement.id),'settingsBtn');
   // Keyboard focus shows a readable, viewport-clamped description.
   const tooltip=page.locator('#marmalade-ui-tooltip');
+  // Escape dismisses the tooltip even when the palette restores focus.
+  // A new keyboard focus interaction must show it again.
+  await page.locator('#settingsBtn').evaluate(el=>el.blur());
+  await page.locator('#settingsBtn').focus();
   await tooltip.waitFor({state:'visible'});
   assert.equal(await tooltip.textContent(),'Settings');
   const tipBox=await tooltip.boundingBox();

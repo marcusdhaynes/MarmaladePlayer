@@ -2154,7 +2154,9 @@ body.native-pip-active.floating-overlay-active .stage.pip-interactive .subtitle-
   }
   function holdGuestPicture(){
     if(state.role!=='guest')return;
-    if(!pictureGuard||pictureGuard.hidden)rememberGuestPicture(performance.now(),true);
+    // Only sample a genuinely presented picture. During a seek or source
+    // reset drawImage can already return an empty frame despite readyState.
+    if(!pictureGuard||!pictureGuardAt)rememberGuestPicture(performance.now(),true);
     if(pictureGuard&&pictureGuardAt){pictureGuard.hidden=false;pictureGuardEpoch++;pictureGuardSource=null;}
   }
   function armGuestPictureRelease(){
@@ -4961,7 +4963,8 @@ body.native-pip-active.floating-overlay-active .stage.pip-interactive .subtitle-
         media.srcObject = null;
         stopGuestAudioRelay(false); // Keep output primed for an automatic retry.
         needsTapToPlay(false);
-        setStage('Waiting for the host…', 'The stream ended. The host can start it again.', 'ROOM CONNECTED');
+        if(pictureGuard&&!pictureGuard.hidden)showStage(true);
+        else setStage('Waiting for the host…', 'The stream ended. The host can start it again.', 'ROOM CONNECTED');
         badge('');
         el.network.textContent = 'P2P READY';
         connection('Reconnecting video…','error');

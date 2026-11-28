@@ -339,3 +339,12 @@ test('recoverable buffer errors retry quickly without spinning on unsupported co
  assert.equal(retryBufferDelay('MediaSource open timed out',false),15000);
  assert.equal(retryBufferDelay('Source codec unavailable in this browser',true),60000);
 });
+
+test('initial source handoff requires a contiguous playable buffer, not disconnected ranges',()=>{
+ const {preflightPlayable}=require('../rolling-buffer.js');
+ const ranges=(list)=>({length:list.length,start:i=>list[i][0],end:i=>list[i][1]});
+ assert.equal(preflightPlayable(ranges([[0,0.1],[9,20]]),0,100),false);
+ assert.equal(preflightPlayable(ranges([[0,3.2]]),0,100),true);
+ assert.equal(preflightPlayable(ranges([[0,3.2]]),2,100),false);
+ assert.equal(preflightPlayable(ranges([[98,100]]),98.5,100),true);
+});
