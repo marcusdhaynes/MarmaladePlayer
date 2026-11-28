@@ -188,6 +188,9 @@ try {
   console.log('E2E host opening');
   const host=await makePage();
   await host.goto('http://127.0.0.1:'+WEB_PORT,{waitUntil:'load'});
+  // This scenario measures pure live RTP; the separate HD/multi/network
+  // scenarios verify the dual-path engine with original buffering enabled.
+  await host.locator('#allowOriginalBuffer').evaluate(el=>{el.checked=false;el.dispatchEvent(new Event('change',{bubbles:true}));});
   await host.locator('#fileInput').setInputFiles({
     name:'full-stream.webm',mimeType:'video/webm',buffer:bytes
   });
@@ -360,8 +363,8 @@ try {
   },null,{timeout:15000});
   await guest.waitForTimeout(8200);
   const encoder1080=await host.evaluate(async()=>{
-    const pc=window.__debugPeerConnections.at(-1);
-    if(!pc)return {error:'No captured peer connection'};
+    const pc=[...window.MarmaladeAddonBridge.state.connections.values()].find(e=>e.call?.open)?.call.peerConnection;
+    if(!pc)return {error:'No active host media connection'};
     const stats=await pc.getStats();
     const video=[...stats.values()].filter(x=>x.type==='outbound-rtp'&&(x.kind==='video'||x.mediaType==='video'));
     return {track:pc.getSenders().filter(x=>x.track?.kind==='video').map(s=>({
@@ -373,8 +376,8 @@ try {
           rtt:x.currentRoundTripTime,nominated:x.nominated}))};
   });
   const decoder1080=await guest.evaluate(async()=>{
-    const pc=window.__debugPeerConnections.at(-1);
-    if(!pc)return {error:'No receiver PC'};
+    const pc=window.MarmaladeAddonBridge.state.guestCall?.peerConnection;
+    if(!pc)return {error:'No active guest media connection'};
     const stats=await pc.getStats();
     return [...stats.values()].filter(x=>x.type==='inbound-rtp'&&(x.kind==='video'||x.mediaType==='video'))
       .map(x=>({width:x.frameWidth,height:x.frameHeight,decoded:x.framesDecoded,
@@ -422,7 +425,7 @@ try {
   const aligned=await host.evaluate(()=>{
     const source=document.querySelector('#player');
     const monitor=document.querySelector('#hostSyncPreview');
-    const sender=window.__debugPeerConnections.at(-1)?.getSenders()
+    const sender=[...window.MarmaladeAddonBridge.state.connections.values()].find(e=>e.call?.open)?.call.peerConnection?.getSenders()
       .find(x=>x.track?.kind==='video');
     return {active:document.querySelector('#dropZone').classList.contains('host-sync-active'),
       sourceTime:source.currentTime,localTime:monitor.currentTime,
@@ -843,7 +846,7 @@ try {
       };
       await full('join',0);
       assert.equal(await viewer.evaluate(()=>window.__earlyBufferedAttach.some(x=>x.preparing&&x.source==='buffered-guest')),true,'Visible MSE attach must follow original-file preflight');
-      assert.equal(await viewer.evaluate(()=>document.querySelectorAll('video[aria-hidden="true"][style*="1px"]').length),0,'Preflight video released after handoff');
+      assert.equal(await viewer.evaluate(()=>document.querySelectorAll('video[data-marmalade-preflight]').length),0,'Preflight video released after handoff');
       await viewer.waitForFunction(()=>{
         const s=window.MarmaladeAddonBridge.state,v=document.querySelector('#player');
         return s.source==='buffered-guest'&&s.guestCall?.open&&s.guestLiveStream?.getVideoTracks().some(t=>t.readyState==='live')&&v.srcObject===null&&!!v.currentSrc;

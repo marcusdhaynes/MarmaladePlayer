@@ -1487,12 +1487,12 @@ body.native-pip-active.floating-overlay-active .stage.pip-interactive .subtitle-
     { id: '360', height: 360, bitrate: 520000, fps: 24 },
     { id: '480', height: 480, bitrate: 950000, fps: 24 },
     { id: '540', height: 540, bitrate: 1200000, fps: 24 },
-    { id: '720', height: 720, bitrate: 2400000, fps: 24 },
-    { id: '1080', height: 1080, bitrate: 4200000, fps: 24 },
+    { id: '720', height: 720, bitrate: 3500000, fps: 24 },
+    { id: '1080', height: 1080, bitrate: 6000000, fps: 24 },
   ];
   // Allow a single 1080p movie to retain motion detail without starving the
   // encoder. This is a ceiling; WebRTC still honors actual congestion.
-  const MAX_TOTAL_VIDEO_BPS = isMobile ? 5500000 : 12000000;
+  const MAX_TOTAL_VIDEO_BPS = isMobile ? 6500000 : 12000000;
   // Start each guest at the best available picture by default.
   // Never upscale a lower-resolution source; recommendedLevel clamps to it.
   const DEFAULT_LEVEL = '1080';
@@ -3967,14 +3967,30 @@ body.native-pip-active.floating-overlay-active .stage.pip-interactive .subtitle-
         }
         if(data.type==='buffered-file-active'&&typeof data.active==='boolean'){
           if(data.active&&window.MarmaladeRollingBuffer?.offer()?.id!==data.id)return;
+          const wasBuffered=entry.bufferedFile;
           entry.bufferedFile=data.active;
           entry.bufferReady=null;
+          if(wasBuffered&&!data.active){
+            // Standby recovery must not inherit an old low-quality budget.
+            entry.highBitrateFactor=1;entry.highHeadroomFactor=1;
+            entry.highStableSamples=0;entry.highStressSamples=0;
+            entry.previousEncoderStats=null;entry.motionRescue=false;
+            entry.applied='';
+          }
           // Keep the live call available during original-file playback.
           if(state.outgoing&&!entry.localMirror&&!entry.call)callGuest(conn.peer);
-          else {entry.applied='';void tuneAllGuests();}
+          else {
+            entry.applied='';
+            void tuneAllGuests().then(()=>{if(wasBuffered&&!entry.bufferedFile)issueKeyframe();});
+          }
         }
         if (data.type === 'buffer-status' && typeof data.ready==='boolean') {
+          const previousReady=entry.bufferReady;
           entry.bufferReady=data.ready;entry.lastBufferReport=performance.now();
+          if(entry.bufferedFile&&previousReady!==data.ready){
+            entry.applied='';
+            void tuneGuest(entry).then(()=>{if(!entry.bufferReady)issueKeyframe();});
+          }
           // Optional coordinated pause, only for seekable buffered sources.
           if((state.source==='hosted'||state.source==='file'||state.source==='native')&&state.strictSync){
             const active=[...state.connections.values()].filter(e=>e.conn.open&&!e.localMirror&&(state.source==='hosted'||e.bufferedFile));
@@ -4046,16 +4062,20 @@ body.native-pip-active.floating-overlay-active .stage.pip-interactive .subtitle-
           if (levelForGuest(entry).height > STREAM_HEIGHT) {
             const loss=entry.lastLoss, freezes=Number(data.freezes)||0;
             const fps=entry.lastFps, jitter=Number(data.jitter)||0;
-            const stressed=loss>.018 || freezes>0 || data.stalls>0 ||
-              (fps>0 && fps<21 && (jitter>70 || loss>.004));
-            if (stressed) {
-              entry.highStableSamples=0;
-              entry.highBitrateFactor=Math.max(.55,Math.round(
-                (entry.highBitrateFactor||1)*.84*100)/100);
-            } else if (++entry.highStableSamples>=5) {
+            // Decoder or CPU stalls alone are not evidence of congestion.
+            // Reduce the app bitrate only on corroborating network stress;
+            // WebRTC's own congestion controller remains in charge.
+            const stressed=loss>.025||(loss>.008&&jitter>70);
+            const severe=loss>.08;
+            entry.highStressSamples=stressed?(entry.highStressSamples||0)+1:0;
+            if (severe||entry.highStressSamples>=2) {
+              entry.highStableSamples=0;entry.highStressSamples=0;
+              entry.highBitrateFactor=Math.max(.7,Math.round(
+                (entry.highBitrateFactor||1)*.9*100)/100);
+            } else if (!stressed && ++entry.highStableSamples>=2) {
               entry.highStableSamples=0;
               entry.highBitrateFactor=Math.min(1,Math.round(
-                ((entry.highBitrateFactor||1)+.05)*100)/100);
+                ((entry.highBitrateFactor||1)+.1)*100)/100);
             }
             void tuneGuest(entry);
           }
@@ -4083,7 +4103,7 @@ body.native-pip-active.floating-overlay-active .stage.pip-interactive .subtitle-
     // The visible original-file picture has priority over hidden standby
     // encoding. Keep the standby call warm, but restore the chosen live tier
     // immediately when buffered-file-active becomes false.
-    if(entry.bufferedFile&&state.allowOriginalBuffer){
+    if(entry.bufferedFile&&entry.bufferReady!==false&&state.allowOriginalBuffer){
       const standby=available.filter(l=>l.height<=360).at(-1);
       if(standby)return {...standby,bitrate:Math.min(standby.bitrate,450000),fps:12};
     }
@@ -4441,7 +4461,7 @@ body.native-pip-active.floating-overlay-active .stage.pip-interactive .subtitle-
       params.encodings[0].maxBitrate = bitrate;
       // Manual capture carries the source cadence. Allow scheduler jitter
       // without a second 24 fps limiter silently dropping legitimate frames.
-      const captureFpsCeiling=entry.bufferedFile&&state.allowOriginalBuffer?12:30;
+      const captureFpsCeiling=entry.bufferedFile&&entry.bufferReady!==false&&state.allowOriginalBuffer?12:30;
       params.encodings[0].maxFramerate = captureFpsCeiling;
       params.encodings[0].scaleResolutionDownBy = scale;
       // Preserve genuine 720p/1080p on capable networks. The original bug
@@ -4498,7 +4518,7 @@ body.native-pip-active.floating-overlay-active .stage.pip-interactive .subtitle-
           width: Math.round(naturalWidth / (scalingSupported ? scale : 1)),
           height: Math.round(naturalHeight / (scalingSupported ? scale : 1)),
           bitrate, limited: bitrate < current.bitrate,
-          message: entry.bufferedFile&&state.allowOriginalBuffer?'Original-file playback prioritized; live standby remains connected.':entry.motionRescue
+          message: entry.bufferedFile&&entry.bufferReady!==false&&state.allowOriginalBuffer?'Original-file playback prioritized; live standby remains connected.':entry.motionRescue
             ? 'Frame-rate recovery active; the browser may temporarily reduce resolution'
             : scalingSupported ? '' : 'Resolution scaling unsupported by this browser; selected quality is a target' });
       }

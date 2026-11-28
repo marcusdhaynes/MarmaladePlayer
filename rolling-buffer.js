@@ -382,7 +382,7 @@
    const cap=Math.min(MAX_LANES,Number(s.offer.parallelRanges)||1);
    // Only use extra transport paths after measuring a slow primary path.
    // Healthy LAN transfers retain the ordinary single-channel protocol.
-   if(cap>1&&s.ready&&s.receivedBytes>=2*BLOCK&&s.goodputBps>0&&s.goodputBps<6e6&&now>=(s.nextLaneAttempt||0)){
+   if(cap>1&&s.receivedBytes>=2*BLOCK&&s.goodputBps>0&&s.goodputBps<6e6&&now>=(s.nextLaneAttempt||0)){
      s.nextLaneAttempt=now+15000;
      // Setup must not block the primary range or accumulate duplicate opens.
      if(!s.laneSetup){
@@ -582,13 +582,15 @@
  // the visible player. Keep the bounded remuxed chunks to initialize its
  // permanent MediaSource; never move a MediaSource between video elements.
  function preflightPlayable(ranges,time,duration){
-   return ahead(ranges,time)>=Math.max(0,Math.min(LOW,duration-time)-.05);
+   // More runway than the ordinary 3-second resume floor prevents
+   // repeated source changes as soon as the first playable chunk arrives.
+   return ahead(ranges,time)>=Math.max(0,Math.min(8,duration-time)-.05);
  }
  async function prepareInitialBuffer(s,mime,header){
    const v=document.createElement('video');
    v.muted=true;v.playsInline=true;v.preload='auto';
    v.style.cssText='position:fixed;width:1px;height:1px;opacity:0;pointer-events:none;left:0;top:0;';
-   v.setAttribute('aria-hidden','true');document.body.append(v);
+   v.setAttribute('aria-hidden','true');v.dataset.marmaladePreflight='true';document.body.append(v);
    const ms=new MediaSource(),url=URL.createObjectURL(ms);
    s.stagingVideo=v;s.stagingUrl=url;
    try{
