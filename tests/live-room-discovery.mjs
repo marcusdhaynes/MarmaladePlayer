@@ -58,4 +58,26 @@ try{
   assert.equal(await appGuest.locator('#joinActive').evaluate(e=>!e.hidden),true);
   console.log('PASS live MarmaladePlayer app-host registration and guest invitation',invite);
   await Promise.all([appHost.close(),appGuest.close()]);
+  // The actual public domain and Pages must use the same signaling namespace.
+  // Exercise each direction rather than assuming a successful Pages-only test
+  // means production invitations work on different installed versions.
+  const production='https://marmaladeum.com/';
+  for(const [hostUrl,guestUrl] of [[production,url],[url,production],[production,production]]){
+    const h=await browser.newPage(),g=await browser.newPage();
+    try{
+      await h.goto(hostUrl,{waitUntil:'domcontentloaded'});
+      await h.waitForFunction(()=>typeof Peer==='function',null,{timeout:25000});
+      await h.locator('#createRoom').evaluate(b=>b.click());
+      await h.waitForFunction(()=>window.MarmaladeAddonBridge?.state.peer?.open,null,{timeout:45000});
+      const invite=await h.locator('#inviteLink').inputValue();
+      const code=new URL(invite).searchParams.get('room');
+      assert(code,'Host must publish a registered room code');
+      const destination=new URL(guestUrl);destination.searchParams.set('room',code);
+      await g.goto(destination.href,{waitUntil:'domcontentloaded'});
+      await g.waitForFunction(()=>window.MarmaladeAddonBridge?.state.guestConn?.open,null,{timeout:60000});
+      assert.equal(await g.evaluate(()=>window.MarmaladeAddonBridge.state.code),code);
+      assert(await h.evaluate(()=>[...window.MarmaladeAddonBridge.state.connections.values()].some(e=>e.conn.open)));
+      console.log('PASS cross-origin actual room handshake',hostUrl,guestUrl);
+    }finally{await Promise.all([h.close(),g.close()]);}
+  }
 }finally{await browser.close();}

@@ -1431,6 +1431,9 @@ body.native-pip-active.floating-overlay-active .stage.pip-interactive .subtitle-
     { urls: 'stun:stun.cloudflare.com:3478' },
   ] } };
   const STUN_SERVERS=PEER_OPTIONS.config.iceServers.slice();
+  // Public fallback shipped by PeerJS 1.5.5 itself, not private credentials.
+  // Preserve direct candidates; use TURN only if the ICE route requires it.
+  const PEERJS_RELAY={urls:['turn:eu-0.turn.peerjs.com:3478','turn:us-0.turn.peerjs.com:3478'],username:'peerjs',credential:'peerjsp'};
   // TURN cannot work without real provider credentials. Keep secrets in
   // sessionStorage (not links or rooms). Reconfigure before every new peer.
   let managedRelayServers=[],managedRelayExpires=0,managedRelayPending=null;
@@ -1473,9 +1476,14 @@ body.native-pip-active.floating-overlay-active .stage.pip-interactive .subtitle-
       const credential=sessionStorage.getItem('marmalade:turn-relay-password')||'';
       const urls=raw.split(/[\s,;]+/).filter(Boolean).filter(validTurnUrl);
       if(urls.length&&username&&credential)servers.push({urls,username,credential});
-      PEER_OPTIONS.config.iceTransportPolicy=servers.length>STUN_SERVERS.length&&
+      // A custom/managed relay takes precedence over the public fallback.
+      if(servers.length===STUN_SERVERS.length)servers.push(PEERJS_RELAY);
+      PEER_OPTIONS.config.iceTransportPolicy=
         sessionStorage.getItem('marmalade:turn-force-relay')==='true'?'relay':'all';
-    }catch{PEER_OPTIONS.config.iceTransportPolicy='all';}
+    }catch{
+      if(servers.length===STUN_SERVERS.length)servers.push(PEERJS_RELAY);
+      PEER_OPTIONS.config.iceTransportPolicy='all';
+    }
     PEER_OPTIONS.config.iceServers=servers;
   }
   window.MarmaladeConfigureIce=configureIce;
@@ -4781,6 +4789,13 @@ body.native-pip-active.floating-overlay-active .stage.pip-interactive .subtitle-
   }
   function configureHostPeer(peer,code){
     setupHostConnections(peer);
+    // Also watchdog the FIRST registration, not just a previously online room.
+    clearTimeout(hostRegistrationTimer);
+    hostRegistrationTimer=setTimeout(()=>{
+      if(state.peer!==peer||state.role!=='host'||peer.open)return;
+      try{peer.destroy();}catch{}
+      recoverHost(peer,code);
+    },JOIN_TIMEOUT_MS);
     peer.on('open',()=>{
       if(state.peer!==peer||state.role!=='host')return;
       stopHostRecovery();
@@ -5141,7 +5156,7 @@ body.native-pip-active.floating-overlay-active .stage.pip-interactive .subtitle-
       }
     }
   }
-  const JOIN_TIMEOUT_MS = 13500;
+  const JOIN_TIMEOUT_MS = 24000;
   const SIGNALING_READY_DIAGNOSTIC_MS=2600;
   const MAX_JOIN_ATTEMPTS = 6;
   function joinFailed(message, fatal = false, expectedPeer = state.peer) {
@@ -5173,7 +5188,7 @@ body.native-pip-active.floating-overlay-active .stage.pip-interactive .subtitle-
       {detail:{code:retryCode,reason:message}}));
     connection(fatal?'Room unavailable':'Unable to connect','error');
     if(!el.stage.classList.contains('has-video')){
-      setStage('Host not reachable',message,'CONNECTION TROUBLE');
+      setStage(message.includes('Host room is not registered')?'Host not reachable':'Room connection failed',message,'CONNECTION TROUBLE');
       el.stage.classList.add('join-failed');
       document.getElementById('stageRetryJoin').hidden=false;
     }
@@ -5207,7 +5222,14 @@ body.native-pip-active.floating-overlay-active .stage.pip-interactive .subtitle-
     state.joinTimeout = setTimeout(() => {
       if(state.peer!==peer)return;
       if(replacing){if(!peer.open)try{peer.destroy();}catch{}}
-      else joinFailed('The host has not appeared on the room service. The host must show "Room online" and keep their app open.',false,peer);
+      else {
+        const registered=peer.open&&!peer.disconnected;
+        const offered=!!state.guestConn;
+        const message=registered&&offered?
+          'Room connection timed out after contacting the signaling service. Check VPN/firewall or relay availability; the host may still be online.':
+          'Could not register with the room service. Check your internet connection.';
+        joinFailed(message,false,peer);
+      }
     },JOIN_TIMEOUT_MS);
     setupGuestCallHandler(peer);
     let controlRetries=0,controlRecoveryStarted=recoveryStarted,signalingTimer=0,signalingAttempt=0;
