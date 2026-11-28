@@ -43,12 +43,21 @@
        tip.style.left=x+'px';tip.style.top=y+'px';
      }finally{positioning=false;}
    }
-   // A keyboard tooltip stays with its focused control. The short 320px page
-   // can scroll by the footer overflow while the relay probe settles, and
-   // dismissing on that scroll left the tooltip with no box.
+   // Move a keyboard tooltip without hiding it. Toggling visibility here
+   // makes Firefox cancel the click that opened Settings, and a plain
+   // dismiss leaves the 320px tooltip with no box when the footer scrolls.
+   function place(node){
+     if(!tip||tip.hidden)return;
+     const r=node.getBoundingClientRect();
+     if(!r.width&&!r.height){hide();return;}
+     const w=tip.offsetWidth,h=tip.offsetHeight;
+     const x=Math.max(8,Math.min(win.innerWidth-w-8,r.left+(r.width-w)/2));
+     const y=r.top>=h+14?r.top-h-6:Math.max(8,Math.min(win.innerHeight-h-8,r.bottom+6));
+     tip.style.left=x+'px';tip.style.top=y+'px';
+   }
    function followLayout(){
      if(!active||active.pointer||doc.activeElement!==active.node){hide();return;}
-     show(active.node,false);
+     place(active.node);
    }
    doc.addEventListener('pointerover',event=>{
      if(event.pointerType==='touch')return;
