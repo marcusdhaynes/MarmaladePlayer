@@ -3343,6 +3343,7 @@ body.native-pip-active.floating-overlay-active .stage.pip-interactive .subtitle-
     if(pictureGuard)pictureGuard.hidden=true;
     state.bufferShowingLive=true;
     state.waitingForBuffer=false;
+    if(!media.paused)media.pause();
     const level=state.soundMuted?0:state.volumePercent/100;
     cover.muted=state.soundMuted||level===0;
     try{cover.volume=Math.min(1,level);}catch{}
@@ -3361,7 +3362,14 @@ body.native-pip-active.floating-overlay-active .stage.pip-interactive .subtitle-
       if(ahead>=12){
         hideLiveDuringBuffer();
         const at=window.MarmaladeRollingBuffer?.hostPosition?.();
-        if(Number.isFinite(at)){try{media.currentTime=at;}catch{}}
+        // Never rewind the file to match the host. A backward seek is the
+        // snap the guest just reported. Slow down if we are early; jump only
+        // forward, and only when the gap is real.
+        if(Number.isFinite(at)){
+          const gap=at-media.currentTime;
+          if(gap>0.8){try{media.currentTime=at;}catch{}}
+          else if(gap<-0.3)media.playbackRate=0.92;
+        }
         state.waitingForBuffer=false;
         if(state.hostPlaying&&media.paused){try{await media.play();}catch{needsTapToPlay(true);}}
       }
@@ -3373,8 +3381,9 @@ body.native-pip-active.floating-overlay-active .stage.pip-interactive .subtitle-
     const nowMs=performance.now();
     if(media.currentTime>(syncProgressTime||0)+.2){syncProgressTime=media.currentTime;syncProgressAt=nowMs;}
     const hardSeek=target=>{
-      const jump=Math.abs(target-media.currentTime);
-      pictureHoldOnSeek=jump>1;
+      const jump=target-media.currentTime;
+      if(jump<-0.35&&!(revisionChanged&&jump<-1.5)){media.playbackRate=0.9;return;}
+      pictureHoldOnSeek=Math.abs(jump)>1;
       try{media.currentTime=clamp(target,0,media.duration);}catch{}
       pictureHoldOnSeek=false;
       syncHardSeekAt=nowMs;
@@ -4174,6 +4183,7 @@ body.native-pip-active.floating-overlay-active .stage.pip-interactive .subtitle-
         }
         if (data.type === 'buffer-status' && typeof data.ready==='boolean') {
           entry.bufferReady=data.ready;entry.lastBufferReport=performance.now();
+          if(typeof data.watchingLive==='boolean')entry.watchingLive=data.watchingLive;
           // Optional coordinated pause, only for seekable buffered sources.
           if((state.source==='hosted'||state.source==='file'||state.source==='native')&&state.strictSync){
             const active=[...state.connections.values()].filter(e=>e.conn.open&&!e.localMirror&&(state.source==='hosted'||e.bufferedFile));
@@ -4451,6 +4461,15 @@ body.native-pip-active.floating-overlay-active .stage.pip-interactive .subtitle-
         const pressure=loss>.015||networkLimited||blocky;
         const transferPressure=loss>.03;
         entry.liveTransferHealth={at:now,pressure:transferPressure,healthy:!transferPressure,local:Number.isFinite(rtt)&&rtt<.05};
+        // While the guest is watching the original file on a delayed link,
+        // the live encode is only a standby. Leave it at 2 Mbps so the file
+        // can build its window. The picture they are watching is the file.
+        const standbyCap=entry.bufferedFile&&!entry.watchingLive&&Number.isFinite(rtt)&&rtt>.04?2000000:0;
+        if((entry.standbyBitrateCap||0)!==standbyCap&&(standbyCap===0||levelForGuest(entry).bitrate>standbyCap)){
+          entry.standbyBitrateCap=standbyCap;
+          entry.applied='';
+          void tuneGuest(entry);
+        }
         const roomBelow=LEVELS.filter(level=>level.height<height).length;
         if(pressure){
           entry.clearQualityWindows=0;
@@ -4656,9 +4675,11 @@ body.native-pip-active.floating-overlay-active .stage.pip-interactive .subtitle-
       ? getHighVideoTrack(current.height,!!(entry.compatCanvas||entry.captureRescue))
       : entry.compatCanvas ? getCompatCanvasTrack(sending.height) : state.outgoing?.getVideoTracks()[0];
     if (!newTrack || newTrack.readyState !== 'live') return;
-    const bitrate = budgetForGuest(entry,Math.round(sending.bitrate *
+    let bitrate = budgetForGuest(entry,Math.round(sending.bitrate *
       (current.height > STREAM_HEIGHT ?
         (entry.highBitrateFactor ?? 1)*(entry.highHeadroomFactor ?? 1) : 1)));
+    if(entry.bufferedFile&&!entry.watchingLive&&entry.standbyBitrateCap)
+      bitrate=Math.min(bitrate,entry.standbyBitrateCap);
     const exactCapture=[...state.lowCompatCaptures.values()].find(c=>c.track===newTrack);
     const naturalHeight = newTrack.getSettings?.().height || exactCapture?.height || (wantsHigh ? sourceHeight() : STREAM_HEIGHT);
     const naturalWidth = newTrack.getSettings?.().width || exactCapture?.width || (wantsHigh ? media.videoWidth : STREAM_WIDTH);
