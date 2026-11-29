@@ -1549,6 +1549,16 @@ body.native-pip-active.floating-overlay-active .stage.pip-interactive .subtitle-
   // several source frames. The watchdog is a fallback, not a second cadence.
   const CAPTURE_WATCHDOG_MS = Math.round(1000/STREAM_FPS*1.5);
   const CAPTURE_WATCHDOG_TICK = Math.round(1000/STREAM_FPS/2);
+  // requestVideoFrameCallback can fire again for the same source frame.
+  // Capturing that twice, especially from a desynchronized canvas, makes the
+  // guest alternate between the live frame and the one before it.
+  function captureFrameIsNew(clock, metadata){
+    const mediaTime=Number(metadata?.mediaTime);
+    if(!Number.isFinite(mediaTime))return true;
+    if(Number.isFinite(clock.mediaTime)&&Math.abs(mediaTime-clock.mediaTime)<0.0004)return false;
+    clock.mediaTime=mediaTime;
+    return true;
+  }
   // Base capture remains lightweight. Native/full-resolution capture is lazy and
   // only started when somebody explicitly requests >540p or Original.
   const LEVELS = [
@@ -2257,9 +2267,29 @@ body.native-pip-active.floating-overlay-active .stage.pip-interactive .subtitle-
   }
   window.addEventListener('marmalade:media-cleared',clearGuestPicture);
   window.addEventListener('marmalade:video-selected',clearGuestPicture);
-  media.addEventListener('waiting',()=>{if(state.role==='guest'&&state.source==='buffered-guest'){holdGuestPicture();armGuestPictureRelease();}});
-  media.addEventListener('seeking',()=>{if(state.role==='guest'&&state.source==='buffered-guest'){holdGuestPicture();armGuestPictureRelease();}});
-  media.addEventListener('playing',()=>{if(state.role==='guest')armGuestPictureRelease();});
+  // A brief decoder wait used to cover the movie with the last sampled still,
+  // then reveal live video, then cover it again. That is the snap between
+  // the stream and a previous image. Hold only when the gap actually lasts.
+  let pictureHoldTimer=0, pictureHoldOnSeek=false;
+  function scheduleGuestPictureHold(){
+    if(state.role!=='guest'||state.source!=='buffered-guest')return;
+    clearTimeout(pictureHoldTimer);
+    pictureHoldTimer=setTimeout(()=>{
+      pictureHoldTimer=0;
+      if(state.source!=='buffered-guest'||media.readyState>=3)return;
+      holdGuestPicture();armGuestPictureRelease();
+    },280);
+  }
+  media.addEventListener('waiting',scheduleGuestPictureHold);
+  media.addEventListener('seeking',()=>{
+    if(state.role==='guest'&&state.source==='buffered-guest'&&pictureHoldOnSeek){
+      holdGuestPicture();armGuestPictureRelease();
+    }
+  });
+  media.addEventListener('playing',()=>{
+    clearTimeout(pictureHoldTimer);pictureHoldTimer=0;
+    if(state.role==='guest')armGuestPictureRelease();
+  });
   function startFpsMeasurement() {
     if (typeof media.requestVideoFrameCallback === 'function') {
       const frame = (now, metadata) => {
@@ -3057,21 +3087,29 @@ body.native-pip-active.floating-overlay-active .stage.pip-interactive .subtitle-
       const mild=loss>.009||jitter>40;
       const ceiling=mode==='fast'?330:mode==='balanced'?800:1400;
       const old=state.highPlayoutTarget||base;
-      const target=stressed?Math.min(ceiling,Math.max(base,old)+150):
-        mild?Math.min(ceiling,Math.max(base,old)+50):Math.max(base,old-45);
-      if(!state.highPlayoutTarget||performance.now()-state.highPlayoutLastSampleAt>2200){
-        state.highPlayoutTarget=Math.round(target);
-        state.highPlayoutLastSampleAt=performance.now();
-      }
-      for(const receiver of pc.getReceivers()){
-        if(receiver.track?.kind!=='video')continue;
-        setReceiverPlayout(receiver,state.highPlayoutTarget);
-      }
+      const target=stressed?Math.min(ceiling,Math.max(base,old)+40):
+        mild?Math.min(ceiling,Math.max(base,old)+20):Math.max(base,old-20);
+      state.highPlayoutTarget=Math.round(target);
+      commitReceiverPlayout(pc,state.highPlayoutTarget);
       return;
     }
+    commitReceiverPlayout(pc,state.jitterTarget);
+  }
+  // Writing jitterBufferTarget makes Chrome replay already-displayed frames,
+  // which looks like the movie snapping back. Move the queue rarely and by
+  // a small step once playback has started.
+  function commitReceiverPlayout(pc,target){
+    const now=performance.now();
+    const previous=state.appliedPlayoutTarget||0;
+    let next=Math.round(Math.max(0,target));
+    if(previous){
+      if(now-(state.appliedPlayoutAt||0)<8000||Math.abs(next-previous)<40)next=previous;
+      else next=Math.round(previous+Math.sign(next-previous)*Math.min(40,Math.abs(next-previous)));
+    }
+    if(next!==previous){state.appliedPlayoutTarget=next;state.appliedPlayoutAt=now;}
     for(const receiver of pc.getReceivers()){
       if(receiver.track?.kind!=='video')continue;
-      setReceiverPlayout(receiver,state.jitterTarget);
+      setReceiverPlayout(receiver,next);
     }
   }
   async function fileFingerprint(file) {
@@ -3277,32 +3315,52 @@ body.native-pip-active.floating-overlay-active .stage.pip-interactive .subtitle-
       state.localClockSampleAt=now;
     }
   }
+  let syncHardSeekAt=0, syncProgressTime=0, syncProgressAt=0;
   async function syncSeekablePlayback(force=false) {
     if (state.role !== 'guest' || !(state.localVerified || state.bufferedMode) || !Number.isFinite(media.duration) || !media.duration) return;
     const expected = expectedHostTime();
     const drift = expected - media.currentTime;
+    const revisionChanged = state.hostSyncVersion !== state.localLastSync;
+    const nowMs=performance.now();
+    if(media.currentTime>(syncProgressTime||0)+.2){syncProgressTime=media.currentTime;syncProgressAt=nowMs;}
+    const hardSeek=target=>{
+      const jump=Math.abs(target-media.currentTime);
+      pictureHoldOnSeek=jump>1;
+      try{media.currentTime=clamp(target,0,media.duration);}catch{}
+      pictureHoldOnSeek=false;
+      syncHardSeekAt=nowMs;
+      syncProgressTime=media.currentTime;
+      syncProgressAt=nowMs;
+      media.playbackRate=1;
+    };
     if(state.source==='buffered-guest'){
       // Do not repeatedly seek an unfilled range while the transfer is working.
+      // A seek into a gap snaps to an earlier keyframe; the next correction
+      // then seeks again, so the picture walks backward.
       const ranges=media.buffered;
       let available=0;for(let i=0;i<ranges.length;i++)if(ranges.start(i)<=expected+.08&&ranges.end(i)>expected){available=ranges.end(i)-expected;break;}
       if(available<.15&&expected<media.duration-.1){
         if(!state.waitingForBuffer){state.waitingForBuffer=true;notifyWaiting(false);}
         if(!media.paused)media.pause();
-        if(state.hostSyncVersion!==state.localLastSync||Math.abs(drift)>5){try{media.currentTime=expected;}catch{}state.localLastSync=state.hostSyncVersion;}
+        if(((revisionChanged&&Math.abs(drift)>1)||Math.abs(drift)>8) &&
+           (revisionChanged||nowMs-syncHardSeekAt>1200))hardSeek(expected);
+        state.localLastSync=state.hostSyncVersion;
         window.MarmaladeRollingBuffer?.kick();return;
       }
     }
-    const revisionChanged = state.hostSyncVersion !== state.localLastSync;
-    // Respond quickly to deliberate host seeks while nudging smaller drift
-    // with a capped playback-rate correction instead of constant hard jumps.
-    if(force || (revisionChanged&&Math.abs(drift)>.075) || Math.abs(drift)>.48){
-      if(Math.abs(drift)>.075||force)
-        try{media.currentTime=clamp(expected,0,media.duration);}catch{}
+    const sinceSeek=nowMs-syncHardSeekAt;
+    const hostMoved=revisionChanged&&Math.abs(drift)>.35;
+    const notMoving=state.hostPlaying&&!media.paused&&nowMs-(syncProgressAt||nowMs)>2000;
+    // Stay on the playing timeline. Large drift after a keyframe landing is
+    // caught with playback rate. Another seek would repeat the same landing.
+    const stuck=Math.abs(drift)>3&&notMoving&&sinceSeek>2500;
+    if(force||hostMoved||stuck){
+      if(Math.abs(drift)>.12||(force&&expected>.3&&media.currentTime<.25))hardSeek(expected);
       state.localLastSync=state.hostSyncVersion;
-      media.playbackRate=1;
     }else{
       state.localLastSync=state.hostSyncVersion;
-      media.playbackRate=Math.abs(drift)<.04?1:drift>0?1.035:.965;
+      const rate=Math.abs(drift)<.08?1:Math.max(.9,Math.min(1.12,1+drift*.08));
+      if(Math.abs((media.playbackRate||1)-rate)>.008)media.playbackRate=rate;
     }
     if (state.hostPlaying && media.paused && !state.waitingForBuffer) {
       try { await media.play(); needsTapToPlay(false); } catch { needsTapToPlay(true); }
@@ -4165,6 +4223,15 @@ body.native-pip-active.floating-overlay-active .stage.pip-interactive .subtitle-
       available.filter(l => l.height <= Number(entry.mode)).at(-1) || available.at(-1) || LEVELS[2];
     return target; // Fixed until this guest explicitly selects another level.
   }
+  // A congested link keeps the guest's selection and steps the sent picture
+  // down. Lower resolution stays sharp; holding 1080p on a full link pixelates.
+  function sendLevelForGuest(entry){
+    const selected=levelForGuest(entry);
+    const steps=Math.max(0,entry.qualityStepsDown||0);
+    if(!steps)return selected;
+    const lower=LEVELS.filter(level=>level.height<selected.height);
+    return lower[Math.max(0,lower.length-steps)]||selected;
+  }
   // One 540p track is shared by low-bandwidth guests. A second original-size
   // track is captured ONLY on demand. This prevents 4K processing for everyone.
   // High-quality capture is created lazily at the highest actual requested tier.
@@ -4210,7 +4277,7 @@ body.native-pip-active.floating-overlay-active .stage.pip-interactive .subtitle-
       const canvas = document.createElement('canvas');
       canvas.width = Math.max(2,Math.round(media.videoWidth * factor));
       canvas.height = Math.max(2,Math.round(media.videoHeight * factor));
-      const ctx = canvas.getContext('2d',{alpha:false,desynchronized:true});
+      const ctx = canvas.getContext('2d',{alpha:false});
       if (!ctx || !canvas.captureStream) return null;
       if (state.highTimer) { clearInterval(state.highTimer); state.highTimer=null; }
       if (state.highFrameHandle !== null && state.highFrameHandle !== undefined) {
@@ -4231,6 +4298,7 @@ body.native-pip-active.floating-overlay-active .stage.pip-interactive .subtitle-
         capturedTrack=highStream.getVideoTracks()[0]||null;
       }
       let lastPaint=-Infinity,lastDecodedCallback=-Infinity;
+      const frameClock={mediaTime:-1};
       const paint=(now,decoded=false)=>{
         // Decoded callbacks may arrive in bursts on 60 Hz displays. A wall-clock
         // minimum interval discards valid 24 fps source frames in those bursts.
@@ -4248,11 +4316,11 @@ body.native-pip-active.floating-overlay-active .stage.pip-interactive .subtitle-
       state.highTrack=capturedTrack;
       paint(performance.now());
       if(typeof media.requestVideoFrameCallback==='function'){
-        const onFrame=now=>{
+        const onFrame=(now,metadata)=>{
           if(state.highCanvas!==canvas)return;
           lastDecodedCallback=performance.now();
           state.highFrameHandle=media.requestVideoFrameCallback(onFrame);
-          if(!state.highPaintIdle)paint(now,true);
+          if(!state.highPaintIdle&&captureFrameIsNew(frameClock,metadata))paint(now,true);
         };
         state.highFrameHandle=media.requestVideoFrameCallback(onFrame);
       }
@@ -4309,16 +4377,39 @@ body.native-pip-active.floating-overlay-active .stage.pip-interactive .subtitle-
         }
       });
       const height=levelForGuest(entry).height;
-      const targetHeight=Math.min(height,sourceHeight()||height);
+      const sendingHeight=sendLevelForGuest(entry).height;
+      const targetHeight=Math.min(sendingHeight,sourceHeight()||sendingHeight);
       const loss=entry.lastLoss||0;
       const networkLimited=outbound.qualityLimitationReason==='bandwidth';
+      entry.lastLimit=outbound.qualityLimitationReason||'none';
       const undersized=outbound.frameHeight>0&&outbound.frameHeight<targetHeight*.95;
-      // A static shot need not spend the maximum bitrate. Only actual
-      // congestion, under-resolution, or reported loss throttles bulk traffic.
+      // A static shot need not spend the maximum bitrate. Only a link that is
+      // actually lossy or bandwidth-limited yields the original-file transfer.
+      // Treating a 20 fps local encode as congestion starved every guest's
+      // buffer and left them on the pixelated live fallback.
       if(!media.paused&&previous&&secs>=1.4){
-        const pressure=loss>.015||networkLimited||undersized||fps<21||
-          !!entry.lastHealth?.freezes||!!entry.lastHealth?.stalls;
-        entry.liveTransferHealth={at:now,pressure,healthy:!pressure&&fps>=21&&!undersized,local:rtt<.015};
+        const pressure=loss>.02||networkLimited;
+        entry.liveTransferHealth={at:now,pressure,healthy:!pressure&&fps>=16&&!undersized,local:rtt<.02};
+        const roomBelow=LEVELS.filter(level=>level.height<height).length;
+        if(pressure){
+          entry.clearQualityWindows=0;
+          entry.congestedWindows=(entry.congestedWindows||0)+1;
+          if(entry.congestedWindows>=2&&(entry.qualityStepsDown||0)<roomBelow){
+            entry.qualityStepsDown=(entry.qualityStepsDown||0)+1;
+            entry.congestedWindows=0;
+            entry.applied='';
+            void tuneGuest(entry);
+          }
+        }else if(loss<.005&&fps>=20&&!networkLimited){
+          entry.congestedWindows=0;
+          entry.clearQualityWindows=(entry.clearQualityWindows||0)+1;
+          if((entry.qualityStepsDown||0)>0&&entry.clearQualityWindows>=4){
+            entry.qualityStepsDown--;
+            entry.clearQualityWindows=0;
+            entry.applied='';
+            void tuneGuest(entry);
+          }
+        }else entry.congestedWindows=0;
       }
       // First preserve 720p/1080p and their true frame size. If the
       // encoder actually falls to slideshow FPS for two consecutive windows,
@@ -4424,7 +4515,7 @@ body.native-pip-active.floating-overlay-active .stage.pip-interactive .subtitle-
     const canvas=document.createElement('canvas');
     canvas.height=actualHeight;
     canvas.width=Math.max(2,Math.round(media.videoWidth*actualHeight/media.videoHeight/2)*2);
-    const ctx=canvas.getContext('2d',{alpha:false,desynchronized:true});
+    const ctx=canvas.getContext('2d',{alpha:false});
     if(!ctx||!canvas.captureStream)return null;
     let stream,track,manual;
     try{
@@ -4434,6 +4525,7 @@ body.native-pip-active.floating-overlay-active .stage.pip-interactive .subtitle-
     }catch{track?.stop();return null;}
     if(!track)return null;
     let disposed=false,frameHandle=null,timer=null,lastPaint=-Infinity,lastDecoded=-Infinity;
+    const frameClock={mediaTime:-1};
     const record={track,height:actualHeight,width:canvas.width,decodedPaints:0,watchdogPaints:0,dispose(){
       if(disposed)return;disposed=true;
       if(timer!==null)clearInterval(timer);
@@ -4455,11 +4547,11 @@ body.native-pip-active.floating-overlay-active .stage.pip-interactive .subtitle-
     if('contentHint' in track)try{track.contentHint='motion';}catch{}
     paint(performance.now());
     if(manual&&typeof media.requestVideoFrameCallback==='function'){
-      const onFrame=now=>{
+      const onFrame=(now,metadata)=>{
         if(disposed||track.readyState!=='live')return;
         lastDecoded=performance.now();
         frameHandle=media.requestVideoFrameCallback(onFrame);
-        paint(now,true);
+        if(captureFrameIsNew(frameClock,metadata))paint(now,true);
       };
       frameHandle=media.requestVideoFrameCallback(onFrame);
     }
@@ -4494,23 +4586,25 @@ body.native-pip-active.floating-overlay-active .stage.pip-interactive .subtitle-
     const sender = pc.getSenders?.().find(item => item.track?.kind === 'video');
     if (!sender?.getParameters || !sender.setParameters) return;
     const current = levelForGuest(entry);
+    const sending = sendLevelForGuest(entry);
     const wantsHigh = current.height > STREAM_HEIGHT && sourceHeight() > STREAM_HEIGHT;
     // A movie can look fine to the host while a native captureStream sender
     // delivers solid black. A guest whose sampled pixels disagree with the
     // host's can request a one-time canvas capture, per guest.
     const newTrack = wantsHigh
       ? getHighVideoTrack(current.height,!!(entry.compatCanvas||entry.captureRescue))
-      : entry.compatCanvas ? getCompatCanvasTrack(current.height) : state.outgoing?.getVideoTracks()[0];
+      : entry.compatCanvas ? getCompatCanvasTrack(sending.height) : state.outgoing?.getVideoTracks()[0];
     if (!newTrack || newTrack.readyState !== 'live') return;
-    const bitrate = budgetForGuest(entry,Math.round(current.bitrate *
+    const bitrate = budgetForGuest(entry,Math.round(sending.bitrate *
       (current.height > STREAM_HEIGHT ?
         (entry.highBitrateFactor ?? 1)*(entry.highHeadroomFactor ?? 1) : 1)));
     const exactCapture=[...state.lowCompatCaptures.values()].find(c=>c.track===newTrack);
     const naturalHeight = newTrack.getSettings?.().height || exactCapture?.height || (wantsHigh ? sourceHeight() : STREAM_HEIGHT);
     const naturalWidth = newTrack.getSettings?.().width || exactCapture?.width || (wantsHigh ? media.videoWidth : STREAM_WIDTH);
-    const scale = Math.max(1, naturalHeight / Math.max(1, current.height),
-      naturalWidth / Math.max(1, Math.round(current.height * naturalWidth / Math.max(1, naturalHeight))));
-    const signature = `${newTrack.id}/${bitrate}/${scale.toFixed(2)}/${current.fps}/${entry.motionRescue?'rescue':'detail'}`;
+    const scale = Math.max(1, naturalHeight / Math.max(1, sending.height),
+      naturalWidth / Math.max(1, Math.round(sending.height * naturalWidth / Math.max(1, naturalHeight))));
+    const relieve=(sending.height<current.height)||entry.motionRescue||entry.lastLimit==='bandwidth';
+    const signature = `${newTrack.id}/${bitrate}/${scale.toFixed(2)}/${current.fps}/${entry.motionRescue?'rescue':'detail'}/${entry.qualityStepsDown||0}`;
     if (signature === entry.applied) return;
     entry.tuning = true;
     try {
@@ -4537,14 +4631,10 @@ body.native-pip-active.floating-overlay-active .stage.pip-interactive .subtitle-
       // browser hints are removed in the existing compatibility retry.
       params.encodings[0].priority='high';
       params.encodings[0].networkPriority='high';
-      // Preserve genuine 720p/1080p on capable networks. The original bug
-      // was leaving maintain-resolution active permanently even while FPS
-      // collapsed. Two sustained slow-encoder windows now trigger automatic
-      // maintain-framerate rescue for this guest only.
-      // Respect an explicitly selected 720p/1080p resolution on a healthy
-      // connection. Switch to frame-rate-first ONLY after repeated measured
-      // encoder stalls activate this guest's motion-recovery path.
-      params.degradationPreference = 'maintain-resolution';
+      // A healthy link keeps the selected resolution. A full link must drop
+      // resolution and keep frames moving; holding 1080p there block-pixelates
+      // and then freezes. motionRescue is the same choice after encoder stalls.
+      params.degradationPreference = relieve ? 'maintain-framerate' : 'maintain-resolution';
       let scalingSupported=true,applied=false;
       try {
         await sender.setParameters(params);applied=true;
@@ -4559,7 +4649,7 @@ body.native-pip-active.floating-overlay-active .stage.pip-interactive .subtitle-
             compatible.encodings[0].maxBitrate=bitrate;
             compatible.encodings[0].maxFramerate=captureFpsCeiling;
             compatible.encodings[0].scaleResolutionDownBy=scale;
-            compatible.degradationPreference='maintain-resolution';
+            compatible.degradationPreference=relieve?'maintain-framerate':'maintain-resolution';
             await sender.setParameters(compatible);
             applied=true;
           } catch { /* Existing capture-size fallback below. */ }
@@ -4585,6 +4675,10 @@ body.native-pip-active.floating-overlay-active .stage.pip-interactive .subtitle-
         }
       }
       if (entry.call?.peerConnection === pc) {
+        const steps=entry.qualityStepsDown||0;
+        if((entry.appliedSteps||0)!==steps&&sender.generateKeyFrame)
+          Promise.resolve(sender.generateKeyFrame()).catch(()=>{});
+        entry.appliedSteps=steps;
         entry.applied = signature;
         entry.trackType = wantsHigh ? 'original' : 'base';
         send(entry.conn, { type: 'quality-applied', level: scalingSupported ? current.id : 'limited',
@@ -4773,7 +4867,14 @@ body.native-pip-active.floating-overlay-active .stage.pip-interactive .subtitle-
       call.on('close',()=>{
         if(entry.call!==call)return;
         entry.applied='';
-        scheduleHostMediaRetry(entry,call,'call-closed');
+        // A guest switching to a verified local file closes this call, then
+        // tells us on the data channel. Retrying immediately opens a new
+        // call the guest must reject, and that rejection used up the retry
+        // budget before they could come back to the stream.
+        setTimeout(()=>{
+          if(entry.call!==call||entry.localMirror)return;
+          scheduleHostMediaRetry(entry,call,'call-closed');
+        },800);
       });
       monitorHostMediaIce(entry,call);
       // PeerJS's RTCPeerConnection is created asynchronously; the periodic tuner
@@ -5055,15 +5156,19 @@ body.native-pip-active.floating-overlay-active .stage.pip-interactive .subtitle-
       };
       call.on('stream',stream=>{
         if(state.guestCall!==call||(state.localVerified&&!state.localReturnPending))return;
-        if(state.bufferedMode&&state.source!=='buffered-guest')return;
+        // Original-file setup keeps the live call as a hidden standby.
+        // A verified local copy also sets bufferedMode, and used to drop the
+        // returning host stream here, so Hold Link never restored the picture.
+        const returning=state.localReturnPending;
+        if(state.bufferedMode&&state.source!=='buffered-guest'&&!returning)return;
         state.guestLiveStream=stream;
         state.activateGuestLive=()=>{
           if(state.guestCall!==call||!stream.getVideoTracks().some(track=>track.readyState==='live'))return false;
-          if(state.bufferedMode||state.localVerified)return false;
+          if((state.bufferedMode||state.localVerified)&&!state.localReturnPending)return false;
           void presentLive(stream);return true;
         };
         send(state.guestConn,{type:'media-received',id:call.metadata?.mediaId});
-        if(state.source==='buffered-guest'){updateQualityHint();return;}
+        if(state.source==='buffered-guest'&&!returning){updateQualityHint();return;}
         void presentLive(stream);
       });
       call.on('error',error=>{
@@ -5864,7 +5969,7 @@ body.native-pip-active.floating-overlay-active .stage.pip-interactive .subtitle-
       STREAM_HEIGHT / Math.max(1, media.videoHeight));
     canvas.width = Math.max(2, Math.round((media.videoWidth || STREAM_WIDTH) * ratio));
     canvas.height = Math.max(2, Math.round((media.videoHeight || STREAM_HEIGHT) * ratio));
-    const context = canvas.getContext('2d', { alpha: false, desynchronized: true });
+    const context = canvas.getContext('2d', { alpha: false });
     if (!context || !canvas.captureStream) throw new Error('This browser cannot capture video frames.');
     // Use the same single-clock strategy as the high-resolution capture.
     // A fixed canvas capture clock plus a fixed draw clock can undersample
@@ -5877,6 +5982,7 @@ body.native-pip-active.floating-overlay-active .stage.pip-interactive .subtitle-
     // media.currentTime to frame metadata: the two timestamps can describe
     // different frames and their mixed-clock deduplication drops real frames.
     let lastPaint=-Infinity,lastDecodedCallback=-Infinity;
+    const frameClock={mediaTime:-1};
     const paint=(now=performance.now(),decoded=false)=>{
       if(state.canvasStream!==stream||media.readyState<2||v?.readyState!=='live'||(!decoded&&now-lastPaint<1000/STREAM_FPS-2))return;
       lastPaint=now;
@@ -5891,11 +5997,11 @@ body.native-pip-active.floating-overlay-active .stage.pip-interactive .subtitle-
     paint(performance.now());
     state.interval=window.setInterval(state.baseTick,CAPTURE_WATCHDOG_TICK);
     if(manual&&typeof media.requestVideoFrameCallback==='function'){
-      const onFrame=now=>{
+      const onFrame=(now,metadata)=>{
         if(state.canvasStream!==stream||v.readyState!=='live')return;
         lastDecodedCallback=performance.now();
         state.baseFrameHandle=media.requestVideoFrameCallback(onFrame);
-        if(!state.basePaintIdle)paint(now,true);
+        if(!state.basePaintIdle&&captureFrameIsNew(frameClock,metadata))paint(now,true);
       };
       state.baseFrameHandle=media.requestVideoFrameCallback(onFrame);
     }
@@ -7315,15 +7421,25 @@ body.native-pip-active.floating-overlay-active .stage.pip-interactive .subtitle-
   // Click = choose/change video; hold = disable/enable local playback.
   // The button remains focusable in the guest's disabled-mode state so a
   // second hold always restores it. Only hosts get a real disabled control.
-  let localHoldTimer=0,suppressLocalClick=false;
-  const cancelLocalHold=()=>{clearTimeout(localHoldTimer);localHoldTimer=0;};
+  let localHoldTimer=0,localHoldAt=0,suppressLocalClick=false;
+  const finishLocalHold=()=>{
+    if(!localHoldAt)return;
+    clearTimeout(localHoldTimer);localHoldTimer=0;localHoldAt=0;
+    suppressLocalClick=true;
+    toggleLocalModeHeld();
+  };
+  const cancelLocalHold=()=>{
+    // pointerup can be delivered before a delayed timer callback even when
+    // the button was held long enough. Cancelling then never returns the
+    // guest from a local file to the host stream.
+    if(localHoldAt&&performance.now()-localHoldAt>=480){finishLocalHold();return;}
+    clearTimeout(localHoldTimer);localHoldTimer=0;localHoldAt=0;
+  };
   const beginLocalHold=()=>{
     if(state.role!=='guest'||!state.guestConn?.open)return;
-    cancelLocalHold();
-    localHoldTimer=setTimeout(()=>{
-      localHoldTimer=0;suppressLocalClick=true;
-      toggleLocalModeHeld();
-    },480);
+    clearTimeout(localHoldTimer);
+    localHoldAt=performance.now();
+    localHoldTimer=setTimeout(finishLocalHold,480);
   };
   el.localCopyButton.addEventListener('pointerdown',event=>{
     if(event.button!==0)return;
@@ -7335,11 +7451,7 @@ body.native-pip-active.floating-overlay-active .stage.pip-interactive .subtitle-
     if(state.role!=='guest')return;
     event.preventDefault();
     // Mobile browsers may fire contextmenu before the hold timer completes.
-    if(localHoldTimer){
-      cancelLocalHold();
-      suppressLocalClick=true;
-      toggleLocalModeHeld();
-    }
+    if(localHoldAt)finishLocalHold();
   });
   el.localCopyButton.addEventListener('keydown',event=>{
     if(event.repeat)return;
