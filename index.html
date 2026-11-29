@@ -4389,7 +4389,22 @@ body.native-pip-active.floating-overlay-active .stage.pip-interactive .subtitle-
       // buffer and left them on the pixelated live fallback.
       if(!media.paused&&previous&&secs>=1.4){
         const pressure=loss>.02||networkLimited;
-        entry.liveTransferHealth={at:now,pressure,healthy:!pressure&&fps>=16&&!undersized,local:rtt<.02};
+        // Encoder fps is a CPU fact, not a reason to starve the movie transfer.
+        // Three guests on a small host encode under 16 fps while the file link
+        // is idle; holding the transfer at its starting rate never builds the
+        // 180-second window.
+        entry.liveTransferHealth={at:now,pressure,healthy:!pressure,local:Number.isFinite(rtt)&&rtt<.05};
+        // A delayed link is shared with the original-file transfer. Keep a
+        // 2.5 Mbps standby (still at the selected resolution; the room floor
+        // is 2 Mbps) so the file can get 180 seconds ahead.
+        const selectedBitrate=levelForGuest(entry).bitrate;
+        const shareLink=entry.bufferedFile&&Number.isFinite(rtt)&&rtt>.04;
+        const cap=shareLink?2500000:0;
+        if((entry.standbyBitrateCap||0)!==cap&&selectedBitrate>cap){
+          entry.standbyBitrateCap=cap;
+          entry.applied='';
+          void tuneGuest(entry);
+        }
         const roomBelow=LEVELS.filter(level=>level.height<height).length;
         if(pressure){
           entry.clearQualityWindows=0;
@@ -4595,9 +4610,11 @@ body.native-pip-active.floating-overlay-active .stage.pip-interactive .subtitle-
       ? getHighVideoTrack(current.height,!!(entry.compatCanvas||entry.captureRescue))
       : entry.compatCanvas ? getCompatCanvasTrack(sending.height) : state.outgoing?.getVideoTracks()[0];
     if (!newTrack || newTrack.readyState !== 'live') return;
-    const bitrate = budgetForGuest(entry,Math.round(sending.bitrate *
+    let bitrate = budgetForGuest(entry,Math.round(sending.bitrate *
       (current.height > STREAM_HEIGHT ?
         (entry.highBitrateFactor ?? 1)*(entry.highHeadroomFactor ?? 1) : 1)));
+    if(entry.bufferedFile&&entry.standbyBitrateCap)
+      bitrate=Math.min(bitrate,entry.standbyBitrateCap);
     const exactCapture=[...state.lowCompatCaptures.values()].find(c=>c.track===newTrack);
     const naturalHeight = newTrack.getSettings?.().height || exactCapture?.height || (wantsHigh ? sourceHeight() : STREAM_HEIGHT);
     const naturalWidth = newTrack.getSettings?.().width || exactCapture?.width || (wantsHigh ? media.videoWidth : STREAM_WIDTH);
