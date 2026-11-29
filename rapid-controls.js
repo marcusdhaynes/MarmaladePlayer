@@ -77,8 +77,9 @@
  const turn=document.createElement('details');
  turn.className='rapid-turn';turn.id='rapidTurn';turn.innerHTML=
    '<summary>VPN / Restricted Network Relay</summary>'+
-   '<p class="rapid-turn-tip">Direct connections are tried automatically. A public relay is used only when a direct route is not available. relay-config.json may list free Cloudflare or Metered TURN servers; do not put a paid key in the app. Add your own TURN credentials for a relay you control.</p>'+
+   '<p class="rapid-turn-tip">Direct connections are tried first for the movie channels. A relay is used only when a direct route is not available, or when you force one. Choose a free Cloudflare or Metered TURN preset and paste the username and credential from that provider. No paid key is stored in the app. relay-config.json can supply the same servers for every visitor.</p>'+
    '<div class="rapid-turn-fields">'+
+   '<label>Relay preset<select id="rapidTurnPreset"><option value="">Custom addresses</option><option value="cloudflare">Cloudflare TURN</option><option value="metered">Metered free tier</option></select></label>'+
    '<label>TURN addresses<input id="rapidTurnUrl" type="text" maxlength="1200" placeholder="turns:relay.example.com:443?transport=tcp"></label>'+
    '<label>Username<input id="rapidTurnUser" type="text" maxlength="200" autocomplete="off" placeholder="Username"></label>'+
    '<label>Password<input id="rapidTurnPassword" type="password" maxlength="300" autocomplete="off" placeholder="Credential"></label>'+
@@ -89,10 +90,42 @@
  const getSession=k=>{try{return sessionStorage.getItem('marmalade:'+k)||'';}catch{return '';}};
  const putSession=(k,value)=>{try{if(value)sessionStorage.setItem('marmalade:'+k,value);
     else sessionStorage.removeItem('marmalade:'+k);}catch{}};
+ try{
+   if(!getSession('turn-relay-url')){
+     const saved=JSON.parse(localStorage.getItem('marmalade:turn-saved')||'null');
+     if(saved&&typeof saved.url==='string'&&saved.url){
+       putSession('turn-relay-url',saved.url);
+       putSession('turn-relay-user',saved.user||'');
+       putSession('turn-relay-password',saved.password||'');
+       putSession('turn-force-relay',saved.force?'true':'');
+     }
+   }
+ }catch{}
+ const TURN_PRESETS={
+   cloudflare:[
+     'turn:turn.cloudflare.com:3478?transport=udp',
+     'turn:turn.cloudflare.com:3478?transport=tcp',
+     'turns:turn.cloudflare.com:5349?transport=tcp',
+     'turns:turn.cloudflare.com:443?transport=tcp'
+   ].join(' '),
+   metered:[
+     'turn:a.relay.metered.ca:80',
+     'turn:a.relay.metered.ca:80?transport=tcp',
+     'turn:a.relay.metered.ca:443',
+     'turn:a.relay.metered.ca:443?transport=tcp',
+     'turns:a.relay.metered.ca:443?transport=tcp'
+   ].join(' ')
+ };
  $('rapidTurnUrl').value=getSession('turn-relay-url');
  $('rapidTurnUser').value=getSession('turn-relay-user');
  $('rapidTurnPassword').value=getSession('turn-relay-password');
  $('rapidTurnForce').checked=getSession('turn-force-relay')==='true';
+ $('rapidTurnPreset').addEventListener('change',()=>{
+   const urls=TURN_PRESETS[$('rapidTurnPreset').value];
+   if(urls)$('rapidTurnUrl').value=urls;
+   $('rapidTurnStatus').textContent=urls?
+     'Preset addresses filled. Paste the free-tier username and credential from that provider, then apply.':'Enter the relay addresses you want to use.';
+ });
  $('rapidTurnSave').addEventListener('click',()=>{
    const url=$('rapidTurnUrl').value.trim(),user=$('rapidTurnUser').value.trim();
    const pass=$('rapidTurnPassword').value;
@@ -107,6 +140,10 @@
      ['turn-relay-password',url?pass:''],
      ['turn-force-relay',url&&$('rapidTurnForce').checked?'true':'']
    ])putSession(key,value);
+   try{
+     if(url)localStorage.setItem('marmalade:turn-saved',JSON.stringify({url,user,password:pass,force:!!$('rapidTurnForce').checked}));
+     else localStorage.removeItem('marmalade:turn-saved');
+   }catch{}
    window.MarmaladeConfigureIce?.();
    $('rapidTurnStatus').textContent=url?
      'Relay configured for the next room/guest connection. Reconnect if already online.':

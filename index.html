@@ -3602,7 +3602,46 @@ html[data-reduce-transparency="true"] .guest-welcome-card{background:var(--surfa
     if(node)node.hidden=true;
     state.sharpening=false;
   }
+  function ensureSmoothBuffer(){
+    let node=document.getElementById('smoothBuffer');
+    if(node)return node;
+    node=document.createElement('div');
+    node.id='smoothBuffer';
+    node.hidden=true;
+    node.setAttribute('role','status');
+    node.style.cssText='position:absolute;left:50%;top:58%;transform:translate(-50%,-50%);z-index:9;max-width:90%;padding:10px 16px;border-radius:999px;background:rgba(16,16,20,.84);color:var(--text,#f8f4ed);border:1px solid rgba(255,172,83,.5);font-size:13px;letter-spacing:.03em;pointer-events:none;text-align:center;';
+    el.stage.append(node);
+    return node;
+  }
+  function hideSmoothBuffer(){
+    const node=document.getElementById('smoothBuffer');
+    if(node)node.hidden=true;
+    state.smoothHold=false;
+    state.smoothWait=0;
+    if(media)media.style.visibility='';
+  }
+  // The room stays paused together until the original file can play the next
+  // stretch without stalling. The live picture stays hidden for that wait.
+  function showSmoothBuffer(plan){
+    const hold=!!plan?.hold;
+    if(!hold){hideSmoothBuffer();return;}
+    state.smoothHold=true;
+    state.smoothWait=Number(plan.waitSec)||0;
+    const node=ensureSmoothBuffer();
+    const wait=Number(plan.waitSec);
+    node.textContent=wait>0.5?'Buffering for smooth 1080p ~'+Math.max(1,Math.ceil(wait))+'s':'Buffering for smooth 1080p…';
+    node.hidden=false;
+    const cover=state.liveCover;
+    if(cover){try{cover.pause();}catch{}cover.hidden=true;}
+    state.bufferShowingLive=false;
+    hideSharpening();
+    if(state.role==='guest'){
+      if(!media.paused)media.pause();
+      if(state.source!=='buffered-guest'||liveBridgeBlurry())media.style.visibility='hidden';
+    }
+  }
   function showLiveDuringBuffer(){
+    if(state.smoothHold){showSmoothBuffer({hold:true,waitSec:state.smoothWait});return true;}
     if(!liveStandbyReady())return false;
     if(liveBridgeBlurry()){
       const hold=ensureSharpening();
@@ -3891,6 +3930,11 @@ html[data-reduce-transparency="true"] .guest-welcome-card{background:var(--surfa
     });
   }
   async function syncSeekablePlayback(force=false) {
+    if(state.role==='guest'&&state.smoothHold){
+      showSmoothBuffer({hold:true,waitSec:state.smoothWait});
+      if(!media.paused)media.pause();
+      return;
+    }
     if (state.role !== 'guest' || !(state.localVerified || state.bufferedMode) || !Number.isFinite(media.duration) || !media.duration) return;
     if(state.bufferShowingLive){
       const ahead=window.MarmaladeRollingBuffer?.aheadOfHost?.()||0;
@@ -4732,6 +4776,28 @@ html[data-reduce-transparency="true"] .guest-welcome-card{background:var(--surfa
         if (data.type === 'buffer-status' && typeof data.ready==='boolean') {
           entry.bufferReady=data.ready;entry.lastBufferReport=performance.now();
           if(typeof data.watchingLive==='boolean')entry.watchingLive=data.watchingLive;
+          if(typeof data.smoothHold==='boolean'){
+            const was=!!entry.smoothHold;
+            entry.smoothHold=data.smoothHold;
+            entry.smoothWait=Number(data.waitSec)||0;
+            if(Number(data.throughput)>0)entry.fileThroughput=Number(data.throughput);
+            if(Number(data.bitrate)>0)entry.fileBitrate=Number(data.bitrate);
+            const waiting=[...state.connections.values()].some(item=>item.conn.open&&item.smoothHold);
+            if(waiting){
+              const soonest=Math.min(...[...state.connections.values()].filter(item=>item.smoothHold).map(item=>item.smoothWait||0));
+              showSmoothBuffer({hold:true,waitSec:soonest});
+              state.heldForBuffer=true;
+              if(!media.paused)media.pause();
+              if(!was)void tuneAllGuests();
+            }else if(was||state.smoothHold){
+              hideSmoothBuffer();
+              for(const item of state.connections.values())item.smoothHold=false;
+              if(state.heldForBuffer&&state.roomWantsPlay){state.heldForBuffer=false;void media.play().catch(()=>{});}
+              else state.heldForBuffer=false;
+              void tuneAllGuests();
+              syncState();
+            }
+          }
           // Optional coordinated pause, only for seekable buffered sources.
           if((state.source==='hosted'||state.source==='file'||state.source==='native')&&state.strictSync){
             const active=[...state.connections.values()].filter(e=>e.conn.open&&!e.localMirror&&(state.source==='hosted'||e.bufferedFile));
@@ -5220,7 +5286,7 @@ html[data-reduce-transparency="true"] .guest-welcome-card{background:var(--surfa
       ? getHighVideoTrack(current.height,!!(entry.compatCanvas||entry.captureRescue))
       : entry.compatCanvas ? getCompatCanvasTrack(sending.height) : state.outgoing?.getVideoTracks()[0];
     if (!newTrack || newTrack.readyState !== 'live') return;
-    const bitrate = budgetForGuest(entry,Math.round(sending.bitrate *
+    const bitrate = entry.smoothHold ? 50000 : budgetForGuest(entry,Math.round(sending.bitrate *
       (current.height > STREAM_HEIGHT ?
         (entry.highBitrateFactor ?? 1)*(entry.highHeadroomFactor ?? 1) : 1)));
     const exactCapture=[...state.lowCompatCaptures.values()].find(c=>c.track===newTrack);
@@ -5229,7 +5295,7 @@ html[data-reduce-transparency="true"] .guest-welcome-card{background:var(--surfa
     const scale = Math.max(1, naturalHeight / Math.max(1, sending.height),
       naturalWidth / Math.max(1, Math.round(sending.height * naturalWidth / Math.max(1, naturalHeight))));
     const relieve=(sending.height<current.height)||entry.motionRescue||entry.lastLimit==='bandwidth'||entry.blocky;
-    const signature = `${newTrack.id}/${bitrate}/${scale.toFixed(2)}/${current.fps}/${entry.motionRescue?'rescue':'detail'}/${entry.qualityStepsDown||0}`;
+    const signature = `${newTrack.id}/${bitrate}/${scale.toFixed(2)}/${current.fps}/${entry.motionRescue?'rescue':'detail'}/${entry.qualityStepsDown||0}/${entry.smoothHold?'hold':'live'}`;
     if (signature === entry.applied) return;
     entry.tuning = true;
     try {
@@ -9179,6 +9245,10 @@ html[data-reduce-transparency="true"] .guest-welcome-card{background:var(--surfa
         state.roomWantsPlay=true;
         state.hostAdvanceAt=performance.now();
         state.hostAdvanceTime=media.currentTime||0;
+        if([...state.connections.values()].some(entry=>entry.smoothHold)){
+          state.heldForBuffer=true;
+          media.pause();
+        }
       }else if((event==='pause'||event==='ended')&&document.visibilityState==='visible'&&!state.heldForBuffer){
         state.roomWantsPlay=false;
       }
@@ -9283,8 +9353,14 @@ html[data-reduce-transparency="true"] .guest-welcome-card{background:var(--surfa
       }catch{}
     }
     const path=state.role==='guest'
-      ?(state.sharpening?'sharpening':state.source==='buffered-guest'&&!state.bufferShowingLive?'file stream':state.bufferShowingLive||state.source==='remote'?'live bridge':'waiting')
-      :(state.broadcasting?'hosting':'local');
+      ?(state.smoothHold?'buffering 1080p':state.sharpening?'sharpening':state.source==='buffered-guest'&&!state.bufferShowingLive?'file stream':state.bufferShowingLive||state.source==='remote'?'live bridge':'waiting')
+      :(state.smoothHold?'buffering 1080p':state.broadcasting?'hosting':'local');
+    let filePaths=[];
+    try{filePaths=await window.MarmaladeRollingBuffer?.filePaths?.()||[];}catch{}
+    const fileRoute=filePaths.length?filePaths.map(item=>item.type+(item.address&&item.type==='relay'?' '+item.address:'')).join(', '):'—';
+    const guestEntry=state.role==='host'?[...state.connections.values()].find(entry=>entry.fileThroughput):null;
+    const fileStatus=state.role==='guest'?window.MarmaladeRollingBuffer?.getStatus?.():null;
+    const fileBps=fileStatus?.sustainedBps||guestEntry?.fileThroughput||0;
     const shown=state.bufferShowingLive&&state.liveCover&&!state.liveCover.hidden?state.liveCover:media;
     const height=shown?.videoHeight||0;
     const ahead=state.role==='guest'?window.MarmaladeRollingBuffer?.aheadOfHost?.()||0:0;
@@ -9295,6 +9371,8 @@ html[data-reduce-transparency="true"] .guest-welcome-card{background:var(--surfa
     view.textContent=[
       'path '+path,
       'candidate '+candidate+(relay!=='direct'?' via '+relay:''),
+      'file channels '+(filePaths.length||0)+(fileRoute!=='—'?' '+fileRoute:''),
+      'file throughput '+(fileBps? (fileBps/1e6).toFixed(2)+' Mbps':'—'),
       'rtt '+rtt,
       'throughput '+throughput,
       'buffer '+(ahead?ahead.toFixed(1)+' s':'—'),
@@ -9488,7 +9566,7 @@ html[data-reduce-transparency="true"] .guest-welcome-card{background:var(--surfa
     });
   }
   window.MarmaladeAddonBridge={state,media,el,ensureAudioPlayback,
-    expectedHostTime,applyVolume,showStage,badge,syncSeekablePlayback,updateBufferDisplay,recoveryCheck,stopGuestAudioRelay,updateQualityHint,holdGuestPicture,armGuestPictureRelease,resumeGuestPlayback,armGuestElements:unlockGuestOutput,showLiveDuringBuffer,seekWithoutSnapBack,
+    expectedHostTime,applyVolume,showStage,badge,syncSeekablePlayback,updateBufferDisplay,recoveryCheck,stopGuestAudioRelay,updateQualityHint,holdGuestPicture,armGuestPictureRelease,resumeGuestPlayback,armGuestElements:unlockGuestOutput,showLiveDuringBuffer,showSmoothBuffer,liveBridgeBlurry,seekWithoutSnapBack,
     chooseVideo:selectHostFile,chooseNativeStream,openMoviePicker,notify,
     pauseAndSeekGameFrame,stopGameVideo,setGameFrameMode,seekToTime:time=>{previousSeek={at:0,time:-1};commitSeek(time);}};
   window.addEventListener('error',event=>{
