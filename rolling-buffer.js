@@ -472,7 +472,7 @@
  }
  function linkRttMs(){
    const st=bridge()?.state;
-   const samples=[st?.localClockBestRtt,st?.observedRtt].filter(n=>Number.isFinite(n)&&n>=0&&n<30000);
+   const samples=[st?.localClockBestRtt,st?.observedRtt].filter(n=>Number.isFinite(n)&&n>0&&n<30000);
    return samples.length?Math.min(...samples):null;
  }
  function parallelLaneCount(s){
