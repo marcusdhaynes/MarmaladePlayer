@@ -6,6 +6,19 @@ const path=require('node:path');
 const source=fs.readFileSync(path.join(__dirname,'../rolling-buffer.js'),'utf8');
 const {ahead,goal,playable,validRange,openDiskCache,TARGET}=require('../rolling-buffer.js');
 function ranges(pairs){return {length:pairs.length,start:i=>pairs[i][0],end:i=>pairs[i][1]};}
+test('a slow uplink buffers the deficit for twelve minutes before play',()=>{
+ const {startupHoldSeconds,startupWaitSeconds,SMOOTH_WINDOW_SEC}=require('../rolling-buffer.js');
+ assert.equal(SMOOTH_WINDOW_SEC,720);
+ const movie=8e6, link=3e6;
+ const hold=startupHoldSeconds({bitrateBps:movie,throughputBps:link,remainingSec:7200});
+ assert.ok(Math.abs(hold-450)<0.01, hold);
+ const wait=startupWaitSeconds({holdSec:hold,storedSec:0,bitrateBps:movie,throughputBps:link});
+ assert.ok(Math.abs(wait-1200)<0.01, wait);
+ assert.equal(startupHoldSeconds({bitrateBps:movie,throughputBps:10e6,remainingSec:7200}),0);
+ const tight=startupHoldSeconds({bitrateBps:movie,throughputBps:9e6,remainingSec:7200});
+ assert.ok(Math.abs(tight-45)<0.01, tight);
+ assert.equal(startupHoldSeconds({bitrateBps:movie,throughputBps:link,remainingSec:60}),60*(1-3/8));
+});
 test('rolling target is three minutes with five seconds of refill headroom',()=>{
  assert.equal(TARGET,180);
  assert.equal(goal(10,1000),185);

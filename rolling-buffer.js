@@ -5,6 +5,9 @@
 (function(root){
  'use strict';
  const TARGET=180,LOW=3,BLOCK=1024*1024,PART=16*1024,CACHE_LIMIT=24*BLOCK,QUOTA_RETRY_MS=30000;
+ // A slow uplink plans a local cushion for the next twelve minutes, which is
+ // long enough that a 1080p movie does not stall, and short of a whole feature.
+ const SMOOTH_WINDOW_SEC=720,SMOOTH_HEADROOM=1.2,SMOOTH_DISK_BLOCKS=640;
  const LABEL='marmalade-buffer-v1';
  // One SCTP flow under loss and delay settles well below a 16 Mbit pipe.
  // Extra flows each carry their own window. A fast LAN never opens them.
@@ -30,6 +33,22 @@
    return Math.max(0,Math.min((paused?TARGET*2:TARGET)+5,duration-time));
  }
  function playable(ranges,time,duration){return ahead(ranges,time)>=Math.min(LOW,goal(time,duration))-.05;}
+ // Seconds of media that must already be on this device before play starts.
+ // Throughput above 1.2x the movie needs no extra cushion. Below the movie
+ // bitrate the cushion is the deficit over the planning window. Between the
+ // bitrate and 1.2x, the cushion covers that missing safety margin.
+ function startupHoldSeconds({bitrateBps=0,throughputBps=0,remainingSec=0,windowSec=SMOOTH_WINDOW_SEC}={}){
+   if(!(bitrateBps>0)||!(throughputBps>0)||!(remainingSec>3))return 0;
+   if(throughputBps>=bitrateBps*SMOOTH_HEADROOM)return 0;
+   const horizon=Math.min(remainingSec,Math.max(3,windowSec));
+   if(throughputBps>=bitrateBps)return horizon*(1-throughputBps/(bitrateBps*SMOOTH_HEADROOM));
+   return horizon*(1-throughputBps/bitrateBps);
+ }
+ function startupWaitSeconds({holdSec=0,storedSec=0,bitrateBps=0,throughputBps=0}={}){
+   const gap=Math.max(0,holdSec-storedSec);
+   if(!(gap>0)||!(bitrateBps>0)||!(throughputBps>0))return 0;
+   return gap*bitrateBps/throughputBps;
+ }
  function validRange(offset,length,total){
    return Number.isSafeInteger(offset)&&Number.isSafeInteger(length)&&offset>=0&&length>0&&length<=BLOCK&&offset<total&&length<=total-offset;
  }
@@ -188,6 +207,9 @@
  const livePriorityBudget=createLivePriorityBudget({now:()=>root?.performance?.now?.()??Date.now()});
  function roomTransferRate(){
    const state=bridge()?.state;
+   // While a guest is building the 1080p cushion, the file gets the uplink.
+   // The live encoder is held to a trickle for that same stretch.
+   if([...(state?.connections?.values()||[])].some(entry=>entry.smoothHold))return 32*BLOCK;
    const entries=[...(state?.connections?.values()||[])].filter(e=>e.conn?.open&&e.call&&!e.localMirror);
    const rate=livePriorityBudget(entries.map(e=>e.liveTransferHealth),entries.length>0);
    if(state)state.originalFileRateLimit=rate;
@@ -399,6 +421,7 @@
      req.bytes.set(b,req.received);req.received+=b.length;
      s.receivedBytes=(s.receivedBytes||0)+b.length;
      s.lastTransferAt=root?.performance?.now?.()??Date.now();
+     noteRate(s);
      req.arm();
    }else if(m.type==='done'){finish(req.received===req.bytes.length?null:Error('Incomplete movie range'));}
    else if(m.type==='failed')finish(Error('Host could not read movie range'));
@@ -558,11 +581,12 @@
          block=warmed instanceof Uint8Array&&warmed.length===expected?warmed:new Uint8Array(downloaded);
        }
        if(!current(s))throw Error('Buffer session cancelled');
+       noteLocal(s,start);
        if(s.cache.get(start)!==block){
          s.cache.set(start,block);s.cacheBytes+=block.length;
          while(s.cacheBytes>CACHE_LIMIT){const k=s.cache.keys().next().value,evicted=s.cache.get(k);s.cacheBytes-=evicted.length;s.cache.delete(k);if(s.disk)await s.disk.put(k,evicted);}
        }else{s.cache.delete(start);s.cache.set(start,block);}
-     }else{s.cache.delete(start);s.cache.set(start,block);}
+     }else{noteLocal(s,start);s.cache.delete(start);s.cache.set(start,block);}
      const count=Math.min(length-written,block.length-(pos-start));
      out.set(block.subarray(pos-start,pos-start+count),written);written+=count;
    }
@@ -576,6 +600,111 @@
      buffer.addEventListener('updateend',ok);buffer.addEventListener('error',bad);buffer.addEventListener('abort',bad);
      try{fn();}catch(e){clear();reject(e);}
    });
+ }
+ function noteRate(s){
+   const now=root?.performance?.now?.()??Date.now();
+   if(!s.rateMarks)s.rateMarks=[];
+   s.rateMarks.push({at:now,bytes:s.receivedBytes||0});
+   const keep=now-10000;
+   while(s.rateMarks.length>2&&s.rateMarks[0].at<keep)s.rateMarks.shift();
+   const first=s.rateMarks[0],last=s.rateMarks[s.rateMarks.length-1];
+   const dt=last.at-first.at;
+   if(dt>=800&&last.bytes>first.bytes)s.sustainedBps=(last.bytes-first.bytes)*8000/dt;
+ }
+ function noteLocal(s,start){
+   if(!s.localBlocks)s.localBlocks=new Set();
+   s.localBlocks.add(start);
+ }
+ function storedAheadSec(s){
+   const size=s.offer?.size||0,duration=s.duration||0;
+   if(!(size>0)||!(duration>0))return 0;
+   const origin=Math.floor(timeByte(s,position(s))/BLOCK)*BLOCK;
+   let bytes=0;
+   for(let start=origin;start<size;start+=BLOCK){
+     if(!s.localBlocks?.has(start)&&!s.cache?.has(start))break;
+     bytes+=Math.min(BLOCK,size-start);
+   }
+   return bytes/size*duration;
+ }
+ function smoothPlan(s){
+   const size=s.offer?.size||0,duration=s.duration||0;
+   const bitrate=duration>1&&size>0?size*8/duration:0;
+   const throughput=s.sustainedBps||0;
+   const marks=s.rateMarks;
+   const sampleMs=marks?.length>=2?marks[marks.length-1].at-marks[0].at:0;
+   const sampleReady=bitrate>0&&(throughput>=bitrate*SMOOTH_HEADROOM?sampleMs>=1000:sampleMs>=3000);
+   const remaining=Math.max(0,duration-(s.buffer?position(s):0));
+   const diskSec=size>0?SMOOTH_DISK_BLOCKS*BLOCK/size*duration:0;
+   const ramSec=size>0?CACHE_LIMIT/size*duration:0;
+   const capacitySec=s.disk?diskSec:ramSec;
+   let holdSec=sampleReady?startupHoldSeconds({bitrateBps:bitrate,throughputBps:throughput,remainingSec:remaining}):0;
+   if(capacitySec>0)holdSec=Math.min(holdSec,capacitySec);
+   const storedSec=storedAheadSec(s);
+   const waitSec=sampleReady?startupWaitSeconds({holdSec,storedSec,bitrateBps:bitrate,throughputBps:throughput}):0;
+   const playing=bridge()?.state?.hostPlaying!==false&&!!s.ready;
+   let hold=false;
+   if(!sampleReady&&bitrate>0&&sampleMs>0)hold=true;
+   else if(holdSec>3&&storedSec+0.75<holdSec&&!playing)hold=true;
+   else if(playing&&holdSec>3&&storedSec<8&&throughput>0&&throughput<bitrate*SMOOTH_HEADROOM)hold=true;
+   return {bitrate,throughput,sampleMs,sampleReady,holdSec,storedSec,waitSec,hold};
+ }
+ function publishSmooth(s){
+   if(!current(s)||!(s.duration>0))return null;
+   const plan=smoothPlan(s);
+   s.smoothHold=plan.hold;
+   send(s,{type:'buffer-status',ready:!plan.hold&&!!s.ready&&playable(s.buffer?.buffered,position(s),s.duration),
+     smoothHold:plan.hold,waitSec:plan.waitSec,storedSec:plan.storedSec,targetSec:plan.holdSec,
+     throughput:plan.throughput,bitrate:plan.bitrate,watchingLive:!!bridge()?.state?.bufferShowingLive});
+   try{bridge()?.showSmoothBuffer?.(plan);}catch{}
+   return plan;
+ }
+ async function fillSmoothBlock(s){
+   if(!current(s)||s.smoothing||!s.offer)return false;
+   const plan=smoothPlan(s);
+   const time=position(s);
+   const end=timeByte(s,time+Math.max(plan.holdSec,plan.sampleReady?0:30));
+   const size=s.offer.size;
+   s.smoothing=true;
+   try{
+     for(let start=Math.floor(timeByte(s,time)/BLOCK)*BLOCK;start<Math.min(size,Math.max(end,start+BLOCK))&&current(s);start+=BLOCK){
+       const expected=Math.min(BLOCK,size-start);
+       if(s.cache?.has(start)||s.localBlocks?.has(start))continue;
+       const cached=await s.disk?.get(start);
+       if(cached?.length===expected){noteLocal(s,start);return true;}
+       const bytes=new Uint8Array(await fetchBlock(s,start,expected));
+       if(!current(s))return false;
+       let kept=false;
+       if(s.disk)kept=await s.disk.put(start,bytes)!==false;
+       if(!kept&&!s.cache.has(start)&&s.cacheBytes+bytes.length<=CACHE_LIMIT){
+         s.cache.set(start,bytes);s.cacheBytes+=bytes.length;kept=true;
+       }
+       if(!kept&&!s.cache.has(start))return false;
+       noteLocal(s,start);
+       return true;
+     }
+   }catch(e){if(e?.code==='SEEK')return false;}
+   finally{s.smoothing=false;}
+   return false;
+ }
+ async function selectedPath(conn){
+   const pc=conn?.peerConnection;
+   const lane=conn?.metadata?.lane??conn?.options?.metadata?.lane??0;
+   if(!pc?.getStats)return {lane,type:'unknown',address:''};
+   try{
+     const stats=await pc.getStats();
+     let pair=null;
+     stats.forEach(item=>{
+       if(item.type==='candidate-pair'&&item.state==='succeeded'&&(item.nominated||item.selected||item.writable))pair=item;
+     });
+     let remote=null;
+     if(pair)stats.forEach(item=>{if(item.id===pair.remoteCandidateId)remote=item;});
+     return {lane,type:remote?.candidateType||'unknown',address:remote?.address||''};
+   }catch{return {lane,type:'unknown',address:''};}
+ }
+ async function filePaths(){
+   const conns=session?[session.conn,...(session.aux?.values()||[])]:[...hostChannels];
+   const open=conns.filter(conn=>conn?.open);
+   return Promise.all(open.map(selectedPath));
  }
  function timeByte(s,time){
    const size=s.offer?.size||0,duration=s.duration||0;
@@ -720,10 +849,9 @@
          s.cursor=follow?latest:null;
        }
        s.emptyReads=0;
-       if(!s.ready&&playable(ranges,latest,s.duration)){
+       if(!s.ready&&!s.smoothHold&&playable(ranges,latest,s.duration)){
          s.ready=true;send(s,{type:'buffered-file-active',id:s.offer.id,active:true});
-         send(s,{type:'buffer-status',ready:playable(ranges,latest,s.duration)});
-         // Keep live media transport connected without a second audio sink.
+         publishSmooth(s);
        }
        a.updateBufferDisplay();a.recoveryCheck();a.updateQualityHint?.();void a.syncSeekablePlayback();
      }else if(++s.emptyReads>6&&goal(latest,s.duration)>.5&&ahead(s.buffer.buffered,latest)<.1){
@@ -734,8 +862,25 @@
    }catch(e){if(current(s)){if(e?.code==='SEEK'){s.cursor=null;kick(s);}else if(s.reconnecting||!s.conn?.open){s.cursor=null;void reconnect(s);}else stop(true,e.message);}}
    finally{s.running=false;}
  }
+ function directFileConfig(peer){
+   try{if(root?.sessionStorage?.getItem('marmalade:turn-force-relay')==='true')return null;}catch{}
+   const saved=peer?.options?.config;
+   if(!saved||sAllowRelay(peer))return null;
+   const iceServers=(saved.iceServers||[]).filter(server=>{
+     const urls=Array.isArray(server?.urls)?server.urls:[server?.urls];
+     return !urls.some(url=>typeof url==='string'&&/^turns?:/i.test(url));
+   });
+   if(iceServers.length===(saved.iceServers||[]).length)return null;
+   return {saved,direct:{...saved,iceServers,iceTransportPolicy:'all'}};
+ }
+ function sAllowRelay(peer){return !!peer?.__marmaladeFileRelay;}
  async function openChannel(s,lane=0){
-   const a=bridge(),conn=a.state.peer.connect(s.control.peer,{label:LABEL,reliable:true,metadata:{id:s.offer.id,lane}});
+   const a=bridge(),peer=a.state.peer;
+   const swap=directFileConfig(peer);
+   if(swap)peer.options.config=swap.direct;
+   let conn;
+   try{conn=peer.connect(s.control.peer,{label:LABEL,reliable:true,metadata:{id:s.offer.id,lane}});}
+   finally{if(swap)peer.options.config=swap.saved;}
    if(lane===0)s.conn=conn;
    else{if(!s.aux)s.aux=new Map();s.aux.set(lane,conn);}
    const active=()=>lane===0?s.conn===conn:s.aux?.get(lane)===conn;
@@ -810,6 +955,7 @@
      const deadline=Date.now()+90000;
      while(current(s)&&Date.now()<deadline){
        const a=bridge(),time=position(s),rev=a.state.hostSyncVersion;
+       publishSmooth(s);
        if(preflightPlayable(buffer.buffered,time,s.duration))return chunks;
        const reset=cursor===null||rev!==revision;
        const chunk=reset?await s.remuxer.seek(time):await s.remuxer.read();
@@ -837,8 +983,13 @@
    session=s;
    try{
      // Optional storage must never delay room playback or connection setup.
-     void openDiskCache(root,256*BLOCK).then(disk=>{if(current(s))s.disk=disk;else void disk?.close();}).catch(()=>{});
-     await openChannel(s);
+     void openDiskCache(root,SMOOTH_DISK_BLOCKS*BLOCK).then(disk=>{if(current(s))s.disk=disk;else void disk?.close();}).catch(()=>{});
+     try{await openChannel(s);}
+     catch(error){
+       if(!current(s)||a.state.peer?.__marmaladeFileRelay)throw error;
+       a.state.peer.__marmaladeFileRelay=true;
+       await openChannel(s);
+     }
      if(!current(s))return;
      // Extra channels join while the first bytes already move. Waiting for
      // every handshake before the first read kept a far guest on the live picture.
@@ -865,13 +1016,22 @@
      s.preparing=true;
      const initial=await prepareInitialBuffer(s,mime,header);
      if(!current(s))return;
+     const diskWait=Date.now()+2000;
+     while(current(s)&&!s.disk&&Date.now()<diskWait)await delay(50);
+     while(current(s)){
+       const plan=publishSmooth(s);
+       if(plan&&!plan.hold)break;
+       const progressed=await fillSmoothBlock(s);
+       if(!progressed)await delay(200);
+     }
+     if(!current(s))return;
      const ms=new MediaSource();s.ms=ms;s.url=URL.createObjectURL(ms);
      const opened=new Promise((resolve,reject)=>{const timer=setTimeout(()=>reject(Error('MediaSource open timed out')),8000);ms.addEventListener('sourceopen',()=>{clearTimeout(timer);resolve();},{once:true});});
      s.attached=true;a.state.bufferedMode=true;a.state.waitingForBuffer=true;a.state.source='buffered-guest';
      const shown=a.media.currentTime||0;
      // Keep the live picture on top before the element is reloaded, so the
      // visible clock does not jump when the file lands on an earlier keyframe.
-     if(a.state.guestLiveStream)a.showLiveDuringBuffer?.();
+     if(a.state.guestLiveStream&&typeof a.liveBridgeBlurry==='function'&&!a.liveBridgeBlurry())a.showLiveDuringBuffer?.();
      a.holdGuestPicture?.();a.stopGuestAudioRelay(false);a.media.pause();a.media.srcObject=null;a.media.src=s.url;a.media.preload='auto';a.media.load();a.applyVolume();
      a.armGuestPictureRelease?.();
      a.showStage(true);a.badge('BUFFERED MOVIE');
@@ -891,12 +1051,28 @@
        try{a.media.currentTime=(back>0.35&&back<4)?shown:at;}catch{}
      }
      s.cursor=at+ahead(s.buffer.buffered,at);
-     if(preflightPlayable(s.buffer.buffered,at,s.duration)){
+     const plan=publishSmooth(s);
+     if(preflightPlayable(s.buffer.buffered,at,s.duration)&&!plan?.hold){
        s.ready=true;send(s,{type:'buffered-file-active',id:s.offer.id,active:true});
-       send(s,{type:'buffer-status',ready:true});
+       publishSmooth(s);
      }
-     s.preparing=false;a.state.waitingForBuffer=false;a.recoveryCheck();void a.syncSeekablePlayback();a.resumeGuestPlayback?.();
-     s.timer=setInterval(()=>{kick(s);if(s.ready&&Date.now()-(s.lastReport||0)>1000){s.lastReport=Date.now();const t=position(s);send(s,{type:'buffer-status',ready:playable(s.buffer.buffered,t,s.duration),watchingLive:!!bridge()?.state.bufferShowingLive});}},250);
+     s.preparing=false;
+     if(!s.smoothHold)a.state.waitingForBuffer=false;
+     a.recoveryCheck();void a.syncSeekablePlayback();
+     if(!s.smoothHold)a.resumeGuestPlayback?.();
+     s.timer=setInterval(()=>{
+       kick(s);
+       if(s.smoothHold||!s.ready)void fillSmoothBlock(s);
+       if(Date.now()-(s.lastReport||0)>1000){
+         s.lastReport=Date.now();
+         const latest=publishSmooth(s);
+         if(!s.ready&&latest&&!latest.hold&&s.buffer&&playable(s.buffer.buffered,position(s),s.duration)){
+           s.ready=true;send(s,{type:'buffered-file-active',id:s.offer.id,active:true});
+           publishSmooth(s);
+           bridge()?.resumeGuestPlayback?.();
+         }
+       }
+     },250);
      kick(s);
    }catch(e){if(current(s))stop(true,e.message);}
  }
@@ -925,11 +1101,12 @@
    return {target,capacity:s.capacity,ready:s.ready,preparing:!!s.preparing,seconds:s.buffer?ahead(s.buffer.buffered,time):0,
      cacheBytes:s.cacheBytes||0,
      reconnecting:!!s.reconnecting,quotaLimited:s.capacity<Math.min(TARGET+5,remaining),
-     diskBytes:s.disk?.size||0,diskAvailable:!!s.disk,transferLanes:(s.conn?.open?1:0)+[...(s.aux?.values()||[])].filter(c=>c.open).length,...transferHealth(s,root?.performance?.now?.()??Date.now())};
+     diskBytes:s.disk?.size||0,diskAvailable:!!s.disk,transferLanes:(s.conn?.open?1:0)+[...(s.aux?.values()||[])].filter(c=>c.open).length,
+     sustainedBps:s.sustainedBps||0,smoothHold:!!s.smoothHold,...transferHealth(s,root?.performance?.now?.()??Date.now())};
  }
- if(typeof module!=='undefined'&&module.exports)module.exports={ahead,changedWindow,goal,playable,validRange,openDiskCache,bufferStatus,createTransferScheduler,createLivePriorityBudget,createTransferWindow,waitTransferCapacity,resumeRange,interruptedRange,transferHealth,splitRange,readParallel,recordBlockGoodput,rejectChannelRequests,retryBufferDelay,preflightPlayable,rangeDeadline,rangeTimeoutError,recoverableRangeFailure,TARGET};
+ if(typeof module!=='undefined'&&module.exports)module.exports={ahead,changedWindow,goal,playable,validRange,openDiskCache,bufferStatus,createTransferScheduler,createLivePriorityBudget,createTransferWindow,waitTransferCapacity,resumeRange,interruptedRange,transferHealth,splitRange,readParallel,recordBlockGoodput,rejectChannelRequests,retryBufferDelay,preflightPlayable,rangeDeadline,rangeTimeoutError,recoverableRangeFailure,startupHoldSeconds,startupWaitSeconds,SMOOTH_WINDOW_SEC,TARGET};
  if(!root)return;
- root.MarmaladeRollingBuffer={offer,hostChannel,closeHost,observe,stop,rebind,announce,kick:()=>{if(session)kick(session);},
+ root.MarmaladeRollingBuffer={offer,hostChannel,closeHost,observe,stop,rebind,announce,filePaths,kick:()=>{if(session)kick(session);},
    mediaUrl:()=>session&&!session.closed?session.url||'':'',
    aheadOfHost:()=>session?.buffer&&!session.closed&&current(session)?ahead(session.buffer.buffered,position(session)):0,
    hostPosition:()=>session&&!session.closed&&current(session)?position(session):null,
