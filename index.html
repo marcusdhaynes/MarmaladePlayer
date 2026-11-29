@@ -5448,16 +5448,10 @@ html[data-reduce-transparency="true"] .guest-welcome-card{background:var(--surfa
     updateRoomActions();
     hostRecoveryTimer=setTimeout(()=>{
       hostRecoveryTimer=null;
-      if(state.role!=='host')return;
-      const active=state.peer;
-      if(active?.open&&!active.disconnected){stopHostRecovery();connection('Room is ready','online');updateRoomActions();return;}
-      if(navigator.onLine===false){recoverHost(active||peer,code);return;}
-      if(active&&!active.destroyed){
-        try{active.reconnect();}catch{}
-        recoverHost(active,code);
-        return;
-      }
-      if(peer.destroyed||!active||active.destroyed){
+      if(state.peer!==peer||state.role!=='host')return;
+      if(peer.open&&!peer.disconnected){stopHostRecovery();connection('Room is ready','online');updateRoomActions();return;}
+      if(navigator.onLine===false){recoverHost(peer,code);return;}
+      if(peer.destroyed){
         try{
           const same=getHostRoomId('reconnect');
           const replacement=new window.Peer(PEER_PREFIX+same,PEER_OPTIONS);
@@ -5473,6 +5467,8 @@ html[data-reduce-transparency="true"] .guest-welcome-card{background:var(--surfa
           },13500);
         }catch{recoverHost(peer,code);}
       }else{
+        // The signaling socket dropped. Reconnect this peer so its existing
+        // calls stay up. A new Peer is only created after this one is destroyed.
         try{if(peer.disconnected)peer.reconnect();}catch{}
         recoverHost(peer,code);
       }
@@ -5484,13 +5480,8 @@ html[data-reduce-transparency="true"] .guest-welcome-card{background:var(--surfa
     clearTimeout(hostRegistrationTimer);
     hostRegistrationTimer=setTimeout(()=>{
       if(state.peer!==peer||state.role!=='host'||peer.open)return;
-      noteRoomLog('registration-timeout', code, code, state.connections.size?'keep calls':'replace socket');
-      if(state.connections.size){
-        try{peer.reconnect();}catch{}
-        recoverHost(peer,code);
-        return;
-      }
-      try{peer.destroy();}catch{}
+      noteRoomLog('registration-timeout', code, code, 'replace socket');
+      try{if(!peer.destroyed)peer.destroy();}catch{}
       recoverHost(peer,code);
     },JOIN_TIMEOUT_MS);
     peer.on('open',()=>{
@@ -5513,25 +5504,23 @@ html[data-reduce-transparency="true"] .guest-welcome-card{background:var(--surfa
       if(state.peer!==peer)return;
       connection('Reconnecting room…','error');
       noteRoomLog('disconnected', code, code, 'peer.reconnect');
-      try{peer.reconnect();}catch{}
       updateRoomActions();
       recoverHost(peer,code);
     });
     peer.on('error',error=>{
       if(state.peer!==peer)return;
       console.warn('Host signaling error',error);
-      if(error?.type==='unavailable-id'||error?.type==='invalid-id'||['network','server-error','socket-error','socket-closed'].includes(error?.type)){
-        // The room id is permanent for this host session. The server can
-        // still be holding the previous socket; retry that same id forever.
+      if(error?.type==='unavailable-id'||error?.type==='invalid-id'){
+        // The id is still reserved. Drop this socket and register the same
+        // room id again. Never mint a different code.
         connection('Reconnecting room…','error');
-        noteRoomLog(error.type||'signaling', code, code, 'retry same room id');
-        const guests=state.connections.size;
-        if(!guests&&(peer.destroyed||error.type==='unavailable-id'||error.type==='invalid-id')){
-          try{if(!peer.destroyed)peer.destroy();}catch{}
-        }else{
-          try{if(peer.disconnected&&!peer.destroyed)peer.reconnect();}catch{}
-        }
-        recoverHost(state.peer===peer&&peer.destroyed?peer:state.peer, code);
+        noteRoomLog(error.type, code, code, 'retry same room id');
+        try{if(!peer.destroyed)peer.destroy();}catch{}
+        recoverHost(peer, code);
+      }else if(['network','server-error','socket-error','socket-closed'].includes(error?.type)){
+        connection('Reconnecting room…','error');
+        noteRoomLog(error.type, code, code, 'retry same room id');
+        recoverHost(peer, code);
       }else{
         // A single guest media error is not a host registration outage.
         console.debug('Peer error did not invalidate the room',error?.type);
