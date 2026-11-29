@@ -15,7 +15,9 @@
   var inFlight=null;
   function activePlayback(){
     var state=window.MarmaladeAddonBridge?.state,video=document.getElementById('player');
-    return !!(state?.broadcasting||state?.guestConn?.open||state?.connections?.size||video&&!video.paused);
+    var hosting=false;
+    try{hosting=!!sessionStorage.getItem('marmalade:active-host-room');}catch(e){}
+    return !!(hosting||state?.source||state?.fileReady||state?.broadcasting||state?.guestConn?.open||state?.connections?.size||video&&!video.paused);
   }
   // Dismissal is persisted PER VERSION: localStorage key
   // `updates:dismissed:<version>` — that version's ribbon never reappears.

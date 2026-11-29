@@ -64,3 +64,21 @@ jobs:
         env:
           MARMALADE_LONG_MS: '90000'
         run: node tests/guest-long-playback.mjs
+  realistic-room:
+    name: Guest realistic room
+    runs-on: ubuntu-22.04
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+      - name: Install test-only browser and local PeerJS signaling
+        run: npm install --no-save --no-package-lock playwright@1.56.1 peerjs@1.5.5 peer@1.0.2
+      - run: npx playwright install --with-deps chromium
+      - name: Install sample movie encoder and original-file decoder
+        run: sudo apt-get update -qq && sudo apt-get install -y -qq ffmpeg && node scripts/install-mkv-decoder.mjs
+      - name: Watch a multi-gigabyte 1080p file for ten minutes
+        env:
+          MARMALADE_REAL_MS: '600000'
+        run: node tests/guest-realistic-start.mjs

@@ -1567,8 +1567,8 @@ body.native-pip-active.floating-overlay-active .stage.pip-interactive .subtitle-
     { id: '360', height: 360, bitrate: 900000, fps: 24 },
     { id: '480', height: 480, bitrate: 1600000, fps: 24 },
     { id: '540', height: 540, bitrate: 2500000, fps: 24 },
-    { id: '720', height: 720, bitrate: 6000000, fps: 24 },
-    { id: '1080', height: 1080, bitrate: 10000000, fps: 24 },
+    { id: '720', height: 720, bitrate: 8000000, fps: 24 },
+    { id: '1080', height: 1080, bitrate: 14000000, fps: 24 },
   ];
   // Allow a single 1080p movie to retain motion detail without starving the
   // encoder. This is a ceiling; WebRTC still honors actual congestion.
@@ -3347,13 +3347,101 @@ body.native-pip-active.floating-overlay-active .stage.pip-interactive .subtitle-
     const level=state.soundMuted?0:state.volumePercent/100;
     cover.muted=state.soundMuted||level===0;
     try{cover.volume=Math.min(1,level);}catch{}
-    void cover.play().catch(()=>{});
+    void cover.play().catch(()=>{
+      cover.muted=true;
+      state.audioUnlockRequired=!state.soundMuted&&state.volumePercent>0;
+      if(state.audioUnlockRequired)showAudioUnlock();
+      cover.play().catch(()=>{});
+    });
     return true;
   }
   function hideLiveDuringBuffer(){
     const cover=state.liveCover;
     if(cover){cover.pause();cover.hidden=true;}
     state.bufferShowingLive=false;
+  }
+  function ensureAudioUnlock(){
+    let button=document.getElementById('guestAudioUnlock');
+    if(button)return button;
+    button=document.createElement('button');
+    button.id='guestAudioUnlock';
+    button.type='button';
+    button.hidden=true;
+    button.textContent='Tap for sound';
+    button.setAttribute('aria-label','Tap for sound');
+    button.addEventListener('click',event=>{
+      event.preventDefault();
+      event.stopPropagation();
+      unlockGuestOutput();
+      hideAudioUnlock();
+    });
+    (document.getElementById('dropZone')||document.body).append(button);
+    return button;
+  }
+  function showAudioUnlock(){
+    if(state.role!=='guest'||state.soundMuted||state.volumePercent===0)return;
+    ensureAudioUnlock().hidden=false;
+  }
+  function hideAudioUnlock(){
+    const button=document.getElementById('guestAudioUnlock');
+    if(button)button.hidden=true;
+  }
+  // The Join click is the guest's gesture. Resume audio inside that turn,
+  // on this same element, so a stream that arrives later can stay audible.
+  function unlockGuestOutput(){
+    state.guestOutputUnlocked=true;
+    primeGuestAudioFromGesture();
+    media.playsInline=true;
+    const started=media.play();
+    if(started&&typeof started.catch==='function')started.catch(()=>{});
+    if(state.liveCover){
+      const coverPlay=state.liveCover.play();
+      if(coverPlay&&typeof coverPlay.catch==='function')coverPlay.catch(()=>{});
+    }
+  }
+  let guestResumeAt=0;
+  // A handoff replaces the element source and Chrome/Edge will not leave
+  // the waiting state by itself. Play again when the host is playing.
+  // If the file has no cushion yet, keep the live picture up instead.
+  function resumeGuestPlayback(){
+    if(state.role!=='guest'||!state.hostPlaying)return;
+    if(state.source!=='remote'&&state.source!=='buffered-guest'&&state.source!=='local-guest'&&!state.localVerified)return;
+    const now=performance.now();
+    if(now-guestResumeAt<350)return;
+    if(state.bufferShowingLive){
+      const cover=state.liveCover;
+      if(cover&&cover.paused){
+        guestResumeAt=now;
+        cover.play().catch(()=>{
+          cover.muted=true;
+          state.audioUnlockRequired=!state.soundMuted&&state.volumePercent>0;
+          if(state.audioUnlockRequired)showAudioUnlock();
+          cover.play().catch(()=>{});
+        });
+      }
+      return;
+    }
+    if(state.source==='buffered-guest'&&bufferAhead()<0.35&&!media.seeking){
+      if(showLiveDuringBuffer())return;
+    }
+    if(!media.paused&&media.readyState>=3)return;
+    guestResumeAt=now;
+    const play=media.play();
+    if(!play||typeof play.then!=='function')return;
+    play.then(()=>{
+      if(state.source==='remote'||bufferAhead()>=0.2)state.waitingForBuffer=false;
+      if(!media.muted&&!state.audioUnlockRequired)hideAudioUnlock();
+    }).catch(error=>{
+      if(error&&error.name==='AbortError')return;
+      media.muted=true;
+      state.audioUnlockRequired=!state.soundMuted&&state.volumePercent>0;
+      if(state.audioUnlockRequired)showAudioUnlock();
+      media.play().then(()=>{
+        if(state.source==='remote'||bufferAhead()>=0.2)state.waitingForBuffer=false;
+      }).catch(()=>{
+        if(!showLiveDuringBuffer())needsTapToPlay(true);
+      });
+    });
   }
   async function syncSeekablePlayback(force=false) {
     if (state.role !== 'guest' || !(state.localVerified || state.bufferedMode) || !Number.isFinite(media.duration) || !media.duration) return;
@@ -3424,9 +3512,8 @@ body.native-pip-active.floating-overlay-active .stage.pip-interactive .subtitle-
       const rate=Math.abs(drift)<.08?1:Math.max(.9,Math.min(1.12,1+drift*.08));
       if(Math.abs((media.playbackRate||1)-rate)>.008)media.playbackRate=rate;
     }
-    if (state.hostPlaying && media.paused && !state.waitingForBuffer) {
-      try { await media.play(); needsTapToPlay(false); } catch { needsTapToPlay(true); }
-    } else if (!state.hostPlaying && !media.paused) media.pause();
+    if (state.hostPlaying && !state.bufferShowingLive && (media.paused || media.readyState<3)) resumeGuestPlayback();
+    else if (!state.hostPlaying && !media.paused && !state.bufferShowingLive) media.pause();
     updateDiagnostics();
   }
   function retireHosted() {
@@ -3612,9 +3699,11 @@ body.native-pip-active.floating-overlay-active .stage.pip-interactive .subtitle-
       if(blocked && !state.waitingForBuffer){state.waitingForBuffer=true;send(state.guestConn,{type:'buffer-status',ready:false});}
       const remaining=Math.max(0,(Number(media.duration)||state.sharedDuration||0)-media.currentTime);
       const resumeFloor=Math.min(state.localVerified?2:3,remaining);
-      if(state.waitingForBuffer && ((ahead>=resumeFloor&&media.readyState>=2) || (media.ended && media.readyState>=3))){
-        state.waitingForBuffer=false; send(state.guestConn,{type:'buffer-status',ready:true}); void syncSeekablePlayback(true);
-      }
+      // Do not wait for readyState. A paused file stays below HAVE_CURRENT_DATA
+      // until play(), so that gate left the guest frozen after the handoff.
+      if(state.waitingForBuffer && (ahead>=resumeFloor || (media.ended && media.readyState>=3))){
+        state.waitingForBuffer=false; send(state.guestConn,{type:'buffer-status',ready:true}); resumeGuestPlayback();
+      } else if(state.hostPlaying && (media.paused || media.readyState<3)) resumeGuestPlayback();
     } else if (state.guestCall && state.source === 'remote' && state.hostPlaying &&
         document.visibilityState === 'visible' && !el.stage.classList.contains('needs-gesture')) {
       const videoTracks = media.srcObject?.getVideoTracks?.() || [];
@@ -4461,7 +4550,8 @@ body.native-pip-active.floating-overlay-active .stage.pip-interactive .subtitle-
         // merely slow encoder, as a reason to stop the movie file.
         const blocky=qp!=null&&qp>34;
         entry.blocky=blocky;
-        const pressure=loss>.015||networkLimited||blocky;
+        const starting=Date.now()-(entry.mediaOfferedAt||Date.now())<8000;
+        const pressure=!starting&&(loss>.015||networkLimited||blocky)||starting&&loss>.08;
         const transferPressure=loss>.03;
         entry.liveTransferHealth={at:now,pressure:transferPressure,healthy:!transferPressure,local:Number.isFinite(rtt)&&rtt<.05};
         const roomBelow=LEVELS.filter(level=>level.height<height).length;
@@ -4953,7 +5043,13 @@ body.native-pip-active.floating-overlay-active .stage.pip-interactive .subtitle-
       monitorHostMediaIce(entry,call);
       // PeerJS's RTCPeerConnection is created asynchronously; the periodic tuner
       // also picks it up later if negotiation takes longer on a remote network.
-      setTimeout(() => { if (entry.call === call) void tuneAllGuests(); }, 650);
+      const tuneSoon=()=>{
+        if(entry.call!==call)return;
+        const sender=call.peerConnection?.getSenders?.().find(item=>item.track?.kind==='video');
+        if(sender){void tuneGuest(entry);return;}
+        if(Date.now()-(entry.mediaOfferedAt||0)<2500)setTimeout(tuneSoon,40);
+      };
+      tuneSoon();
       // An SDP offer is not confirmation that media crossed the internet.
       // If this guest never confirms receiving tracks, retry this call,
       // without touching any other guest's media or quality selection.
@@ -5048,14 +5144,13 @@ body.native-pip-active.floating-overlay-active .stage.pip-interactive .subtitle-
       if(state.peer!==peer)return;
       console.warn('Host signaling error',error);
       if(error?.type==='unavailable-id'||error?.type==='invalid-id'){
-        // An old signaling registration may briefly outlive a destroyed peer.
-        // Keep the existing invitation during the recovery grace period.
-        if(error.type==='unavailable-id'&&hostRecoveryStarted!==null&&performance.now()-hostRecoveryStarted<60000){
+        // A movie in this tab keeps its invitation forever. Minting a new
+        // code looks like the room reset and strands every guest.
+        if(state.source||state.fileReady||state.broadcasting||(error.type==='unavailable-id'&&hostRecoveryStarted!==null&&performance.now()-hostRecoveryStarted<60000)){
           try{peer.destroy();}catch{}
           recoverHost(peer,code);return;
         }
         stopHostRecovery();
-        // Preserve the stream; only the old room code is no longer ours.
         const fresh=newCode();
         rememberHostCode(fresh);
         state.peer=null;
@@ -6235,18 +6330,24 @@ body.native-pip-active.floating-overlay-active .stage.pip-interactive .subtitle-
        (!(media.captureStream||media.mozCaptureStream) || state.audioSourceNode || state.volumePercent>100))
       void ensureAudioPlayback().catch(error=>console.debug('Host audio output pending',error));
     if (state.role === 'guest') {
-      // The dedicated Play button also acts as the audio-unlock fallback;
-      // a tap on the PICTURE always toggles the authoritative host.
+      // A paused or stalled guest picture is local. Toggling here used to
+      // pause the host, so the guest had to press play a second time.
+      const stalled=media.paused||media.readyState<3||state.bufferShowingLive;
+      if(state.hostPlaying&&stalled&&(state.source==='remote'||state.source==='buffered-guest'||state.source==='local-guest'||state.localVerified)){
+        unlockGuestOutput();
+        state.audioUnlockRequired=false;
+        hideAudioUnlock();
+        applyVolume();
+        if(state.source==='remote')await enableRemotePlayback();
+        else resumeGuestPlayback();
+        return;
+      }
       if(origin==='button' && el.stage.classList.contains('needs-gesture')){
         await enableRemotePlayback();
         return;
       }
       if(origin==='stage' && el.stage.classList.contains('needs-gesture') && media.muted)
-        void enableRemotePlayback(); // The same gesture may unlock sound.
-      if (state.source === 'remote' && media.paused && state.hostPlaying) {
-        await enableRemotePlayback();
-        return; // Resume locally without erroneously pausing the host.
-      }
+        void enableRemotePlayback();
       guestCommand('toggle');
       return;
     }
@@ -6446,6 +6547,14 @@ body.native-pip-active.floating-overlay-active .stage.pip-interactive .subtitle-
     }
     if(state.role!=='guest'&&!parseCode(el.joinInput?.value)&&!parseCode($('rapidJoinCode')?.value))return;
     primeGuestAudioFromGesture(true);
+    if(state.role==='guest'&&(state.audioUnlockRequired||document.getElementById('guestAudioUnlock')&&!document.getElementById('guestAudioUnlock').hidden)){
+      state.audioUnlockRequired=false;
+      state.guestOutputUnlocked=true;
+      hideAudioUnlock();
+      media.muted=state.soundMuted||state.volumePercent===0;
+      applyVolume();
+      resumeGuestPlayback();
+    }
     if(state.role==='guest'&&state.source==='remote'){
       if(state.audioContext?.state==='suspended')void state.audioContext.resume().then(recoverGuestSound).catch(()=>{});
       recoverGuestSound();
@@ -7598,10 +7707,13 @@ body.native-pip-active.floating-overlay-active .stage.pip-interactive .subtitle-
     state.mediaStallAt=performance.now();
     if(state.bufferedMode){recomputeBufferTarget({freezes:2});window.MarmaladeRollingBuffer?.kick();}
     notifyWaiting(false);
+    // The element stays in `waiting` after the gap is filled until play().
+    setTimeout(()=>resumeGuestPlayback(),180);
   });
-  for(const event of ['canplay','playing'])media.addEventListener(event,()=>{
+  for(const event of ['canplay','playing','progress'])media.addEventListener(event,()=>{
     state.mediaStallAt=0;
     if(bufferAhead()>1 || media.readyState>=3)notifyWaiting(true);
+    resumeGuestPlayback();
   });
   el.createRoom.addEventListener('click', createRoom);
   el.copy.addEventListener('click', copyInvite);
@@ -7628,11 +7740,14 @@ body.native-pip-active.floating-overlay-active .stage.pip-interactive .subtitle-
     setStage('Connection cancelled','Paste a room link to try again.','JOIN A ROOM');
     updateRoomPanel();
   });
-  el.joinRoom.addEventListener('click', joinRoom);
+  el.joinRoom.addEventListener('click', ()=>{
+    unlockGuestOutput();
+    void joinRoom();
+  });
   el.joinInput.addEventListener('keydown', event=>{
     if(event.key==='Enter'){
-      primeGuestAudioFromGesture();
-      joinRoom();
+      unlockGuestOutput();
+      void joinRoom();
     }
   });
   // Critical: user activation from typing/pasting a room code expires
@@ -8520,7 +8635,7 @@ body.native-pip-active.floating-overlay-active .stage.pip-interactive .subtitle-
     });
   }
   window.MarmaladeAddonBridge={state,media,el,ensureAudioPlayback,
-    expectedHostTime,applyVolume,showStage,badge,syncSeekablePlayback,updateBufferDisplay,recoveryCheck,stopGuestAudioRelay,updateQualityHint,holdGuestPicture,armGuestPictureRelease,
+    expectedHostTime,applyVolume,showStage,badge,syncSeekablePlayback,updateBufferDisplay,recoveryCheck,stopGuestAudioRelay,updateQualityHint,holdGuestPicture,armGuestPictureRelease,resumeGuestPlayback,
     chooseVideo:selectHostFile,chooseNativeStream,openMoviePicker,notify,
     pauseAndSeekGameFrame,stopGameVideo,setGameFrameMode,seekToTime:time=>{previousSeek={at:0,time:-1};commitSeek(time);}};
   // Offline app shell is optional; room signaling and WebRTC require connectivity.
