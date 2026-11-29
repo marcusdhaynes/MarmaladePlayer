@@ -2102,7 +2102,13 @@ html[data-reduce-transparency="true"] .guest-welcome-card{background:var(--surfa
     if(source?.kind==='search'&&source.url)return 'search:'+source.url;
     return 'local:'+file.name.toLowerCase()+'|'+file.size+'|'+(file.lastModified||0);
   }
-  function subtitleMediaKey(){return progressKeys()[0]||'';}
+  function subtitleMediaKey(){
+    // Captions stay with the movie's name and size. The resume position also
+    // records lastModified, and using that as the subtitle key hid every
+    // previously saved track and missed a file whose clock changed.
+    const keys=progressKeys();
+    return keys.find(key=>/^file:[^|]+\|\d+$/.test(key))||keys[0]||'';
+  }
   // Keep successfully loaded search results for the current video, bounded
   // to avoid retaining an unbounded number of archives in memory.
   const loadedSearchSubtitles=new Map();
@@ -2956,12 +2962,15 @@ html[data-reduce-transparency="true"] .guest-welcome-card{background:var(--surfa
     if (action === 'pause') media.pause();
     if (action === 'seek' && Number.isFinite(Number(value))) {
       const point=Math.min(stableMovieDuration() || 0, Math.max(0, Number(value)));
-      media.currentTime=point;
+      // A chosen chapter, timestamp, or scrub is the viewer's position.
+      // The short guard that restores a saved resume must not pull it back.
+      state.resumeHoldUntil=0;
+      state.resumeHoldPoint=0;
       state.pendingScrub=point;
       state.seeking=true;
       clearTimeout(state.hostScrubTimer);
-      // Rapid scrubs publish only the resting position, so guests fetch that
-      // range once instead of chasing every intermediate frame.
+      // Arm the hold before currentTime, so the seeking event does not publish
+      // an intermediate scrub. Guests fetch the resting position once.
       state.hostScrubTimer=setTimeout(()=>{
         state.hostScrubTimer=0;
         state.seeking=false;
@@ -2971,10 +2980,13 @@ html[data-reduce-transparency="true"] .guest-welcome-card{background:var(--surfa
         updateTransport();
         syncState();
       },320);
+      media.currentTime=point;
       updateTransport();
       return;
     }
     if (action === 'skip' && Number.isFinite(Number(value))) {
+      state.resumeHoldUntil=0;
+      state.resumeHoldPoint=0;
       media.currentTime = Math.min(stableMovieDuration() || 0, Math.max(0, media.currentTime + Math.max(-60, Math.min(60, Number(value)))));
       issueKeyframe();
     }
@@ -9161,7 +9173,7 @@ html[data-reduce-transparency="true"] .guest-welcome-card{background:var(--surfa
     if(!(state.resumeHoldPoint>=1)||media.currentTime>=1)return;
     try{media.currentTime=state.resumeHoldPoint;}catch{}
   });
-  for (const event of ['play', 'pause', 'seeked', 'ended']) media.addEventListener(event, () => {
+  for (const event of ['play', 'pause', 'seeking', 'seeked', 'ended']) media.addEventListener(event, () => {
     if(state.role==='host'){
       if(event==='play'){
         state.roomWantsPlay=true;
@@ -9172,7 +9184,7 @@ html[data-reduce-transparency="true"] .guest-welcome-card{background:var(--surfa
       }
       persistHostSession();
     }
-    if(event==='pause'||event==='seeked'||event==='ended')saveWatchPosition(true);
+    if(event==='pause'||event==='seeking'||event==='seeked'||event==='ended')saveWatchPosition(true);
     updateTransport();syncState();
     if(event==='play')autoStartIfPlaying();
     if(event==='play'||event==='pause'||event==='ended')revealControls();

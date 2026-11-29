@@ -53,8 +53,13 @@ try {
   await page.goto('http://127.0.0.1:' + port + '/', {waitUntil: 'domcontentloaded'});
   await openMovie(page);
   await page.evaluate(() => { document.querySelector('#player').currentTime = 12; });
-  await page.waitForFunction(() => document.querySelector('#player').currentTime > 11);
-  await page.evaluate(() => document.querySelector('#player').pause());
+  await page.waitForFunction(() => {
+    const video = document.querySelector('#player');
+    if (!(video.currentTime > 11) || video.seeking) return false;
+    video.pause();
+    const data = JSON.parse(localStorage.getItem('marmalade:watch-progress:v1') || '{}');
+    return Object.keys(data).some(item => item.includes('resume movie.webm') && item.endsWith('|1700000000000'));
+  });
   const key = await page.evaluate(() => {
     const data = JSON.parse(localStorage.getItem('marmalade:watch-progress:v1') || '{}');
     return Object.keys(data).find(item => item.includes('resume movie.webm') && item.endsWith('|1700000000000'));

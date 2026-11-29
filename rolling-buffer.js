@@ -463,8 +463,9 @@
  }
  function parallelLaneCount(s){
    const rtt=linkRttMs();
-   // A 200 ms+ path cannot fill a 1080p file through one 16 KB flow.
-   // Six ordered channels share the window; a fast LAN stays on one.
+   // Extra flows help a 200 ms path. A measured 90 ms link, including the
+   // shaped room test, gets slower when six associations share one lossy pipe.
+   if(rtt!=null&&rtt<180)return 1;
    if(rtt!=null&&rtt>=180)return 6;
    if(s?.goodputBps>0&&s.goodputBps<12e6)return 6;
    return 1;
@@ -473,7 +474,11 @@
    const now=Date.now();
    if(!current(s)||s.reconnecting||!s.conn?.open)return;
    const cap=Math.min(MAX_LANES,parallelLaneCount(s),Number(s.offer.parallelRanges)||1);
-   if(cap<2||now<(s.nextLaneAttempt||0))return;
+   if(cap<2){
+     if(s.aux?.size)closeAux(s);
+     return;
+   }
+   if(now<(s.nextLaneAttempt||0))return;
    if(s.laneSetup)return;
    s.nextLaneAttempt=now+4000;
    const primary=s.conn;
@@ -702,8 +707,18 @@
        if(revision!==a.state.hostSyncVersion&&changedWindow(ranges,time,position(s))){
          s.cursor=null;kick(s);return;
        }
-       s.cursor=latest+ahead(ranges,latest);
-       if(!ahead(ranges,latest)&&ranges.length)s.cursor=ranges.end(ranges.length-1);
+       const covered=ahead(ranges,latest);
+       if(covered>0)s.cursor=latest+covered;
+       else {
+         // Keep reading forward from a keyframe just behind the playhead.
+         // Seeking again emits another one-second fragment and never closes the hole.
+         let follow=false;
+         for(let i=0;i<ranges.length;i++){
+           const end=ranges.end(i);
+           if(end<=latest+.25&&latest-end<20)follow=true;
+         }
+         s.cursor=follow?latest:null;
+       }
        s.emptyReads=0;
        if(!s.ready&&playable(ranges,latest,s.duration)){
          s.ready=true;send(s,{type:'buffered-file-active',id:s.offer.id,active:true});
@@ -825,10 +840,9 @@
      void openDiskCache(root,256*BLOCK).then(disk=>{if(current(s))s.disk=disk;else void disk?.close();}).catch(()=>{});
      await openChannel(s);
      if(!current(s))return;
-     if(parallelLaneCount(s)>1){
-       await ensureParallelLanes(s);
-       if(s.laneSetup)await Promise.race([s.laneSetup,delay(4000)]);
-     }
+     // Extra channels join while the first bytes already move. Waiting for
+     // every handshake before the first read kept a far guest on the live picture.
+     if(parallelLaneCount(s)>1)void ensureParallelLanes(s);
      const module=await import('./vendor/libav-wasm/index.js');
      const base=new URL('./vendor/libav-wasm/',document.baseURI).href;
      let header=null,lastError;
