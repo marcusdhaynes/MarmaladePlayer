@@ -167,7 +167,9 @@ async function untilSharp(page, timeout) {
       const s = window.MarmaladeAddonBridge.state;
       const status = window.MarmaladeRollingBuffer?.getStatus?.();
       return {source: s.source, height: v.videoHeight, paused: v.paused, live: !!s.bufferShowingLive,
-        sharpening: !!s.sharpening, ahead: window.MarmaladeRollingBuffer?.aheadOfHost?.() || 0, status};
+        sharpening: !!s.sharpening, ahead: window.MarmaladeRollingBuffer?.aheadOfHost?.() || 0, status,
+        observedRtt: s.observedRtt, clockRtt: s.localClockBestRtt, liveInboundBps: s.guestInboundBitrate,
+        readout: document.querySelector('#roomLinkReadout')?.textContent || ''};
     }).catch(e => e.message));
     throw error;
   }

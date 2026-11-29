@@ -463,21 +463,22 @@
  }
  function parallelLaneCount(s){
    const rtt=linkRttMs();
-   // Extra flows help a 200 ms path. A measured 90 ms link, including the
-   // shaped room test, gets slower when six associations share one lossy pipe.
-   if(rtt!=null&&rtt<180)return 1;
-   if(rtt!=null&&rtt>=180)return 6;
-   if(s?.goodputBps>0&&s.goodputBps<12e6)return 6;
+   // Each SCTP association keeps its own loss-limited window, so N lanes carry
+   // roughly N times one lane on a lossy or distant path. A 200 ms+ path opens
+   // them at once. Any other path opens them only after a measured slow block,
+   // which includes the shaped 90 ms room test (one lane there moved about
+   // 1.3 Mbps, eight lanes about 5 Mbps). A fast LAN stays on one lane.
+   if(rtt!=null&&rtt>=180)return MAX_LANES;
+   if((s?.receivedBytes||0)>=256*1024&&s?.goodputBps>0&&s.goodputBps<8e6)return MAX_LANES;
    return 1;
  }
  async function ensureParallelLanes(s){
    const now=Date.now();
    if(!current(s)||s.reconnecting||!s.conn?.open)return;
    const cap=Math.min(MAX_LANES,parallelLaneCount(s),Number(s.offer.parallelRanges)||1);
-   if(cap<2){
-     if(s.aux?.size)closeAux(s);
-     return;
-   }
+   // Lanes that are already open stay open; closing them on a lower sample
+   // threw away the throughput they had just measured.
+   if(cap<2)return;
    if(now<(s.nextLaneAttempt||0))return;
    if(s.laneSetup)return;
    s.nextLaneAttempt=now+4000;
@@ -925,7 +926,8 @@
    return {target,capacity:s.capacity,ready:s.ready,preparing:!!s.preparing,seconds:s.buffer?ahead(s.buffer.buffered,time):0,
      cacheBytes:s.cacheBytes||0,
      reconnecting:!!s.reconnecting,quotaLimited:s.capacity<Math.min(TARGET+5,remaining),
-     diskBytes:s.disk?.size||0,diskAvailable:!!s.disk,transferLanes:(s.conn?.open?1:0)+[...(s.aux?.values()||[])].filter(c=>c.open).length,...transferHealth(s,root?.performance?.now?.()??Date.now())};
+     diskBytes:s.disk?.size||0,diskAvailable:!!s.disk,transferLanes:(s.conn?.open?1:0)+[...(s.aux?.values()||[])].filter(c=>c.open).length,linkRttMs:linkRttMs(),wantedLanes:parallelLaneCount(s),
+     laneMbps:[s.conn,...(s.aux?.values()||[])].filter(c=>c?.open).map(c=>Math.round((s.laneRates?.get(c)||0)/1e4)/100),...transferHealth(s,root?.performance?.now?.()??Date.now())};
  }
  if(typeof module!=='undefined'&&module.exports)module.exports={ahead,changedWindow,goal,playable,validRange,openDiskCache,bufferStatus,createTransferScheduler,createLivePriorityBudget,createTransferWindow,waitTransferCapacity,resumeRange,interruptedRange,transferHealth,splitRange,readParallel,recordBlockGoodput,rejectChannelRequests,retryBufferDelay,preflightPlayable,rangeDeadline,rangeTimeoutError,recoverableRangeFailure,TARGET};
  if(!root)return;
