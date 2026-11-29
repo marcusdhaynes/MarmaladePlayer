@@ -150,3 +150,35 @@ jobs:
           MARMALADE_HIDDEN_MS: '300000'
           MARMALADE_SIGNAL_MS: '120000'
         run: node tests/host-room-stability.mjs
+  resume-position:
+    name: Resume saved position
+    runs-on: ubuntu-22.04
+    timeout-minutes: 8
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+      - name: Install test-only browser and local PeerJS signaling
+        run: npm install --no-save --no-package-lock playwright@1.56.1 peerjs@1.5.5 peer@1.0.2
+      - run: npx playwright install --with-deps chromium
+      - name: Install sample movie encoder
+        run: sudo apt-get update -qq && sudo apt-get install -y -qq ffmpeg
+      - name: Reopen a movie at the saved time
+        run: node tests/resume-position.mjs
+  far-host-quality:
+    name: Far host 1080p
+    runs-on: ubuntu-22.04
+    timeout-minutes: 35
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+      - name: Install test-only browser and local PeerJS signaling
+        run: npm install --no-save --no-package-lock playwright@1.56.1 peerjs@1.5.5 peer@1.0.2
+      - run: npx playwright install --with-deps chromium
+      - name: Install sample movie encoder, traffic control, and original-file decoder
+        run: sudo apt-get update -qq && sudo apt-get install -y -qq ffmpeg iproute2 && node scripts/install-mkv-decoder.mjs
+      - name: Measure 1080p recovery across a 300 ms link
+        run: node tests/far-host-quality.mjs

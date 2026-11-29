@@ -72,12 +72,12 @@
  joinEntry.addEventListener('input',()=>{if(state.role==='guest')el.joinInput.value=joinEntry.value;});
  const roomLog=document.createElement('details');
  roomLog.className='rapid-turn';roomLog.id='roomLogPanel';
- roomLog.innerHTML='<summary>Advanced · Room log</summary><pre id="roomLogView" style="max-height:140px;overflow:auto;white-space:pre-wrap;font-size:11px;margin:6px 0"></pre>';
- stack.append(roomLog);
+ roomLog.innerHTML='<summary>Advanced · Room log</summary><pre id="roomLinkReadout" style="white-space:pre-wrap;font-size:12px;margin:8px 0 4px;line-height:1.45">Waiting for a connection…</pre><pre id="roomLogView" style="max-height:140px;overflow:auto;white-space:pre-wrap;font-size:11px;margin:6px 0"></pre>';
+ (party.querySelector('#settingsAdvanced')||stack).append(roomLog);
  const turn=document.createElement('details');
  turn.className='rapid-turn';turn.id='rapidTurn';turn.innerHTML=
    '<summary>VPN / Restricted Network Relay</summary>'+
-   '<p class="rapid-turn-tip">Direct connections are tried automatically. A public relay is used when it answers and a direct route is not possible. Add your own TURN credentials for a relay you control. Restricted VPNs may need authenticated TURN over TLS/TCP 443.</p>'+
+   '<p class="rapid-turn-tip">Direct connections are tried automatically. A public relay is used only when a direct route is not available. relay-config.json may list free Cloudflare or Metered TURN servers; do not put a paid key in the app. Add your own TURN credentials for a relay you control.</p>'+
    '<div class="rapid-turn-fields">'+
    '<label>TURN addresses<input id="rapidTurnUrl" type="text" maxlength="1200" placeholder="turns:relay.example.com:443?transport=tcp"></label>'+
    '<label>Username<input id="rapidTurnUser" type="text" maxlength="200" autocomplete="off" placeholder="Username"></label>'+

@@ -1,0 +1,293 @@
+// A guest across a long, lossy link must watch the original 1080p file, not
+// a smeared live picture, and get that picture back quickly after a pause,
+// a rewind, or a jump. This shapes localhost UDP the way the room-playback
+// network job does, with a much larger delay.
+import assert from 'node:assert/strict';
+import {createServer} from 'node:http';
+import {existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, statSync} from 'node:fs';
+import {tmpdir} from 'node:os';
+import {execFileSync} from 'node:child_process';
+import {extname, join, normalize, sep} from 'node:path';
+import {fileURLToPath} from 'node:url';
+import {chromium} from 'playwright';
+import {PeerServer} from 'peer';
+
+const root = fileURLToPath(new URL('..', import.meta.url));
+const WEB_PORT = 39071;
+const PEER_PORT = 39072;
+const PAUSE_MS = Number(process.env.MARMALADE_PAUSE_MS || 120000);
+const dir = mkdtempSync(join(tmpdir(), 'marmalade-far-'));
+const movie = process.env.MARMALADE_REAL_MOVIE || join(dir, 'movie.webm');
+const shots = process.env.MARMALADE_SHOTS || '/opt/cursor/artifacts';
+
+if (!process.env.MARMALADE_REAL_MOVIE) {
+  const master = join(dir, 'master.webm');
+  execFileSync('ffmpeg', ['-hide_banner', '-loglevel', 'error',
+    '-f', 'lavfi', '-i', 'testsrc2=size=1920x1080:rate=24',
+    '-f', 'lavfi', '-i', 'sine=frequency=330:sample_rate=48000',
+    '-t', '8', '-c:v', 'libvpx-vp9', '-deadline', 'realtime', '-cpu-used', '8',
+    '-b:v', '8M', '-g', '48', '-pix_fmt', 'yuv420p', '-c:a', 'libopus', '-b:a', '96k', '-y', master],
+    {timeout: 180000});
+  execFileSync('ffmpeg', ['-hide_banner', '-loglevel', 'error', '-stream_loop', '44',
+    '-i', master, '-c', 'copy', '-t', '360', '-y', movie], {timeout: 180000});
+}
+
+const peerLib = readFileSync(new URL('../node_modules/peerjs/dist/peerjs.min.js', import.meta.url), 'utf8');
+const shim = [
+  '(function(){const Actual=window.Peer;',
+  'window.Peer=function(idOrOptions,options){',
+  "const local={host:'127.0.0.1',port:" + PEER_PORT + ",path:'/',secure:false};",
+  'const args=typeof idOrOptions==="string"?[idOrOptions,{...options,...local}]:[{...idOrOptions,...local}];',
+  'return new Actual(...args);};})();'
+].join('');
+const types = {'.html': 'text/html;charset=utf-8', '.js': 'text/javascript', '.mjs': 'text/javascript',
+  '.css': 'text/css', '.json': 'application/json', '.svg': 'image/svg+xml', '.png': 'image/png',
+  '.webp': 'image/webp', '.wasm': 'application/wasm', '.webmanifest': 'application/manifest+json'};
+
+function shape(rate) {
+  // Only the UDP path that carries WebRTC is delayed and lossy. The page,
+  // the decoder, and signaling stay on the fast band. Putting the same
+  // 1% loss on TCP caps a 300 ms download near 0.4 Mbps, so the 12 MB
+  // decoder cannot arrive inside the 20 second picture limit.
+  execFileSync('sudo', ['-n', 'tc', 'qdisc', 'replace', 'dev', 'lo', 'root', 'handle', '1:', 'prio', 'bands', '3',
+    'priomap', '0', '0', '0', '0', '0', '0', '0', '0', '0', '0', '0', '0', '0', '0', '0', '0']);
+  execFileSync('sudo', ['-n', 'tc', 'qdisc', 'replace', 'dev', 'lo', 'parent', '1:3', 'handle', '30:', 'netem',
+    'limit', '10000', 'delay', '150ms', '10ms', 'loss', '1%', 'rate', rate]);
+  execFileSync('sudo', ['-n', 'tc', 'filter', 'add', 'dev', 'lo', 'protocol', 'ip', 'parent', '1:', 'prio', '1',
+    'flower', 'ip_proto', 'udp', 'classid', '1:3']);
+  execFileSync('sudo', ['-n', 'tc', 'filter', 'add', 'dev', 'lo', 'protocol', 'ipv6', 'parent', '1:', 'prio', '2',
+    'flower', 'ip_proto', 'udp', 'classid', '1:3']);
+}
+function clearShape() {
+  try { execFileSync('sudo', ['-n', 'tc', 'qdisc', 'del', 'dev', 'lo', 'root']); } catch {}
+}
+
+function startWeb() {
+  const server = createServer((req, res) => {
+    const url = new URL(req.url, 'http://127.0.0.1');
+    if (url.pathname === '/peerjs.min.js') {
+      res.writeHead(200, {'content-type': 'text/javascript', 'cache-control': 'no-store'});
+      res.end(peerLib + '\n' + shim); return;
+    }
+    let pathname = decodeURIComponent(url.pathname);
+    if (pathname === '/') pathname = '/index.html';
+    const file = normalize(join(root, pathname));
+    const base = root.endsWith(sep) ? root : root + sep;
+    if (file !== root && !file.startsWith(base)) { res.writeHead(403).end(); return; }
+    try {
+      if (!statSync(file).isFile()) throw new Error('not a file');
+      res.writeHead(200, {'content-type': types[extname(file)] || 'application/octet-stream', 'cache-control': 'no-store'});
+      res.end(readFileSync(file));
+    } catch { res.writeHead(404).end(); }
+  });
+  return new Promise(resolve => server.listen(WEB_PORT, '127.0.0.1', () => resolve(server)));
+}
+
+function routeApp(page) {
+  return Promise.all([
+    page.route('**/npm/peerjs@*/**', route => route.fulfill({
+      status: 200, contentType: 'application/javascript', body: peerLib + shim})),
+    page.route('**/mediainfo.js@*', route => route.fulfill({
+      status: 200, contentType: 'application/javascript',
+      body: 'window.MediaInfo=async()=>({analyzeData:async()=>({media:{track:[]}})});'}))
+  ]);
+}
+
+async function launch() {
+  const args = ['--no-sandbox', '--autoplay-policy=no-user-gesture-required', '--use-fake-ui-for-media-stream',
+    '--use-fake-device-for-media-stream'];
+  try { return await chromium.launch({headless: true, channel: 'chrome', args}); }
+  catch { return await chromium.launch({headless: true, args}); }
+}
+
+async function openPair(browser, forceRelay) {
+  const context = await browser.newContext({viewport: {width: 1280, height: 800}});
+  const host = await context.newPage();
+  const guest = await context.newPage();
+  const init = relay => {
+    sessionStorage.clear();
+    localStorage.removeItem('marmalade:watch-progress:v1');
+    if (relay) sessionStorage.setItem('marmalade:turn-force-relay', 'true');
+  };
+  await host.addInitScript(init, forceRelay);
+  await guest.addInitScript(init, forceRelay);
+  host.on('pageerror', error => console.log('HOST', error.message));
+  guest.on('pageerror', error => console.log('GUEST', error.message));
+  host.on('console', msg => { if (msg.type() === 'error') console.log('HOST console', msg.text()); });
+  await routeApp(host);
+  await routeApp(guest);
+  await host.goto('http://127.0.0.1:' + WEB_PORT + '/', {waitUntil: 'domcontentloaded'});
+  await host.locator('#fileInput').setInputFiles(movie);
+  await host.waitForFunction(() => !document.querySelector('#playPause').disabled &&
+    !document.querySelector('#hostActive').hidden && window.MarmaladeAddonBridge.state.code, null, {timeout: 45000});
+  const code = await host.evaluate(() => window.MarmaladeAddonBridge.state.code);
+  await host.evaluate(() => document.querySelector('#player').play());
+  await guest.goto('http://127.0.0.1:' + WEB_PORT + '/?room=' + code, {waitUntil: 'domcontentloaded'});
+  const join = guest.locator('#guestWelcomeJoin');
+  try {
+    await join.waitFor({state: 'visible', timeout: 20000});
+    await join.click();
+  } catch (error) {
+    console.log('JOIN', await guest.evaluate(() => {
+      const s = window.MarmaladeAddonBridge?.state || {};
+      return {href: location.href, role: s.role, room: s.roomCode, connecting: !!s.connecting,
+        open: !!s.guestConn?.open, code: s.code, status: document.querySelector('#status')?.textContent || ''};
+    }).catch(e => e.message));
+    throw error;
+  }
+  await guest.waitForFunction(() => window.MarmaladeAddonBridge?.state.guestConn?.open, null, {timeout: 30000});
+  await host.waitForFunction(() => document.querySelector('#player').duration > 300, null, {timeout: 30000});
+  return {context, host, guest};
+}
+
+async function sharp(page) {
+  return page.evaluate(() => {
+    const v = document.querySelector('#player');
+    const s = window.MarmaladeAddonBridge.state;
+    return {
+      source: s.source, height: v.videoHeight, paused: v.paused, time: v.currentTime,
+      live: !!s.bufferShowingLive, sharpening: !!s.sharpening,
+      ahead: window.MarmaladeRollingBuffer?.aheadOfHost?.() || 0,
+      readout: document.querySelector('#roomLinkReadout')?.textContent || ''
+    };
+  });
+}
+
+async function untilSharp(page, timeout) {
+  const start = Date.now();
+  try {
+    await page.waitForFunction(() => {
+      const v = document.querySelector('#player');
+      const s = window.MarmaladeAddonBridge.state;
+      return s.source === 'buffered-guest' && v.videoHeight >= 1080 && !s.bufferShowingLive && !s.sharpening && !v.paused;
+    }, null, {timeout});
+  } catch (error) {
+    console.log('SHARP STATE', await page.evaluate(() => {
+      const v = document.querySelector('#player');
+      const s = window.MarmaladeAddonBridge.state;
+      const status = window.MarmaladeRollingBuffer?.getStatus?.();
+      return {source: s.source, height: v.videoHeight, paused: v.paused, live: !!s.bufferShowingLive,
+        sharpening: !!s.sharpening, ahead: window.MarmaladeRollingBuffer?.aheadOfHost?.() || 0, status};
+    }).catch(e => e.message));
+    throw error;
+  }
+  return Date.now() - start;
+}
+
+async function seekHost(host, time) {
+  await host.evaluate(t => window.MarmaladeAddonBridge.seekToTime(t), time);
+}
+
+async function watchShare(guest, ms) {
+  const samples = [];
+  const end = Date.now() + ms;
+  while (Date.now() < end) {
+    samples.push(await sharp(guest));
+    await guest.waitForTimeout(500);
+  }
+  const good = samples.filter(s => s.height >= 1080 && s.source === 'buffered-guest' && !s.live && !s.sharpening).length;
+  return {samples: samples.length, percent: samples.length ? (100 * good / samples.length) : 0};
+}
+
+async function shot(page, name) {
+  try {
+    if (!existsSync(shots)) mkdirSync(shots, {recursive: true});
+    await page.screenshot({path: join(shots, name)});
+  } catch (error) { console.log('shot', name, error.message); }
+}
+
+const metrics = {};
+let browser, web, peer;
+try {
+  if (!process.env.MARMALADE_SHOTS_ONLY) shape('20mbit');
+  web = await startWeb();
+  peer = PeerServer({port: PEER_PORT, host: '127.0.0.1', path: '/'});
+  browser = await launch();
+
+  const room = await openPair(browser, false);
+  metrics.join1080Ms = await untilSharp(room.guest, 20000);
+  await shot(room.guest, 'far-guest-1080.png');
+  await room.guest.evaluate(() => {
+    document.querySelector('#settingsBtn')?.click();
+    document.querySelector('#settingsTabParty')?.click();
+    const node = document.querySelector('#settingsAdvanced');
+    if (node) node.open = true;
+    for (const details of document.querySelectorAll('details')) {
+      if ((details.querySelector('summary')?.textContent || '').includes('Room log')) details.open = true;
+    }
+    document.querySelector('#roomLinkReadout')?.scrollIntoView({block: 'center'});
+  });
+  await room.guest.waitForTimeout(1500);
+  await shot(room.guest, 'far-guest-readout.png');
+  console.log(await room.guest.locator('#roomLinkReadout').innerText());
+  if (process.env.MARMALADE_SHOTS_ONLY) {
+    console.log('SHOTS', shots);
+    await room.context.close();
+  } else {
+  await room.guest.waitForTimeout(15000);
+  metrics.after15s = await watchShare(room.guest, 20000);
+
+  const hostTime = await room.host.evaluate(() => document.querySelector('#player').currentTime);
+  await seekHost(room.host, Math.max(0, hostTime - 10));
+  metrics.rewind10Ms = await untilSharp(room.guest, 8000);
+
+  const forwardFrom = await room.host.evaluate(() => document.querySelector('#player').currentTime);
+  await seekHost(room.host, forwardFrom + 30);
+  metrics.forward30Ms = await untilSharp(room.guest, 8000);
+
+  const farFrom = await room.host.evaluate(() => document.querySelector('#player').currentTime);
+  await seekHost(room.host, Math.min(330, farFrom + 300));
+  metrics.forward5MinMs = await untilSharp(room.guest, 8000);
+
+  const beforePause = (await sharp(room.guest)).ahead;
+  await room.host.evaluate(() => document.querySelector('#player').pause());
+  await room.guest.waitForTimeout(PAUSE_MS);
+  const afterPause = (await sharp(room.guest)).ahead;
+  metrics.pauseAhead = {before: beforePause, after: afterPause};
+  await room.host.evaluate(() => document.querySelector('#player').play());
+  metrics.afterPauseMs = await untilSharp(room.guest, 8000);
+  const drift = Math.abs(
+    await room.host.evaluate(() => document.querySelector('#player').currentTime) -
+    await room.guest.evaluate(() => document.querySelector('#player').currentTime));
+  metrics.drift = drift;
+  await room.context.close();
+
+  clearShape();
+  shape('8mbit');
+  const slow = await openPair(browser, false);
+  metrics.slowJoin1080Ms = await untilSharp(slow.guest, 25000);
+  const slowFrom = await slow.host.evaluate(() => document.querySelector('#player').currentTime);
+  await seekHost(slow.host, slowFrom + 30);
+  metrics.slowForward30Ms = await untilSharp(slow.guest, 15000);
+  await slow.context.close();
+  clearShape();
+
+  const relay = await openPair(browser, true);
+  metrics.relayJoin1080Ms = await untilSharp(relay.guest, 45000);
+  metrics.relayReadout = (await sharp(relay.guest)).readout;
+  await relay.context.close();
+
+  console.log('FAR METRICS', JSON.stringify(metrics));
+  assert.ok(metrics.join1080Ms <= 20000, 'original 1080p after join ' + metrics.join1080Ms);
+  assert.ok(metrics.after15s.percent > 98, '1080p share ' + metrics.after15s.percent);
+  assert.ok(metrics.rewind10Ms <= 5000, '10s rewind ' + metrics.rewind10Ms);
+  assert.ok(metrics.forward30Ms <= 5000, '30s forward ' + metrics.forward30Ms);
+  assert.ok(metrics.forward5MinMs <= 5000, '5 min forward ' + metrics.forward5MinMs);
+  assert.ok(metrics.afterPauseMs <= 5000, 'resume after pause ' + metrics.afterPauseMs);
+  assert.ok(metrics.pauseAhead.after >= metrics.pauseAhead.before, 'pause did not keep filling');
+  assert.ok(metrics.drift < 0.5, 'drift ' + metrics.drift);
+  assert.ok(metrics.slowJoin1080Ms <= 25000, '8mbit join ' + metrics.slowJoin1080Ms);
+  assert.ok(metrics.relayJoin1080Ms <= 45000, 'relay join ' + metrics.relayJoin1080Ms);
+  console.log('PASS far host 1080p');
+  }
+} catch (error) {
+  console.error(error);
+  process.exitCode = 1;
+} finally {
+  clearShape();
+  try { web?.closeAllConnections?.(); web?.close(); } catch {}
+  try { if (typeof peer?.close === 'function') peer.close(); } catch {}
+  await Promise.race([browser?.close(), new Promise(resolve => setTimeout(resolve, 3000))]);
+  if (!process.env.MARMALADE_REAL_MOVIE) rmSync(dir, {recursive: true, force: true});
+  setTimeout(() => process.exit(process.exitCode || 0), 200).unref();
+}
