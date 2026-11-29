@@ -136,7 +136,14 @@
    };
  }
  function transferCongestionError(){const e=Error('Movie transfer queue stopped draining');e.code='TRANSFER_CONGESTION';return e;}
+ function armChannelBackpressure(conn){
+   const channel=conn?.dataChannel;
+   if(!channel||channel.marmaladeBackpressure)return;
+   channel.marmaladeBackpressure=true;
+   try{channel.bufferedAmountLowThreshold=256*1024;}catch{}
+ }
  async function waitTransferCapacity(conn,window,allowed,{now=Date.now,sleep=delay,idleMs=20000,maxMs=90000}={}){
+   armChannelBackpressure(conn);
    const start=now();let progress=start;
    const measure=()=>({bytes:Math.max(0,Number(conn.dataChannel?.bufferedAmount)||0),messages:Math.max(0,Number(conn.bufferSize)||0)});
    let prior=measure();
@@ -217,12 +224,21 @@
    const authorized=()=>conn.open&&hostChannels.has(conn)&&a.state.connections.get(conn.peer)===entry&&entry.conn.open&&(lane===0||!!primary())&&hostSource(a.state)===file&&offer()?.id===o.id;
    const reply=m=>{if(authorized())conn.send(m);};
    const serve=async m=>{
-     const bytes=new Uint8Array(await (file.read?file.read(m.offset,m.length):file.slice(m.offset,m.offset+m.length).arrayBuffer()));
-     if(bytes.length!==m.length)throw Error('Short file read');
-     for(let pos=0;pos<bytes.length;pos+=PART){
+     // Read and release one small slice at a time. A multi-gigabyte movie
+     // is never copied into one ArrayBuffer, and each slice is droppable
+     // as soon as the data channel has accepted it.
+     armChannelBackpressure(conn);
+     for(let pos=0;pos<m.length;){
        if(!await waitTransferCapacity(conn,window,authorized,{now:()=>root?.performance?.now?.()??Date.now()}))return false;
-       const part=bytes.slice(pos,pos+PART);
-       if(!await scheduleHostPart(part.length,authorized,()=>reply({type:'part',id:m.id,offset:pos,bytes:part})))return false;
+       const count=Math.min(PART,m.length-pos);
+       const readAt=m.offset+pos;
+       let part=new Uint8Array(await (file.read?file.read(readAt,count):file.slice(readAt,readAt+count).arrayBuffer()));
+       if(part.length!==count){part=null;throw Error('Short file read');}
+       const payload=part;
+       part=null;
+       const offset=pos;
+       pos+=count;
+       if(!await scheduleHostPart(payload.length,authorized,()=>reply({type:'part',id:m.id,offset,bytes:payload})))return false;
      }
      reply({type:'done',id:m.id});
      return true;
@@ -488,6 +504,7 @@
  }
  async function read(s,offset,size){
    if(!Number.isSafeInteger(offset)||!Number.isSafeInteger(size)||offset<0||size<0||size>16*BLOCK)throw Error('Invalid decoder read');
+   evictStaleCache(s);
    const length=Math.max(0,Math.min(size,s.offer.size-offset));
    const out=new Uint8Array(length);let written=0;
    // Serialize decoder requests; each admitted lane permits one outstanding range.
@@ -539,9 +556,24 @@
      try{fn();}catch(e){clear();reject(e);}
    });
  }
+ function evictStaleCache(s){
+   const duration=s.duration||0,size=s.offer?.size||0;
+   if(!(duration>1)||!(size>0)||!s.cache?.size)return;
+   const playByte=Math.floor(Math.max(0,position(s))/duration*size);
+   const keepFrom=Math.max(0,playByte-Math.floor(30/duration*size));
+   for(const key of [...s.cache.keys()]){
+     if(key+BLOCK<keepFrom){
+       const evicted=s.cache.get(key);
+       s.cacheBytes-=evicted?.length||0;
+       s.cache.delete(key);
+     }
+   }
+ }
  async function prune(s,time,aggressive=false){
    const ranges=s.buffer.buffered,remove=[];
-   const back=Math.max(0,time-(aggressive?2:30)),end=time+TARGET+30;
+   // Keep about 30s behind the playhead and one target window ahead.
+   // A few extra seconds absorb a keyframe that starts just inside the window.
+   const back=Math.max(0,time-(aggressive?2:30)),end=time+TARGET+8;
    for(let i=0;i<ranges.length;i++){
      const a=ranges.start(i),b=ranges.end(i);
      if(a<back-.5)remove.push([a,Math.min(b,back)]);
@@ -556,6 +588,7 @@
  function position(s){return Math.max(0,Math.min(Math.max(0,s.duration-.02),bridge().expectedHostTime()));}
  async function pump(s){
    if(!current(s)||!s.buffer||s.running||s.buffer.updating||s.reconnecting)return;
+   evictStaleCache(s);
    const a=bridge(),v=a.media,time=position(s);
    const available=ahead(s.buffer.buffered,time);
     // Recover the target gradually after a browser quota event; do not permanently lock a room to the first observed limit.
@@ -800,6 +833,7 @@
    const remaining=Number.isFinite(s.duration)?Math.max(0,s.duration-time):TARGET;
    const target=Math.min(TARGET,remaining);
    return {target,capacity:s.capacity,ready:s.ready,preparing:!!s.preparing,seconds:s.buffer?ahead(s.buffer.buffered,time):0,
+     cacheBytes:s.cacheBytes||0,
      reconnecting:!!s.reconnecting,quotaLimited:s.capacity<Math.min(TARGET+5,remaining),
      diskBytes:s.disk?.size||0,diskAvailable:!!s.disk,transferLanes:(s.conn?.open?1:0)+[...(s.aux?.values()||[])].filter(c=>c.open).length,...transferHealth(s,root?.performance?.now?.()??Date.now())};
  }
