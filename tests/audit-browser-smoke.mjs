@@ -81,7 +81,9 @@ try{
   assert.equal(await page.locator('#settingsApplyBackup').isVisible(),false);
   await upload(envelope({'marmalade:skip-interval-seconds':'20'}));
   await page.waitForFunction(()=>!document.querySelector('#settingsApplyBackup').hidden);
-  await Promise.all([page.waitForEvent('load'),page.locator('#settingsApplyBackup').click()]);
+  await page.locator('#settingsApplyBackup').click();
+  await page.waitForFunction(()=>document.querySelector('#settingsBackupStatus')?.textContent.includes('next time you open'));
+  await page.reload({waitUntil:'domcontentloaded'});
   await page.waitForFunction(()=>window.MarmaladeSettingsLayout);
   assert.equal(await page.locator('#skipInterval').inputValue(),'20');
   assert.equal(await page.locator('#automaticUpdateChecks').isChecked(),false);
@@ -95,7 +97,9 @@ try{
   await page.locator('#settingsBackup > summary').click();
   await page.locator('#settingsResetCategory').selectOption('controls');
   await page.locator('#settingsReset').click();
-  await Promise.all([page.waitForEvent('load'),page.locator('#settingsApplyBackup').click()]);
+  await page.locator('#settingsApplyBackup').click();
+  await page.waitForFunction(()=>document.querySelector('#settingsBackupStatus')?.textContent.includes('next time you open'));
+  await page.reload({waitUntil:'domcontentloaded'});
   await page.waitForFunction(()=>window.MarmaladeSettingsLayout);
   assert.equal(await page.locator('#skipInterval').inputValue(),'10');
   assert.equal(await page.locator('#miniPlayerFadeDelay').inputValue(),'8');
@@ -114,7 +118,9 @@ try{
   await page.locator('#settingsBackup > summary').click();
   await upload(exported);
   await page.waitForFunction(()=>document.querySelector('#settingsBackupStatus').textContent.includes('Validated full restore'));
-  await Promise.all([page.waitForEvent('load'),page.locator('#settingsApplyBackup').click()]);
+  await page.locator('#settingsApplyBackup').click();
+  await page.waitForFunction(()=>document.querySelector('#settingsBackupStatus')?.textContent.includes('next time you open'));
+  await page.reload({waitUntil:'domcontentloaded'});
   await page.waitForFunction(()=>window.MarmaladeSettingsLayout);
   assert.equal(await page.locator('#skipInterval').inputValue(),'30');
   assert.equal(await page.evaluate(()=>localStorage.getItem('marmalade:audio-night-mode')),null);
@@ -126,7 +132,9 @@ try{
   await page.locator('#settingsBackup > summary').click();
   await page.locator('#settingsResetCategory').selectOption('subtitles');
   await page.locator('#settingsReset').click();
-  await Promise.all([page.waitForEvent('load'),page.locator('#settingsApplyBackup').click()]);
+  await page.locator('#settingsApplyBackup').click();
+  await page.waitForFunction(()=>document.querySelector('#settingsBackupStatus')?.textContent.includes('next time you open'));
+  await page.reload({waitUntil:'domcontentloaded'});
   await page.waitForFunction(()=>window.MarmaladeSettingsLayout);
   assert.equal(await page.locator('[data-sub-key="textSize"]').inputValue(),'24');
   assert.equal(await page.locator('[data-sub-key="textColor"]').inputValue(),'#ffffff');

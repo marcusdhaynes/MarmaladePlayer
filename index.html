@@ -681,7 +681,7 @@ html[data-reduce-transparency="true"] .guest-welcome-card{background:var(--surfa
               <p class="guest-welcome-kicker">Watch party</p>
               <h2 id="guestWelcomeTitle">Join this room?</h2>
               <div class="guest-welcome-stage">
-                <video id="guestWelcomePreview" muted playsinline autoplay></video>
+                <video id="guestWelcomePreview" muted playsinline preload="none"></video>
               </div>
               <dl class="guest-welcome-facts">
                 <div><dt>Movie</dt><dd id="guestWelcomeName">Waiting for the host</dd></div>
@@ -3706,15 +3706,30 @@ html[data-reduce-transparency="true"] .guest-welcome-card{background:var(--surfa
     const fill=$('guestWelcomeFill');
     if(fill)fill.style.width=(duration?Math.max(0,Math.min(100,time/duration*100)):0)+'%';
     const preview=$('guestWelcomePreview');
-    if(preview){
-      const stream=state.guestLiveStream||media.srcObject;
-      if(stream&&preview.srcObject!==stream)preview.srcObject=stream;
-      else if(!stream&&media.captureStream&&!preview.srcObject){
-        try{preview.srcObject=media.captureStream();}catch{}
+    if(!preview)return;
+    // Attaching a stream before the document finishes loading keeps the
+    // window load event waiting on a live media element.
+    if(document.readyState!=='complete'){
+      if(!state.guestWelcomePreviewArmed){
+        state.guestWelcomePreviewArmed=true;
+        window.addEventListener('load',()=>{state.guestWelcomePreviewArmed=false;refreshGuestWelcome();},{once:true});
       }
-      preview.muted=true;
-      const play=preview.play();
-      if(play&&play.catch)play.catch(()=>{});
+      return;
+    }
+    const stream=state.guestLiveStream||(media.srcObject instanceof MediaStream?media.srcObject:null);
+    if(stream&&preview.srcObject!==stream)preview.srcObject=stream;
+    preview.muted=true;
+    const play=preview.play();
+    if(play&&play.catch)play.catch(()=>{});
+  }
+  function hideGuestWelcome(){
+    const card=document.getElementById('guestWelcome');
+    if(card)card.hidden=true;
+    el.stage.classList.remove('guest-welcome-open');
+    const preview=document.getElementById('guestWelcomePreview');
+    if(preview){
+      try{preview.pause();}catch{}
+      preview.srcObject=null;
     }
   }
   function showGuestWelcome(){
@@ -3729,9 +3744,7 @@ html[data-reduce-transparency="true"] .guest-welcome-card{background:var(--surfa
   function confirmGuestWelcome(){
     unlockGuestOutput();
     state.guestWelcomeConfirmed=true;
-    const card=document.getElementById('guestWelcome');
-    if(card)card.hidden=true;
-    el.stage.classList.remove('guest-welcome-open');
+    hideGuestWelcome();
     if(state.source==='remote')void enableRemotePlayback();
     else resumeGuestPlayback();
   }
@@ -4455,6 +4468,8 @@ html[data-reduce-transparency="true"] .guest-welcome-card{background:var(--surfa
   }
   function selectRole(role) {
     if (role === state.role) return;
+    state.guestWelcomeConfirmed=false;
+    hideGuestWelcome();
     clearTimeout(state.joinDebounce);
     closeConnections();
     removeMedia();
