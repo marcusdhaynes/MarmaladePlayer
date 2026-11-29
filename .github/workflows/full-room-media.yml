@@ -130,3 +130,23 @@ jobs:
         run: sudo apt-get update -qq && sudo apt-get install -y -qq ffmpeg && node scripts/install-mkv-decoder.mjs
       - name: Play a multi-gigabyte file and bound both heaps
         run: node tests/large-file-memory.mjs
+  host-room-stability:
+    name: Host room stability
+    runs-on: ubuntu-22.04
+    timeout-minutes: 40
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+      - name: Install test-only browser and local PeerJS signaling
+        run: npm install --no-save --no-package-lock playwright@1.56.1 peerjs@1.5.5 peer@1.0.2
+      - run: npx playwright install --with-deps chromium
+      - name: Install sample movie encoder and original-file decoder
+        run: sudo apt-get update -qq && sudo apt-get install -y -qq ffmpeg && node scripts/install-mkv-decoder.mjs
+      - name: Keep one room id through signaling loss, reload, and a long soak
+        env:
+          MARMALADE_SOAK_MS: '1200000'
+          MARMALADE_HIDDEN_MS: '300000'
+          MARMALADE_SIGNAL_MS: '120000'
+        run: node tests/host-room-stability.mjs

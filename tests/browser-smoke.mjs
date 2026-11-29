@@ -434,7 +434,9 @@ try {
         const active=document.querySelector('#joinActive');
         return !!(state?.connecting||state?.guestConn||state?.source||(active&&!active.hidden));
       });
-      if(!started)
+      const welcome=page.locator('#guestWelcomeJoin');
+      if(await welcome.isVisible())await welcome.click();
+      else if(!started)
         await page.locator('#stageRetryJoin').click();
     }
     return {page,errors};

@@ -280,7 +280,12 @@ try{
     await page.locator('#settingsImportFile').setInputFiles({name:'complete-settings.json',mimeType:'application/json',
       buffer:Buffer.from(JSON.stringify({format:'marmaladeum-settings',version:1,mode:'snapshot',preferences}))});
     await page.waitForFunction(()=>!document.querySelector('#settingsApplyBackup').hidden);
-    await Promise.all([page.waitForEvent('load'),page.locator('#settingsApplyBackup').click()]);
+    const navigations=()=>page.evaluate(()=>performance.getEntriesByType('navigation').length);
+    const beforeApply=await navigations();
+    await page.locator('#settingsApplyBackup').click();
+    await page.waitForFunction(()=>document.getElementById('settingsBackupStatus').textContent.includes('next time you open'));
+    assert.equal(await navigations(),beforeApply,'Saving settings must not reload the open page');
+    await page.reload({waitUntil:'domcontentloaded'});
     await page.waitForFunction(()=>window.MarmaladeSettingsLayout&&document.getElementById('mlAutoNext')&&document.getElementById('gamesVisibilityToggle'));
     await page.locator('#settingsBtn').click({force:true});
     await page.locator('#settingsBackup > summary').click();
@@ -320,7 +325,11 @@ try{
         await page.locator('#settingsBackup > summary').click();
       await page.locator('#settingsResetCategory').selectOption(category);
       await page.locator('#settingsReset').click();
-      await Promise.all([page.waitForEvent('load'),page.locator('#settingsApplyBackup').click()]);
+      const beforeReset=await navigations();
+      await page.locator('#settingsApplyBackup').click();
+      await page.waitForFunction(()=>document.getElementById('settingsBackupStatus').textContent.includes('next time you open'));
+      assert.equal(await navigations(),beforeReset,'Resetting settings must not reload the open page');
+      await page.reload({waitUntil:'domcontentloaded'});
       await verifyFixtures(i+1);
       console.log('PASS independent reset, reload and all other categories preserved: '+category);
     }

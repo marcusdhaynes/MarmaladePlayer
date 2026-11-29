@@ -42,9 +42,10 @@ self.addEventListener('install', event => {
         if(/\.(?:js|css|webmanifest)(?:\?|$)/i.test(url))throw e;
       }
     }
-    await self.skipWaiting();
   })());
 });
+// Do not call skipWaiting. An open Marmalade page keeps its current worker
+// until the visit ends, and the next visit picks up the waiting build.
 self.addEventListener('activate', event => {
   event.waitUntil(Promise.all([
     caches.keys().then(keys=>Promise.all(keys.filter(k=>k.startsWith(PREFIX)&&k!==CACHE).map(k=>caches.delete(k)))),

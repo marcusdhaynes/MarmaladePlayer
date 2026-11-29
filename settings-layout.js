@@ -299,7 +299,7 @@
  });
  panel.appendChild(updatePreference);
  const backup=document.createElement('details');backup.id='settingsBackup';backup.className='settings-advanced';
- backup.innerHTML='<summary>Settings Backup &amp; Reset</summary><div class="settings-stack"><p class="settings-hint">Personal preferences only. New backups restore saved preferences and defaults; older backups merge supplied preferences. Movie files, credentials, library data and viewing history are not changed.</p><button type="button" id="settingsExport">Export Settings</button><button type="button" id="settingsImport">Import Settings</button><input type="file" accept=".json,application/json" id="settingsImportFile" hidden><label>Reset Category <select id="settingsResetCategory"><option value="video">Video</option><option value="audio">Audio</option><option value="subtitles">Subtitles</option><option value="party">Party</option><option value="buffering">Buffering</option><option value="library">Library</option><option value="games">Games</option><option value="controls">Controls</option><option value="miniPlayer">Mini-Player</option><option value="appearance">Appearance</option><option value="privacy">Privacy</option><option value="performance">Performance</option><option value="updates">Updates</option></select></label><button type="button" id="settingsReset">Reset Selected Category</button><button type="button" id="settingsApplyBackup" hidden>Apply &amp; Reload</button><p id="settingsBackupStatus" class="settings-hint" role="status"></p></div>';
+ backup.innerHTML='<summary>Settings Backup &amp; Reset</summary><div class="settings-stack"><p class="settings-hint">Personal preferences only. New backups restore saved preferences and defaults; older backups merge supplied preferences. Movie files, credentials, library data and viewing history are not changed.</p><button type="button" id="settingsExport">Export Settings</button><button type="button" id="settingsImport">Import Settings</button><input type="file" accept=".json,application/json" id="settingsImportFile" hidden><label>Reset Category <select id="settingsResetCategory"><option value="video">Video</option><option value="audio">Audio</option><option value="subtitles">Subtitles</option><option value="party">Party</option><option value="buffering">Buffering</option><option value="library">Library</option><option value="games">Games</option><option value="controls">Controls</option><option value="miniPlayer">Mini-Player</option><option value="appearance">Appearance</option><option value="privacy">Privacy</option><option value="performance">Performance</option><option value="updates">Updates</option></select></label><button type="button" id="settingsReset">Reset Selected Category</button><button type="button" id="settingsApplyBackup" hidden>Save Settings</button><p id="settingsBackupStatus" class="settings-hint" role="status"></p></div>';
  panel.appendChild(backup);
  const backupStatus=$('settingsBackupStatus'),applyBackup=$('settingsApplyBackup');
  const bool=v=>v==='true'||v==='false';
@@ -386,7 +386,7 @@
  }
  function stageChanges(changes,message){
   pending=changes;applyBackup.hidden=!changes.size;
-  backupStatus.textContent=changes.size?message+' '+changes.size+' preference(s). Apply & Reload to confirm.':'No preferences to change.';
+  backupStatus.textContent=changes.size?message+' '+changes.size+' preference(s). Save to keep them for the next time you open Marmalade.':'No preferences to change.';
  }
  $('settingsExport').addEventListener('click',()=>{
   try{
@@ -434,7 +434,9 @@
    for(const [key,value] of before)try{if(value===null)localStorage.removeItem(key);else localStorage.setItem(key,value);}catch{}
    backupStatus.textContent='Settings could not be saved. Previous values restored where possible.';return;
   }
-  ++backupRevision;pending=null;location.reload();
+  ++backupRevision;pending=null;applyBackup.hidden=true;
+  backupStatus.textContent='Settings saved on this device. They apply the next time you open Marmalade.';
+  window.MarmaladeAddonBridge?.notify('Settings saved. They apply the next time you open Marmalade.');
  });
  panel.appendChild(footer);
  const save=key=>{try{localStorage.setItem('marmalade:settings-category',key);}catch{}};

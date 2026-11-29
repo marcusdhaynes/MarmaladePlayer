@@ -20,9 +20,9 @@ test('running web identity compares with deployed identity, not semantic version
  const f=fixture();f.setResponse(()=>manifest(current));assert.equal(await f.api.checkForUpdate(),null);
  f.setResponse(()=>manifest(next));const info=await f.api.checkForUpdate();
  assert.equal(info.tag,next);assert.equal(info.web,true);
- f.api.applyUpdate(info);assert.equal(f.counts().reloads,1);
- f.video.paused=false;f.api.applyUpdate(info);assert.equal(f.counts().reloads,1);assert.match(f.counts().notice,/Pause playback/);
- f.video.paused=true;f.state.connections.set('guest',{});f.api.applyUpdate(info);assert.equal(f.counts().reloads,1);
+ f.api.applyUpdate(info);assert.equal(f.counts().reloads,0);assert.match(f.counts().notice,/next time you open/);
+ f.video.paused=false;f.api.applyUpdate(info);assert.equal(f.counts().reloads,0);assert.match(f.counts().notice,/next time you open/);
+ f.video.paused=true;f.state.connections.set('guest',{});f.api.applyUpdate(info);assert.equal(f.counts().reloads,0);assert.equal(f.counts().opened.length,0);
 });
 test('failed and malformed deployments never claim that the build is current',async()=>{
  const f=fixture();f.setResponse(()=>({ok:false}));await assert.rejects(f.api.checkForUpdate(),/Deployment check failed/);
@@ -61,8 +61,8 @@ test('native feed finds newest completed matching package by commit order, ignor
  const info=await f.api.checkForUpdate();
  assert.equal(info.tag,next);assert.equal(info.native,true);assert.equal(info.preview,false);
  assert.match(info.downloadUrl,/Windows-b{12}\.exe$/);
- f.video.paused=false;f.api.applyUpdate(info);assert.equal(f.counts().opened.length,0);
- f.video.paused=true;f.api.applyUpdate(info);assert.equal(f.counts().opened.length,1);assert.equal(f.counts().reloads,0);
+ f.video.paused=false;f.api.applyUpdate(info);assert.equal(f.counts().opened.length,0);assert.equal(f.counts().reloads,0);
+ f.video.paused=true;f.api.applyUpdate(info);assert.equal(f.counts().opened.length,0);assert.equal(f.counts().reloads,0);assert.match(f.counts().notice,/next time you open/);
 });
 test('native feed rejects spoofed URLs, unfinished assets and divergent candidates',async()=>{
  const f=fixture('',current,'desktop','Linux x86_64');

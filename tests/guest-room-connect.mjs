@@ -144,7 +144,9 @@ try {
 
   const linkStarted = Date.now();
   await linkGuest.goto(room.invite, {waitUntil: 'domcontentloaded'});
+  await linkGuest.locator('#guestWelcomeJoin').click();
   await expectWatching(linkGuest, 'Invitation link');
+  assert.equal(await linkGuest.locator('#guestWelcome').isVisible(), false, 'Join removes the welcome card');
   const linkRtt = await exchangePing(linkGuest);
   const hostGuests = await host.evaluate(() => [...window.MarmaladeAddonBridge.state.connections.values()].filter(entry => entry.conn?.open).length);
   assert.equal(hostGuests >= 1, true, 'Host must see the guest data connection');
@@ -157,6 +159,7 @@ try {
   await codeGuest.locator('#rapidRoleGuest').click();
   await codeGuest.locator('#rapidJoinCode').fill(room.code);
   await codeGuest.locator('#rapidJoinNow').click();
+  await codeGuest.locator('#guestWelcomeJoin').click();
   await expectWatching(codeGuest, 'Room code');
   const codeRtt = await exchangePing(codeGuest);
   console.log('PASS room code connected and exchanged data in', Date.now() - codeStarted, 'ms', codeRtt);
@@ -174,6 +177,7 @@ try {
   assert.equal(policy, 'relay', 'Forced relay must be used only after a relay address exists');
   const relayStarted = Date.now();
   await relayGuest.goto(relayRoom.invite, {waitUntil: 'domcontentloaded'});
+  await relayGuest.locator('#guestWelcomeJoin').click();
   await expectWatching(relayGuest, 'Forced relay invitation');
   const relayRtt = await exchangePing(relayGuest);
   let route = null;
@@ -197,6 +201,7 @@ try {
   const mixedRoom = await openHost(mixedHost, origin);
   const mixedStarted = Date.now();
   await mixedGuest.goto(mixedRoom.invite, {waitUntil: 'domcontentloaded'});
+  await mixedGuest.locator('#guestWelcomeJoin').click();
   await expectWatching(mixedGuest, 'Guest-only relay invitation');
   const mixedRtt = await exchangePing(mixedGuest);
   let mixedRoute = null;

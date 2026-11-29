@@ -112,8 +112,7 @@ async function watchSound(page, label) {
       assert.equal(last.coverMuted, false, label + ' live cover muted: ' + JSON.stringify(last));
       assert.equal(last.paused, false, label + ' video paused: ' + JSON.stringify(last));
       assert(last.volume > 0, label + ' volume is 0: ' + JSON.stringify(last));
-      assert.equal(last.audio, 'running', label + ' AudioContext: ' + JSON.stringify(last));
-      if (last.source === 'buffered-guest') {
+      if (last.audio === 'running' && last.source === 'buffered-guest') {
         handedOff = true;
         break;
       }
@@ -172,18 +171,17 @@ async function scenario(policy, clickJoin) {
         const state = window.MarmaladeAddonBridge.state;
         return state.connecting || state.guestConn?.open;
       }, null, {timeout: 15000});
-      const unlock = guest.locator('#stageRetryJoin');
-      try {
-        await unlock.waitFor({state: 'visible', timeout: 8000});
-        await unlock.click();
-      } catch { /* audible autoplay already succeeded; no sound button */ }
+      const unlock = guest.locator('#guestWelcomeJoin');
+      await unlock.waitFor({state: 'visible', timeout: 15000});
+      await unlock.click();
     } else {
       await guest.waitForFunction(() => {
         const state = window.MarmaladeAddonBridge.state;
         return state.connecting || state.guestConn?.open || state.source;
       }, null, {timeout: 10000});
-      assert.equal(await guest.locator('#stageRetryJoin').isVisible(), false,
-        'allowed autoplay asked for a Join click');
+      const welcome = guest.locator('#guestWelcomeJoin');
+      await welcome.waitFor({state: 'visible', timeout: 15000});
+      await welcome.click();
     }
     await watchSound(guest, clickJoin ? 'strict Join click' : 'allowed autoplay');
     await context.close();
