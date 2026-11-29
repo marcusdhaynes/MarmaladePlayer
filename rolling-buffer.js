@@ -218,7 +218,12 @@
    const lane=conn.metadata?.lane??0;
    if(!Number.isInteger(lane)||lane<0||lane>=MAX_LANES){conn.close();return true;}
    const primary=()=>[...hostChannels].find(c=>c.peer===conn.peer&&c.open&&hostLaneInfo.get(c)?.lane===0&&hostLaneInfo.get(c)?.entry===entry);
-   if(lane!==0&&!primary()){conn.close();return true;}
+   // On a long path the guest's extra lanes can reach the host through
+   // signaling before the host side of lane 0 has finished opening. Accept a
+   // lane while that lane 0 is still opening; every read still requires an
+   // open lane 0 through authorized().
+   const primaryRegistered=()=>[...hostChannels].some(c=>c.peer===conn.peer&&hostLaneInfo.get(c)?.lane===0&&hostLaneInfo.get(c)?.entry===entry);
+   if(lane!==0&&!primary()&&!primaryRegistered()){conn.close();return true;}
    for(const prior of [...hostChannels]){
      if(prior.peer===conn.peer&&(lane===0||hostLaneInfo.get(prior)?.lane===lane))prior.close();
    }
@@ -500,7 +505,8 @@
    }
    if(!missing.length)return;
    s.laneSetup=(async()=>{
-     await Promise.all(missing.map(lane=>openChannel(s,lane).catch(()=>{
+     await Promise.all(missing.map(lane=>openChannel(s,lane).catch(error=>{
+       s.laneFailures=(s.laneFailures||0)+1;s.laneError=String(error?.message||error).slice(0,80);
        if(s.conn!==primary)return;
        const c=s.aux?.get(lane);
        s.aux?.delete(lane);
@@ -943,7 +949,7 @@
    return {target,capacity:s.capacity,ready:s.ready,preparing:!!s.preparing,seconds:s.buffer?ahead(s.buffer.buffered,time):0,
      cacheBytes:s.cacheBytes||0,
      reconnecting:!!s.reconnecting,quotaLimited:s.capacity<Math.min(TARGET+5,remaining),
-     diskBytes:s.disk?.size||0,diskAvailable:!!s.disk,transferLanes:(s.conn?.open?1:0)+[...(s.aux?.values()||[])].filter(c=>c.open).length,linkRttMs:linkRttMs(),wantedLanes:parallelLaneCount(s),
+     diskBytes:s.disk?.size||0,diskAvailable:!!s.disk,transferLanes:(s.conn?.open?1:0)+[...(s.aux?.values()||[])].filter(c=>c.open).length,linkRttMs:linkRttMs(),wantedLanes:parallelLaneCount(s),laneFailures:s.laneFailures||0,laneError:s.laneError||'',
      laneMbps:[s.conn,...(s.aux?.values()||[])].filter(c=>c?.open).map(c=>Math.round((s.laneRates?.get(c)||0)/1e4)/100),...transferHealth(s,root?.performance?.now?.()??Date.now())};
  }
  if(typeof module!=='undefined'&&module.exports)module.exports={ahead,changedWindow,goal,playable,validRange,openDiskCache,bufferStatus,createTransferScheduler,createLivePriorityBudget,createTransferWindow,waitTransferCapacity,resumeRange,interruptedRange,transferHealth,splitRange,readParallel,recordBlockGoodput,rejectChannelRequests,retryBufferDelay,preflightPlayable,rangeDeadline,rangeTimeoutError,recoverableRangeFailure,TARGET};
