@@ -659,7 +659,27 @@
          // The first step is small: lanes usually finish opening during it
          // (CI: 0.9 s), and a 256 KB step on one 0.25 Mbps lane took 8 s.
          const n=Math.min(done?256*1024:64*1024,length-done);
-         out.set(new Uint8Array(await requestRecoverable(s,offset+done,n)),done);done+=n;
+         // If that step is slow once other lanes are open, fetch the whole
+         // remainder over them instead. CI (9feffc4): lane 0 began on a fast
+         // path, its first step then sat 19 s at 0.4 Mbps after the path
+         // changed, while 23 open lanes idled behind it.
+         let stepDone=false;
+         const step=requestRecoverable(s,offset+done,n).then(b=>({b}),e=>({e}));
+         const others=(async()=>{
+           const t=Date.now();
+           for(;;){
+             await delay(250);
+             if(stepDone||!current(s))return null;
+             const open=[...(s.aux?.values()||[])].filter(c=>c?.open);
+             if(open.length>=2&&Date.now()-t>Math.max(1500,3*(linkRttMs(s)||300)))return open;
+           }
+         })();
+         const first=await Promise.race([step,others]);stepDone=true;
+         if(first&&first.e)throw first.e;
+         if(first&&first.b){out.set(new Uint8Array(first.b),done);done+=n;continue;}
+         if(!first)throw Error('Buffer session cancelled');
+         s.stepSwitches=(s.stepSwitches||0)+1;trace(s,'step '+Math.round((offset+done)/1024)+'K slow, '+first.length+' lanes take over');
+         out.set(new Uint8Array(await parallelRange(s,offset+done,length-done,first)),done);done=length;
        }
        result=out.buffer;
      }else if(lanes.length<2||length<256*1024)result=await requestRecoverable(s,offset,length);
@@ -1098,7 +1118,7 @@
      cacheBytes:s.cacheBytes||0,
      reconnecting:!!s.reconnecting,quotaLimited:s.capacity<Math.min(TARGET+5,remaining),
      diskBytes:s.disk?.size||0,diskAvailable:!!s.disk,transferLanes:(s.conn?.open?1:0)+[...(s.aux?.values()||[])].filter(c=>c.open).length,linkRttMs:linkRttMs(s),laneRttMs:s.laneRttMs??null,firstPartMs:s.firstPartMs??null,receiveMbps:receiveMbps(s),wantedLanes:parallelLaneCount(s),laneFailures:s.laneFailures||0,laneError:s.laneError||'',
-     hedges:s.hedges||0,laneMbps:[s.conn,...(s.aux?.values()||[])].filter(c=>c?.open).map(c=>Math.round((s.laneRates?.get(c)||0)/1e4)/100),timeline:(s.timeline||[]).slice(-40),...transferHealth(s,root?.performance?.now?.()??Date.now())};
+     hedges:s.hedges||0,stepSwitches:s.stepSwitches||0,laneMbps:[s.conn,...(s.aux?.values()||[])].filter(c=>c?.open).map(c=>Math.round((s.laneRates?.get(c)||0)/1e4)/100),timeline:(s.timeline||[]).slice(-40),...transferHealth(s,root?.performance?.now?.()??Date.now())};
  }
  if(typeof module!=='undefined'&&module.exports)module.exports={ahead,changedWindow,goal,playable,validRange,openDiskCache,bufferStatus,createTransferScheduler,createLivePriorityBudget,createTransferWindow,waitTransferCapacity,resumeRange,interruptedRange,transferHealth,splitRange,readParallel,recordBlockGoodput,rejectChannelRequests,retryBufferDelay,preflightPlayable,rangeDeadline,rangeTimeoutError,recoverableRangeFailure,TARGET};
  if(!root)return;
