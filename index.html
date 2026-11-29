@@ -7534,8 +7534,13 @@ html[data-reduce-transparency="true"] .guest-welcome-card{background:var(--surfa
   document.addEventListener('pointerdown',event=>{
     if(el.settingsPanel.hidden&&el.subtitlePanel.hidden)return;
     const path=event.composedPath?.()||[];
+    const target=event.target;
+    // Firefox can omit the panel from composedPath for a click on a summary.
+    // contains() still sees that the press landed inside the open settings.
     const inside=path.some(node=>node===el.settingsPanel||node===el.subtitlePanel||
-      node===el.settingsBtn||node===el.subtitleBtn);
+      node===el.settingsBtn||node===el.subtitleBtn)||
+      (target&&(el.settingsPanel.contains(target)||el.subtitlePanel.contains(target)||
+        target===el.settingsBtn||target===el.subtitleBtn));
     if(!inside&&!(!el.settingsPanel.hidden&&el.settingsPanel.classList.contains('player-docked'))&&!(!el.subtitlePanel.hidden&&el.subtitlePanel.classList.contains('player-docked')))dismissPalettes();
   },true);
   window.addEventListener('keydown',event=>{

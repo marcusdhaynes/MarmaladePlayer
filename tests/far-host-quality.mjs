@@ -45,12 +45,18 @@ const types = {'.html': 'text/html;charset=utf-8', '.js': 'text/javascript', '.m
   '.webp': 'image/webp', '.wasm': 'application/wasm', '.webmanifest': 'application/manifest+json'};
 
 function shape(rate) {
+  // Only the UDP path that carries WebRTC is delayed and lossy. The page,
+  // the decoder, and signaling stay on the fast band. Putting the same
+  // 1% loss on TCP caps a 300 ms download near 0.4 Mbps, so the 12 MB
+  // decoder cannot arrive inside the 20 second picture limit.
   execFileSync('sudo', ['-n', 'tc', 'qdisc', 'replace', 'dev', 'lo', 'root', 'handle', '1:', 'prio', 'bands', '3',
     'priomap', '0', '0', '0', '0', '0', '0', '0', '0', '0', '0', '0', '0', '0', '0', '0', '0']);
-  execFileSync('sudo', ['-n', 'tc', 'qdisc', 'replace', 'dev', 'lo', 'parent', '1:1', 'handle', '10:', 'netem',
-    'delay', '150ms', '10ms', 'loss', '1%', 'rate', rate]);
-  execFileSync('sudo', ['-n', 'tc', 'filter', 'replace', 'dev', 'lo', 'protocol', 'ip', 'parent', '1:0', 'prio', '1',
-    'u32', 'match', 'ip', 'protocol', '17', '0xff', 'flowid', '1:1']);
+  execFileSync('sudo', ['-n', 'tc', 'qdisc', 'replace', 'dev', 'lo', 'parent', '1:3', 'handle', '30:', 'netem',
+    'limit', '10000', 'delay', '150ms', '10ms', 'loss', '1%', 'rate', rate]);
+  execFileSync('sudo', ['-n', 'tc', 'filter', 'add', 'dev', 'lo', 'protocol', 'ip', 'parent', '1:', 'prio', '1',
+    'flower', 'ip_proto', 'udp', 'classid', '1:3']);
+  execFileSync('sudo', ['-n', 'tc', 'filter', 'add', 'dev', 'lo', 'protocol', 'ipv6', 'parent', '1:', 'prio', '2',
+    'flower', 'ip_proto', 'udp', 'classid', '1:3']);
 }
 function clearShape() {
   try { execFileSync('sudo', ['-n', 'tc', 'qdisc', 'del', 'dev', 'lo', 'root']); } catch {}
@@ -149,11 +155,22 @@ async function sharp(page) {
 
 async function untilSharp(page, timeout) {
   const start = Date.now();
-  await page.waitForFunction(() => {
-    const v = document.querySelector('#player');
-    const s = window.MarmaladeAddonBridge.state;
-    return s.source === 'buffered-guest' && v.videoHeight >= 1080 && !s.bufferShowingLive && !s.sharpening && !v.paused;
-  }, null, {timeout});
+  try {
+    await page.waitForFunction(() => {
+      const v = document.querySelector('#player');
+      const s = window.MarmaladeAddonBridge.state;
+      return s.source === 'buffered-guest' && v.videoHeight >= 1080 && !s.bufferShowingLive && !s.sharpening && !v.paused;
+    }, null, {timeout});
+  } catch (error) {
+    console.log('SHARP STATE', await page.evaluate(() => {
+      const v = document.querySelector('#player');
+      const s = window.MarmaladeAddonBridge.state;
+      const status = window.MarmaladeRollingBuffer?.getStatus?.();
+      return {source: s.source, height: v.videoHeight, paused: v.paused, live: !!s.bufferShowingLive,
+        sharpening: !!s.sharpening, ahead: window.MarmaladeRollingBuffer?.aheadOfHost?.() || 0, status};
+    }).catch(e => e.message));
+    throw error;
+  }
   return Date.now() - start;
 }
 
