@@ -292,7 +292,7 @@ test('parallel host lanes require an authorized primary and remain globally boun
  const aux=channel('guest',offer.id);aux.metadata.lane=1;api.hostChannel(aux);assert.equal(aux.open,false);
  const primary=channel('guest',offer.id);api.hostChannel(primary);
  const lanes=[1,7].map(lane=>{const c=channel('guest',offer.id);c.metadata.lane=lane;api.hostChannel(c);return c;});
- const invalid=channel('guest',offer.id);invalid.metadata.lane=8;api.hostChannel(invalid);assert.equal(invalid.open,false);
+ const invalid=channel('guest',offer.id);invalid.metadata.lane=24;api.hostChannel(invalid);assert.equal(invalid.open,false);
  await Promise.all([primary,...lanes].map((c,i)=>c.data({type:'read',id:1,offset:i*100,length:100})));
  for(const c of [primary,...lanes])assert.equal(c.sent.at(-1).type,'done');
  primary.close();for(const c of lanes)assert.equal(c.open,false);

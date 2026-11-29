@@ -11,7 +11,10 @@
  const delay=ms=>new Promise(resolve=>setTimeout(resolve,ms));
  const bridge=()=>root?.MarmaladeAddonBridge;
  const keys=new WeakMap(),hostChannels=new Set(),hostLaneInfo=new WeakMap();
- const MAX_LANES=8;
+ // A far path needs many more flows than a near one: Chrome's data channel
+ // moved about 17 KB per round trip per association in our tests, so 300 ms
+ // gives about 0.3-0.5 Mbps per lane. NEAR_LANES matches what main used.
+ const MAX_LANES=24,NEAR_LANES=8;
  let session=null,failedKey='',retryAt=0;
  function ahead(ranges,time){
    for(let i=0;i<(ranges?.length||0);i++)
@@ -417,7 +420,9 @@
  // Assign more bytes to a faster lane, while leaving a bounded probe on
  // each slower lane. Avoid a single slow transport holding an equal third.
  function splitRange(offset,length,lanes,rates=[]){
-   const min=128*1024,n=Math.max(1,Math.min(lanes,Math.max(1,Math.floor(length/min))));
+   // More than eight lanes only exist on a far path; give each a smaller
+   // piece so a 1 MB block spreads across all of them.
+   const min=lanes>8?32*1024:128*1024,n=Math.max(1,Math.min(lanes,Math.max(1,Math.floor(length/min))));
    const known=rates.slice(0,n).filter(x=>Number.isFinite(x)&&x>0);
    const baseline=known.length?Math.min(...known):1;
    const weights=Array.from({length:n},(_,i)=>Math.max(1,Math.min(4,(Number.isFinite(rates[i])&&rates[i]>0?rates[i]:baseline)/baseline)));
@@ -469,7 +474,7 @@
    // which includes the shaped 90 ms room test (one lane there moved about
    // 1.3 Mbps, eight lanes about 5 Mbps). A fast LAN stays on one lane.
    if(rtt!=null&&rtt>=180)return MAX_LANES;
-   if((s?.receivedBytes||0)>=256*1024&&s?.goodputBps>0&&s.goodputBps<8e6)return MAX_LANES;
+   if((s?.receivedBytes||0)>=256*1024&&s?.goodputBps>0&&s.goodputBps<8e6)return NEAR_LANES;
    return 1;
  }
  async function ensureParallelLanes(s){
@@ -483,10 +488,21 @@
    if(s.laneSetup)return;
    s.nextLaneAttempt=now+4000;
    const primary=s.conn;
+   // Open only the lanes that are missing. Re-opening every lane on each
+   // attempt replaced open, working lanes with new unopened ones, so a read
+   // never saw more than the first lane, and on a 300 ms path the new lanes
+   // were replaced again before their handshake finished.
+   const missing=[];
+   for(let lane=1;lane<cap;lane++){
+     const c=s.aux?.get(lane);
+     if(c?.open||c&&Date.now()-(c.marmaladeStartedAt||0)<10000)continue;
+     missing.push(lane);
+   }
+   if(!missing.length)return;
    s.laneSetup=(async()=>{
-     await Promise.all(Array.from({length:cap-1},(_,index)=>openChannel(s,index+1).catch(()=>{
+     await Promise.all(missing.map(lane=>openChannel(s,lane).catch(()=>{
        if(s.conn!==primary)return;
-       const lane=index+1,c=s.aux?.get(lane);
+       const c=s.aux?.get(lane);
        s.aux?.delete(lane);
        if(c){rejectChannelRequests(s,c);try{c.close();}catch{}}
      })));
@@ -737,6 +753,7 @@
  }
  async function openChannel(s,lane=0){
    const a=bridge(),conn=a.state.peer.connect(s.control.peer,{label:LABEL,reliable:true,metadata:{id:s.offer.id,lane}});
+   conn.marmaladeStartedAt=Date.now();
    if(lane===0)s.conn=conn;
    else{if(!s.aux)s.aux=new Map();s.aux.set(lane,conn);}
    const active=()=>lane===0?s.conn===conn:s.aux?.get(lane)===conn;
