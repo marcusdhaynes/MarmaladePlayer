@@ -1602,6 +1602,8 @@ html[data-reduce-transparency="true"] #dropZone .theater-volume-group .volume-tr
     hostMonitorRequested: false, hostMonitorSeekAt: 0,
     theaterMode: false, broadcastStarting: false, streamWaitTimer: null,
     guestQualitySample: null, qualityTimer: null, hostPlaying: false,
+    roomWantsPlay: false, hostClockAdvancing: true, hostAdvanceAt: 0,
+    hostSessionSeek: null, hostRestoreNotice: '',
     // Game-owned playback is frame selection, never normal video playback.
     gameFrameMode: false,
     sourceHeight: 0, sourceWidth: 0, requestedQuality: localPreference('guest-quality',estimatedStartingLevel()),
@@ -2720,9 +2722,26 @@ html[data-reduce-transparency="true"] #dropZone .theater-volume-group .volume-tr
   window.MarmaladeInfoBroadcast = (payload) => {
     if (state.role === 'host') broadcast({ type: 'movie-info', payload });
   };
+  function hostMediaAdvancing(){
+    if(media.paused||media.ended||!(media.playbackRate>0))return false;
+    // A visible, recently moving picture is authoritative. A hidden picture
+    // that has not moved is stalled even when the element still says "playing".
+    return performance.now()-(state.hostAdvanceAt||0)<(document.visibilityState==='visible'?2500:1200);
+  }
+  function noteHostAdvance(){
+    const time=media.currentTime||0;
+    if(time>(state.hostAdvanceTime||0)+0.04){
+      state.hostAdvanceTime=time;
+      state.hostAdvanceAt=performance.now();
+    }
+  }
   function hostStatus() {
+    noteHostAdvance();
+    const clock=['file','native','hosted'].includes(state.source);
     return { type: 'state', name: state.file ? state.file.name : state.source === 'native' ? state.nativeMediaName : state.source === 'screen' ? 'Shared player window' : 'Waiting for video',
-      playing: !media.paused, time: ['file','native','hosted'].includes(state.source) ? media.currentTime : 0,
+      playing: clock ? !!state.roomWantsPlay&&!media.ended&&!state.heldForBuffer : !media.paused,
+      time: clock ? media.currentTime : 0,
+      playbackRate: media.playbackRate||1, advancing: hostMediaAdvancing(),
       duration: ['file','native','hosted'].includes(state.source) && Number.isFinite(stableMovieDuration()) ? stableMovieDuration() : 0,
       live: state.broadcasting || state.source === 'hosted', sourceHeight: sourceHeight(), sourceWidth: media.videoWidth || 0,
       revision: state.transportRevision, fingerprint: state.localFingerprint,
@@ -2763,6 +2782,7 @@ html[data-reduce-transparency="true"] #dropZone .theater-volume-group .volume-tr
       const snapshot=full?hostStatus():{
         type:'local-clock',time:media.currentTime,duration:stableMovieDuration(),
         playing,revision,sentAt:performance.now(),seq:++state.localSnapshotSequence,
+        playbackRate:media.playbackRate||1,advancing:hostMediaAdvancing(),
         ackId,ackPeer
       };
       send(entry.conn,snapshot);
@@ -3308,10 +3328,33 @@ html[data-reduce-transparency="true"] #dropZone .theater-volume-group .volume-tr
     try{if(element.playbackRate!==1)element.playbackRate=1;}catch{}
     return true;
   }
+  // A hidden host stops sending heartbeats while this clock would otherwise
+  // keep running. Extrapolation is capped so the guest holds instead of
+  // playing minutes ahead of a stalled movie.
+  const HOST_CLOCK_CAP = 0.8;
   function expectedHostTime() {
     const transit = state.localVerified ? 0 : clamp(state.observedRtt / 2000, 0, .5);
-    return clamp(state.sharedTime + (state.hostPlaying ? Math.max(0,(performance.now()-state.sharedAt)/1000) + transit : 0),
-      0, state.sharedDuration || Number.MAX_SAFE_INTEGER);
+    const age = state.sharedAt ? Math.max(0, (performance.now() - state.sharedAt) / 1000) : 0;
+    const run = state.hostPlaying && state.hostClockAdvancing !== false;
+    const elapsed = run ? Math.min(HOST_CLOCK_CAP, age + transit) : 0;
+    return clamp(state.sharedTime + elapsed, 0, state.sharedDuration || Number.MAX_SAFE_INTEGER);
+  }
+  function guestClockStale(){
+    const age = state.sharedAt ? Math.max(0, (performance.now() - state.sharedAt) / 1000) : Infinity;
+    return age > 1.2 || state.hostClockAdvancing === false;
+  }
+  // Pause a guest that has walked past a host clock that is no longer moving.
+  // A fresh, small lead still uses playbackRate so a normal handoff does not seek backward.
+  function holdGuestIfStale(){
+    if(state.role!=='guest'||state.seeking||state.bufferShowingLive)return false;
+    if(!(state.bufferedMode||state.localVerified)||!(media.duration>0))return false;
+    const ahead = media.currentTime - expectedHostTime();
+    if((guestClockStale()||!state.hostPlaying) && ahead>0.35){
+      if(!media.paused)media.pause();
+      if(media.playbackRate!==1)media.playbackRate=1;
+      return true;
+    }
+    return false;
   }
   function localSampleAt(data, receivedAt) {
     const sentAt=Number(data.sentAt);
@@ -3545,6 +3588,7 @@ html[data-reduce-transparency="true"] #dropZone .theater-volume-group .volume-tr
   // If the file has no cushion yet, keep the live picture up instead.
   function resumeGuestPlayback(){
     if(state.role!=='guest'||!state.hostPlaying)return;
+    if(holdGuestIfStale())return;
     if(state.source!=='remote'&&state.source!=='buffered-guest'&&state.source!=='local-guest'&&!state.localVerified)return;
     const now=performance.now();
     if(now-guestResumeAt<350)return;
@@ -3600,6 +3644,7 @@ html[data-reduce-transparency="true"] #dropZone .theater-volume-group .volume-tr
       return;
     }
     const expected = expectedHostTime();
+    if(holdGuestIfStale())return;
     const drift = expected - media.currentTime;
     const revisionChanged = state.hostSyncVersion !== state.localLastSync;
     const nowMs=performance.now();
@@ -3633,10 +3678,12 @@ html[data-reduce-transparency="true"] #dropZone .theater-volume-group .volume-tr
     const sinceSeek=nowMs-syncHardSeekAt;
     const hostMoved=revisionChanged&&Math.abs(drift)>.35;
     const notMoving=state.hostPlaying&&!media.paused&&nowMs-(syncProgressAt||nowMs)>2000;
+    const freshClock=state.sharedAt&&nowMs-state.sharedAt<1200&&state.hostClockAdvancing!==false;
+    const farBehind=freshClock&&drift>2.5;
     // Stay on the playing timeline. Large drift after a keyframe landing is
     // caught with playback rate. Another seek would repeat the same landing.
     const stuck=Math.abs(drift)>3&&notMoving&&sinceSeek>2500;
-    if(force||hostMoved||stuck){
+    if(force||hostMoved||stuck||farBehind){
       if(Math.abs(drift)>.12||(force&&expected>.3&&media.currentTime<.25))hardSeek(expected);
       state.localLastSync=state.hostSyncVersion;
     }else{
@@ -4096,6 +4143,10 @@ html[data-reduce-transparency="true"] #dropZone .theater-volume-group .volume-tr
     clearTimeout(state.joinDebounce);
     if (state.role !== 'host') selectRole('host');
     el.joinInput.value = '';
+    if(state.lastOpenedHandle)void saveHostHandle(state.lastOpenedHandle);
+    const saved=readHostSession();
+    if(!(saved&&file.name===saved.name&&Number(file.size)===Number(saved.size)))state.hostSessionSeek=null;
+    else if(!Number.isFinite(state.hostSessionSeek))state.hostSessionSeek=Number(saved.currentTime)||0;
     chooseVideo(file);
     updateRoomPanel();
   }
@@ -5575,6 +5626,9 @@ html[data-reduce-transparency="true"] #dropZone .theater-volume-group .volume-tr
         if (data.revision > state.hostSyncVersion) state.hostSyncVersion = data.revision;
       }
       if (typeof data.playing === 'boolean') state.hostPlaying = data.playing;
+      if (typeof data.advancing === 'boolean') state.hostClockAdvancing = data.advancing;
+      if (Number.isFinite(data.playbackRate) && data.playbackRate >= 0 && data.playbackRate <= 4)
+        state.hostPlaybackRate = data.playbackRate;
       if (Number.isFinite(data.duration) && data.duration > 0) state.sharedDuration = data.duration;
       if (Number.isFinite(data.time) && data.time >= 0) {
         state.sharedTime = data.time;
@@ -5999,8 +6053,125 @@ html[data-reduce-transparency="true"] #dropZone .theater-volume-group .volume-tr
     await prepareManagedRelay();
     if(state.connecting&&state.role==='guest'&&state.code===code)startGuestJoinAttempt(code,1);
   }
+  const HOST_SESSION_KEY='marmalade:host-room-session';
+  function readHostSession(){
+    try{
+      const data=JSON.parse(sessionStorage.getItem(HOST_SESSION_KEY)||'null');
+      if(!data||!parseCode(data.roomId))return null;
+      return data;
+    }catch{return null;}
+  }
+  function persistHostSession(){
+    if(state.role!=='host'||!parseCode(state.code))return;
+    const record={
+      roomId:state.code,
+      name:state.file?.name||state.nativeMediaName||'',
+      size:Number(state.file?.size)||0,
+      type:state.file?.type||'',
+      fingerprint:state.localFingerprint||'',
+      currentTime:Number.isFinite(media.currentTime)?media.currentTime:0,
+      paused:!state.roomWantsPlay,
+      savedAt:Date.now()
+    };
+    try{sessionStorage.setItem(HOST_SESSION_KEY,JSON.stringify(record));}catch{}
+    rememberHostCode(state.code);
+  }
+  function clearHostSession(){
+    try{sessionStorage.removeItem(HOST_SESSION_KEY);}catch{}
+    state.hostSessionSeek=null;
+    state.hostRestoreNotice='';
+  }
+  function hostHandleDb(){
+    return new Promise((resolve,reject)=>{
+      const req=indexedDB.open('marmalade-host',1);
+      req.onupgradeneeded=()=>{req.result.createObjectStore('handles');};
+      req.onsuccess=()=>resolve(req.result);
+      req.onerror=()=>reject(req.error);
+    });
+  }
+  async function saveHostHandle(handle){
+    if(!handle||!window.indexedDB)return;
+    try{
+      const db=await hostHandleDb();
+      await new Promise((resolve,reject)=>{
+        const tx=db.transaction('handles','readwrite');
+        tx.objectStore('handles').put(handle,'movie');
+        tx.oncomplete=resolve;tx.onerror=()=>reject(tx.error);
+      });
+      db.close();
+    }catch{}
+  }
+  async function loadHostHandle(){
+    if(!window.indexedDB)return null;
+    try{
+      const db=await hostHandleDb();
+      const handle=await new Promise((resolve,reject)=>{
+        const req=db.transaction('handles').objectStore('handles').get('movie');
+        req.onsuccess=()=>resolve(req.result||null);
+        req.onerror=()=>reject(req.error);
+      });
+      db.close();
+      return handle;
+    }catch{return null;}
+  }
+  function applyHostSessionPosition(){
+    const point=state.hostSessionSeek;
+    if(!Number.isFinite(point)||state.role!=='host')return false;
+    const duration=stableMovieDuration();
+    if(!(duration>0))return false;
+    try{media.currentTime=Math.min(Math.max(0,point),Math.max(0,duration-0.25));}catch{return false;}
+    state.resumeChecked=true;
+    state.hostSessionSeek=null;
+    if(state.roomWantsPlay&&media.paused)void media.play().catch(()=>{});
+    return true;
+  }
+  function hostTabForeground(){
+    if(state.role!=='host')return;
+    state.hostAdvanceAt=performance.now();
+    if(state.roomWantsPlay&&!state.gameFrameMode&&!state.heldForBuffer&&!media.ended){
+      if(!(media.playbackRate>0))media.playbackRate=1;
+      if(media.paused)void media.play().catch(()=>{});
+    }
+    syncState();
+    persistHostSession();
+    if(state.code&&state.peer&&!state.peer.open)recoverHost(state.peer,state.code);
+  }
+  function hostLifecycleResume(){
+    const saved=readHostSession();
+    if(saved?.roomId)rememberHostCode(saved.roomId);
+    if(state.role!=='host')return;
+    if(state.code&&state.peer&&!state.peer.open)recoverHost(state.peer,state.code);
+    else if(state.code&&!state.peer&&!state.connecting)void createRoom();
+    hostTabForeground();
+  }
+  async function restoreHostSession(saved){
+    if(!saved?.roomId||state.peer||state.connecting||state.source)return;
+    rememberHostCode(saved.roomId);
+    state.code=saved.roomId;
+    state.roomWantsPlay=!saved.paused;
+    state.hostSessionSeek=Number(saved.currentTime)||0;
+    let file=null,handle=null;
+    try{
+      handle=await loadHostHandle();
+      if(handle?.getFile){
+        const perm=typeof handle.queryPermission==='function'?await handle.queryPermission({mode:'read'}):'granted';
+        if(perm==='granted')file=await handle.getFile();
+      }
+    }catch{file=null;}
+    const same=file&&saved.name&&file.name===saved.name&&Number(file.size)===Number(saved.size);
+    if(same&&isVideoFile(file)){
+      state.lastOpenedHandle=handle;
+      selectHostFile(file);
+      return;
+    }
+    state.hostRestoreNotice='This room is still open. Choose the same movie again to continue from '+timeString(state.hostSessionSeek)+'.';
+    notify(state.hostRestoreNotice);
+    setStage('Choose the same movie again.', state.hostRestoreNotice, 'ROOM STILL OPEN');
+    if(!state.peer&&!state.connecting)void createRoom();
+  }
   function leaveRoom() {
     clearTimeout(state.joinDebounce);
+    if(state.role==='host')clearHostSession();
     closeConnections();
     removeMedia();
     if (state.role === 'guest') setStage('You’re invited.', 'Enter a room link and watch live with your host.', 'THE BEST SEAT IS YOURS');
@@ -8612,7 +8783,7 @@ html[data-reduce-transparency="true"] #dropZone .theater-volume-group .volume-tr
     if(state.role==='guest' && (state.localVerified || state.bufferedMode)){void syncSeekablePlayback(true);return;}
     if (state.role !== 'host' || !['file','native','hosted'].includes(state.source)) return;
     state.fileReady = true;
-    restoreWatchPosition();
+    if(!applyHostSessionPosition())restoreWatchPosition();
     // Metadata can arrive when a browser has decoded only audio, or while
     // video decoding is stalled. Keep the informative loading stage visible
     // until loadeddata/playing confirms an actual playable frame.
@@ -8654,6 +8825,16 @@ html[data-reduce-transparency="true"] #dropZone .theater-volume-group .volume-tr
     notify('This browser cannot decode that format. Try “Share a video-player window”.');
   });
   for (const event of ['play', 'pause', 'seeked', 'ended']) media.addEventListener(event, () => {
+    if(state.role==='host'){
+      if(event==='play'){
+        state.roomWantsPlay=true;
+        state.hostAdvanceAt=performance.now();
+        state.hostAdvanceTime=media.currentTime||0;
+      }else if((event==='pause'||event==='ended')&&document.visibilityState==='visible'&&!state.heldForBuffer){
+        state.roomWantsPlay=false;
+      }
+      persistHostSession();
+    }
     if(event==='pause'||event==='seeked'||event==='ended')saveWatchPosition(true);
     updateTransport();syncState();
     if(event==='play')autoStartIfPlaying();
@@ -8661,7 +8842,11 @@ html[data-reduce-transparency="true"] #dropZone .theater-volume-group .volume-tr
   });
   media.addEventListener('timeupdate', () => {
     saveWatchPosition();
-    if (state.role === 'host' && ['file','native','hosted'].includes(state.source)) { updateTransport(); syncState(); }
+    if (state.role === 'host' && ['file','native','hosted'].includes(state.source)) {
+      noteHostAdvance();
+      updateTransport();
+      syncState();
+    } else if (state.role==='guest') holdGuestIfStale();
   });
   window.setInterval(() => {
     if(state.role==='guest'&&state.guestConn?.open&&!state.seeking){
@@ -8706,20 +8891,54 @@ html[data-reduce-transparency="true"] #dropZone .theater-volume-group .volume-tr
     }
   },1200);
   document.addEventListener('visibilitychange',()=>{
-    if(document.visibilityState==='visible'&&state.role==='host'&&state.code&&state.peer&&!state.peer.open)
-      recoverHost(state.peer,state.code);
+    if(document.visibilityState==='visible')hostTabForeground();
+    else persistHostSession();
     if(state.broadcasting&&document.visibilityState==='visible')requestWakeLock();
     if (state.broadcasting && document.visibilityState === 'hidden' && isMobile) {
       el.hint.textContent = 'On phones and tablets, keep this tab in the foreground while hosting.';
     }
   });
-  window.addEventListener('pagehide',()=>{
+  window.addEventListener('focus',()=>{if(document.visibilityState==='visible')hostTabForeground();});
+  document.addEventListener('freeze',()=>{persistHostSession();});
+  document.addEventListener('resume',()=>{hostLifecycleResume();});
+  window.addEventListener('pagehide',event=>{
+    persistHostSession();
     clearTimeout(hostRecoveryTimer);
     saveWatchPosition(true);
     releaseWakeLock();
     retireHosted();
-    try { state.peer?.destroy(); } catch { /* no-op */ }
+    // A frozen or back-forward page resumes in place. Only a real unload
+    // drops signaling; discard reloads and restores the same room id.
+    if(!event.persisted){try { state.peer?.destroy(); } catch { /* no-op */ }}
   });
+  function hostClockTick(){
+    if(state.role!=='host'||!state.peer?.open||!state.source||!state.fileReady)return;
+    noteHostAdvance();
+    syncState();
+    if(performance.now()-(state.hostPersistAt||0)>1000){
+      state.hostPersistAt=performance.now();
+      persistHostSession();
+    }
+  }
+  try{
+    const workerUrl=URL.createObjectURL(new Blob([
+      "let timer=0;onmessage=e=>{if(e.data==='start'){if(!timer)timer=setInterval(()=>postMessage(0),400);}else if(e.data==='stop'){clearInterval(timer);timer=0;}};"
+    ],{type:'text/javascript'}));
+    const hostClockWorker=new Worker(workerUrl);
+    hostClockWorker.onmessage=hostClockTick;
+    hostClockWorker.postMessage('start');
+  }catch{}
+  if(typeof media.requestVideoFrameCallback==='function'){
+    const onHostFrame=()=>{
+      const now=performance.now();
+      if(document.visibilityState==='visible'&&now-(state.hostFrameSyncAt||0)>400){
+        state.hostFrameSyncAt=now;
+        hostClockTick();
+      }
+      media.requestVideoFrameCallback(onHostFrame);
+    };
+    media.requestVideoFrameCallback(onHostFrame);
+  }
   const queryCode = parseCode(new URLSearchParams(window.location.search).get('room'));
   if (queryCode) {
     el.joinInput.value = queryCode;
@@ -8759,6 +8978,9 @@ html[data-reduce-transparency="true"] #dropZone .theater-volume-group .volume-tr
     if(document.readyState==='loading')
       document.addEventListener('DOMContentLoaded',whenPeerReady,{once:true});
     else whenPeerReady();
+  } else {
+    const savedHost=readHostSession();
+    if(savedHost&&(document.wasDiscarded||savedHost.roomId))void restoreHostSession(savedHost);
   }
   if (!navigator.mediaDevices?.getDisplayMedia) {
     el.screenShare.disabled = true;
