@@ -46,3 +46,21 @@ jobs:
         run: sudo apt-get update -qq && sudo apt-get install -y -qq ffmpeg
       - name: Measure guest frame continuity on direct and relay paths
         run: node tests/guest-playback-continuity.mjs
+  long-playback:
+    name: Guest long playback
+    runs-on: ubuntu-22.04
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+      - name: Install test-only browser and local PeerJS signaling
+        run: npm install --no-save --no-package-lock playwright@1.56.1 peerjs@1.5.5 peer@1.0.2
+      - run: npx playwright install --with-deps chromium
+      - name: Install sample movie encoder and original-file decoder
+        run: sudo apt-get update -qq && sudo apt-get install -y -qq ffmpeg && node scripts/install-mkv-decoder.mjs
+      - name: Play a long movie on a direct path and through TURN
+        env:
+          MARMALADE_LONG_MS: '90000'
+        run: node tests/guest-long-playback.mjs
