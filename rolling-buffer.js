@@ -653,20 +653,46 @@
        while(done<length){
          if(done&&length-done>=256*1024)lanes=await chooseLanes(s,length-done);
          if(lanes.length>=2&&length-done>=256*1024){
-           out.set(new Uint8Array(await parallelRange(s,offset+done,length-done,lanes)),done);done=length;break;
+           const rest=parallelRange(s,offset+done,length-done,lanes);prefetchTail(s,offset);
+           out.set(new Uint8Array(await rest),done);done=length;break;
          }
-         const n=Math.min(256*1024,length-done);
+         // The first step is small: lanes usually finish opening during it
+         // (CI: 0.9 s), and a 256 KB step on one 0.25 Mbps lane took 8 s.
+         const n=Math.min(done?256*1024:64*1024,length-done);
          out.set(new Uint8Array(await requestRecoverable(s,offset+done,n)),done);done+=n;
        }
        result=out.buffer;
-     }else result=lanes.length<2||length<256*1024?await requestRecoverable(s,offset,length):
-       await parallelRange(s,offset,length,lanes);
+     }else if(lanes.length<2||length<256*1024)result=await requestRecoverable(s,offset,length);
+     else{const whole=parallelRange(s,offset,length,lanes);prefetchTail(s,offset);result=await whole;}
      recordBlockGoodput(s,length,(root?.performance?.now?.()??Date.now())-start);
      return result;
    })();
    s.inflight.set(offset,job);
    job.finally(()=>{if(s.inflight?.get(offset)===job)s.inflight.delete(offset);}).catch(()=>{});
    return job;
+ }
+ // Before the decoder starts it reads the header, then the index at the end
+ // of the file (WebM cues), and only then the playhead. Fetch the tail right
+ // after the header's slices are sent, so each lane holds one header slice
+ // and one tail slice (the host treats a far read behind a queued one as a
+ // seek and drops its queue, so nothing else is queued here).
+ function prefetchTail(s,offset){
+   if(offset!==0||s.ready||!(s.offer.size>2*BLOCK))return;
+   prefetchBlock(s,Math.floor((s.offer.size-1)/BLOCK)*BLOCK,0);
+ }
+ function prefetchBlock(s,at,keep){
+   if(!(at>=0)||at>=s.offer.size||s.cache.has(at)||s.inflight?.has(at))return;
+   void fetchBlock(s,at,Math.min(BLOCK,s.offer.size-at)).then(buf=>{
+     if(!current(s)||s.cache.has(at))return;
+     const next=new Uint8Array(buf);
+     s.cache.set(at,next);s.cacheBytes+=next.length;
+     while(s.cacheBytes>CACHE_LIMIT){
+       const key=s.cache.keys().next().value;
+       if(key===at||key===keep)break;
+       const evicted=s.cache.get(key);s.cacheBytes-=evicted.length;s.cache.delete(key);
+       if(s.disk)void s.disk.put(key,evicted);
+     }
+   }).catch(()=>{});
  }
  async function read(s,offset,size){
    if(!Number.isSafeInteger(offset)||!Number.isSafeInteger(size)||offset<0||size<0||size>16*BLOCK)throw Error('Invalid decoder read');
@@ -689,21 +715,12 @@
        block=await s.disk?.get(start);
        if(!block||block.length!==expected){
          if(!current(s))throw Error('Buffer session cancelled');
-         const follow=start+expected;
-         if(follow<s.offer.size&&!s.cache.has(follow)&&!s.inflight?.has(follow)){
-           const followLength=Math.min(BLOCK,s.offer.size-follow);
-           void fetchBlock(s,follow,followLength).then(buf=>{
-             if(!current(s)||s.cache.has(follow))return;
-             const next=new Uint8Array(buf);
-             s.cache.set(follow,next);s.cacheBytes+=next.length;
-             while(s.cacheBytes>CACHE_LIMIT){
-               const key=s.cache.keys().next().value;
-               if(key===follow||key===start)break;
-               const evicted=s.cache.get(key);s.cacheBytes-=evicted.length;s.cache.delete(key);
-               if(s.disk)void s.disk.put(key,evicted);
-             }
-           }).catch(()=>{});
-         }
+         // On a far path with one lane, a prefetched next block shares that
+         // lane and doubles the wait for the block the decoder needs now. CI
+         // join: the header block took 15 s while its follower used the lane.
+         const lanesOpen=[s.conn,...(s.aux?.values()||[])].filter(c=>c?.open).length;
+         // The header block fetches the file's tail instead (see fetchBlock).
+         if((lanesOpen>=2||!mayBeFar(s))&&!(start===0&&!s.ready))prefetchBlock(s,start+expected,start);
          const downloaded=await fetchBlock(s,start,expected);
          const warmed=s.cache.get(start);
          block=warmed instanceof Uint8Array&&warmed.length===expected?warmed:new Uint8Array(downloaded);
