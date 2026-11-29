@@ -9257,8 +9257,13 @@ html[data-reduce-transparency="true"] .guest-welcome-card{background:var(--surfa
       try{
         const stats=await pc.getStats();
         let pair=null;
+        // Use the transport's selected pair. Another succeeded pair (for
+        // example an unshaped host-to-host one) reported 1 ms on a 300 ms path.
+        let selectedId=null;
+        stats.forEach(item=>{if(item.type==='transport'&&item.selectedCandidatePairId)selectedId=item.selectedCandidatePairId;});
         stats.forEach(item=>{
-          if(item.type==='candidate-pair'&&item.state==='succeeded'&&(item.nominated||item.selected))pair=item;
+          if(item.type!=='candidate-pair')return;
+          if(selectedId?item.id===selectedId:item.state==='succeeded'&&(item.nominated||item.selected))pair=item;
         });
         if(pair){
           let remote=null;
@@ -9302,6 +9307,10 @@ html[data-reduce-transparency="true"] .guest-welcome-card{background:var(--surfa
       'candidate '+candidate+(relay!=='direct'?' via '+relay:''),
       'rtt '+rtt,
       'throughput '+throughput,
+      ...(state.role==='guest'&&window.MarmaladeRollingBuffer?.getStatus?(()=>{
+        const f=window.MarmaladeRollingBuffer.getStatus();
+        return f?['file '+(f.receiveMbps??0).toFixed(2)+' Mbps over '+f.transferLanes+' lanes, rtt '+(f.linkRttMs!=null?Math.round(f.linkRttMs)+' ms':'—')]:[];
+      })():[]),
       'buffer '+(ahead?ahead.toFixed(1)+' s':'—'),
       'decoded '+(height?height+'p':'—'),
       'host outgoing '+kbps(outgoing),

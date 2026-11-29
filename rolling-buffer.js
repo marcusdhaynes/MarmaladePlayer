@@ -191,7 +191,14 @@
  const livePriorityBudget=createLivePriorityBudget({now:()=>root?.performance?.now?.()??Date.now()});
  function roomTransferRate(){
    const state=bridge()?.state;
-   const entries=[...(state?.connections?.values()||[])].filter(e=>e.conn?.open&&e.call&&!e.localMirror);
+   // A guest that is fetching the original file is switching away from its
+   // live picture. Loss on that picture is mostly its own file download, so it
+   // must not halve the file it is waiting for: on the far 300 ms link that
+   // feedback cut the whole transfer to about 1.8 Mbps and the guest never
+   // left the 540p live picture. Other guests' live pictures stay protected.
+   const fetching=new Set();
+   for(const c of hostChannels)if(c.open)fetching.add(hostLaneInfo.get(c)?.entry);
+   const entries=[...(state?.connections?.values()||[])].filter(e=>e.conn?.open&&e.call&&!e.localMirror&&!fetching.has(e));
    const rate=livePriorityBudget(entries.map(e=>e.liveTransferHealth),entries.length>0);
    if(state)state.originalFileRateLimit=rate;
    return rate;
@@ -409,7 +416,7 @@
        s.firstPartMs=s.firstPartMs==null?wait:Math.min(s.firstPartMs,wait);
      }
      req.bytes.set(b,req.received);req.received+=b.length;
-     s.receivedBytes=(s.receivedBytes||0)+b.length;
+     s.receivedBytes=(s.receivedBytes||0)+b.length;noteReceived(s,b.length);
      s.lastTransferAt=root?.performance?.now?.()??Date.now();
      req.arm();
    }else if(m.type==='done'){finish(req.received===req.bytes.length?null:Error('Incomplete movie range'));}
@@ -449,9 +456,38 @@
    const rate=length*8000/Math.max(1,elapsed);
    s.goodputBps=s.goodputBps==null?rate:s.goodputBps*.65+rate*.35;
  }
- async function readParallel(offset,length,lanes,request,recover,rates=[]){
+ // A block is only usable once its slowest piece lands. When half the pieces
+ // are in and a piece is still out after twice the median time (at least
+ // 750 ms), ask an idle lane for the same piece too and keep whichever copy
+ // arrives first, so one slow lane cannot hold up the in-order prefix.
+ async function readParallel(offset,length,lanes,request,recover,rates=[],hedge=null,clock=()=>root?.performance?.now?.()??Date.now()){
    const pieces=splitRange(offset,length,lanes.length,rates),out=new Uint8Array(length);
-   const results=await Promise.allSettled(pieces.map((p,i)=>request(p.offset,p.length,lanes[i])));
+   const t0=clock(),times=[];
+   const slots=pieces.map((p,i)=>{
+     const slot={resolved:false,hedged:false,pending:0};
+     slot.promise=new Promise((resolve,reject)=>{
+       slot.add=q=>{slot.pending++;Promise.resolve(q).then(v=>{if(!slot.resolved){slot.resolved=true;times.push(clock()-t0);slot.at=clock()-t0;resolve(v);}},e=>{if(--slot.pending===0&&!slot.resolved)reject(e);});};
+     });
+     slot.add(request(p.offset,p.length,lanes[i]));
+     return slot;
+   });
+   let timer=null;
+   if(typeof hedge==='function'&&pieces.length>=4){
+     timer=setInterval(()=>{
+       if(times.length<Math.ceil(pieces.length/2)||times.length===pieces.length)return;
+       const sorted=[...times].sort((a,b)=>a-b),median=sorted[sorted.length>>1];
+       if(clock()-t0<Math.max(750,2*median))return;
+       slots.forEach((slot,i)=>{
+         if(slot.resolved||slot.hedged)return;
+         let q=null;try{q=hedge(pieces[i],lanes[i]);}catch{}
+         if(q){slot.hedged=true;slot.add(q);}
+       });
+     },150);
+   }
+   let results;
+   try{results=await Promise.allSettled(slots.map(x=>x.promise));}finally{if(timer)clearInterval(timer);}
+   readParallel.lastSlowestMs=Math.max(0,...slots.map(x=>x.at||0));
+   readParallel.lastHedges=slots.filter(x=>x.hedged).length;
    for(let i=0;i<pieces.length;i++){
      const p=pieces[i],result=results[i];
      const bytes=new Uint8Array(result.status==='fulfilled'?result.value:await recover(p,result.reason,lanes[i]));
@@ -470,15 +506,51 @@
    const channels=[...(s.aux?.values()||[])];s.aux?.clear();
    for(const c of channels){rejectChannelRequests(s,c);try{c.close();}catch{}}
  }
- function linkRttMs(){
-   const st=bridge()?.state;
-   const samples=[st?.localClockBestRtt,st?.observedRtt].filter(n=>Number.isFinite(n)&&n>0&&n<30000);
+ // A short join timeline for the room readout and CI diagnostics.
+ function trace(s,ev){
+   if(!s)return;if(!s.timeline)s.timeline=[];
+   const t=Math.round((root?.performance?.now?.()??Date.now())-(s.t0||0));
+   s.timeline.push(t+' '+ev);if(s.timeline.length>60)s.timeline.splice(10,1);
+ }
+ // The file lanes' own selected candidate pair is the path that matters.
+ // Room-wide samples are a fallback, and are ignored when they are
+ // implausibly small next to the first reply the lanes actually waited for
+ // (CI reported 1 ms on a 300 ms path while lanes moved 0.25 Mbps each).
+ function linkRttMs(s){
+   if(Number.isFinite(s?.laneRttMs)&&s.laneRttMs>=1&&s.laneRttMs<30000)return s.laneRttMs;
+   const st=bridge()?.state,floor=Number.isFinite(s?.firstPartMs)?s.firstPartMs/4:0;
+   const samples=[st?.localClockBestRtt,st?.observedRtt].filter(n=>Number.isFinite(n)&&n>0&&n<30000&&n>=floor);
    return samples.length?Math.min(...samples):null;
+ }
+ async function sampleLaneRtt(s){
+   const pc=s?.conn?.peerConnection;
+   if(!pc?.getStats||s.rttSampling)return;
+   s.rttSampling=true;
+   try{
+     const stats=await pc.getStats();let selected=null,pair=null;
+     stats.forEach(x=>{if(x.type==='transport'&&x.selectedCandidatePairId)selected=x.selectedCandidatePairId;});
+     stats.forEach(x=>{if(x.type==='candidate-pair'&&(selected?x.id===selected:x.state==='succeeded'&&x.nominated))pair=x;});
+     const rtt=Number(pair?.currentRoundTripTime)*1000;
+     if(Number.isFinite(rtt)&&rtt>0)s.laneRttMs=Math.round(rtt);
+   }catch{}finally{s.rttSampling=false;}
+ }
+ // Honest receive rate: bytes that actually arrived in the last 4 s.
+ function noteReceived(s,bytes){
+   const t=root?.performance?.now?.()??Date.now();
+   if(!s.recv)s.recv=[];
+   s.recv.push([t,bytes]);
+   while(s.recv.length&&t-s.recv[0][0]>4000)s.recv.shift();
+ }
+ function receiveMbps(s){
+   const t=root?.performance?.now?.()??Date.now(),list=(s.recv||[]).filter(x=>t-x[0]<=4000);
+   if(!list.length)return 0;
+   const span=Math.max(1000,t-Math.min(list[0][0],t-1000));
+   return Math.round(list.reduce((n,x)=>n+x[1],0)*8/span/10)/100;
  }
  function parallelLaneCount(s){
    // The first-byte wait of a range includes one round trip, so it stands in
    // until the WebRTC stats report one.
-   const rtt=linkRttMs()??(s?.firstPartMs!=null?s.firstPartMs:null);
+   const rtt=linkRttMs(s)??(s?.firstPartMs!=null?s.firstPartMs:null);
    // Each SCTP association keeps its own loss-limited window, so N lanes carry
    // roughly N times one lane on a lossy or distant path. A 200 ms+ path opens
    // them at once. Any other path opens them only after a measured slow block,
@@ -533,7 +605,7 @@
    return open();
  }
  function mayBeFar(s){
-   const rtt=linkRttMs()??s?.firstPartMs??null;
+   const rtt=linkRttMs(s)??s?.firstPartMs??null;
    return rtt==null||rtt>=50;
  }
  function parallelRange(s,offset,length,lanes){
@@ -548,7 +620,20 @@
      result.set(prefix.subarray(0,used));
      result.set(new Uint8Array(await requestRecoverable(s,p.offset+used,p.length-used)),used);
      return result.buffer;
-   },lanes.map(c=>s.laneRates?.get(c)));
+   },lanes.map(c=>s.laneRates?.get(c)),(p,slow)=>{
+     // Only a lane with nothing queued: the host treats a read more than
+     // 1 MB from its queue head as a seek and drops that queue.
+     const busy=new Map();
+     for(const req of s.requests.values())busy.set(req.channel,(busy.get(req.channel)||0)+1);
+     const idle=[s.conn,...(s.aux?.values()||[])].filter(c=>c?.open&&c!==slow&&(busy.get(c)||0)===0)
+       .sort((x,y)=>(s.laneRates?.get(y)||0)-(s.laneRates?.get(x)||0))[0];
+     if(!idle)return null;
+     s.hedges=(s.hedges||0)+1;
+     return request(s,p.offset,p.length,idle);
+   }).then(buf=>{
+     if(!s.ready)trace(s,'block '+Math.round(offset/1024)+'K slowest '+Math.round(readParallel.lastSlowestMs)+'ms hedged '+readParallel.lastHedges);
+     return buf;
+   });
  }
  function fetchBlock(s,offset,length){
    if(!s.inflight)s.inflight=new Map();
@@ -585,6 +670,12 @@
  }
  async function read(s,offset,size){
    if(!Number.isSafeInteger(offset)||!Number.isSafeInteger(size)||offset<0||size<0||size>16*BLOCK)throw Error('Invalid decoder read');
+   if(!s.ready)trace(s,'read '+Math.round(offset/1024)+'K+'+Math.round(size/1024)+'K');
+   const out=await readRange(s,offset,size);
+   if(!s.ready)trace(s,'got '+Math.round(offset/1024)+'K');
+   return out;
+ }
+ async function readRange(s,offset,size){
    evictStaleCache(s);
    const length=Math.max(0,Math.min(size,s.offer.size-offset));
    const out=new Uint8Array(length);let written=0;
@@ -810,7 +901,7 @@
    conn.on('close',lost);conn.on('error',lost);
    await new Promise((resolve,reject)=>{
      const timer=setTimeout(()=>reject(Error('Media transfer connection timed out')),10000);
-     conn.on('open',()=>{clearTimeout(timer);resolve();});conn.on('error',e=>{clearTimeout(timer);reject(e);});conn.on('close',()=>{clearTimeout(timer);reject(Error('Media transfer closed'));});
+     conn.on('open',()=>{clearTimeout(timer);if(lane<2||lane%8===0)trace(s,'lane'+lane+' open');resolve();});conn.on('error',e=>{clearTimeout(timer);reject(e);});conn.on('close',()=>{clearTimeout(timer);reject(Error('Media transfer closed'));});
    });
  }
  function reconnect(s){
@@ -894,7 +985,7 @@
  async function start(o,control){
    const a=bridge();
    if(!a?.state.peer||!root.MediaSource||!root.MediaSource.isTypeSupported)return;
-   const s={offer:o,control,conn:null,requests:new Map(),sequence:0,cache:new Map(),cacheBytes:0,readTail:Promise.resolve(),closed:false,attached:false,ready:false,running:false,cursor:null,capacity:TARGET+5,emptyReads:0};
+   const s={offer:o,control,conn:null,requests:new Map(),sequence:0,cache:new Map(),cacheBytes:0,readTail:Promise.resolve(),closed:false,attached:false,ready:false,running:false,cursor:null,capacity:TARGET+5,emptyReads:0,t0:root?.performance?.now?.()??Date.now()};
    session=s;
    try{
      // Optional storage must never delay room playback or connection setup.
@@ -906,7 +997,7 @@
      if(parallelLaneCount(s)>1)void ensureParallelLanes(s);
      // The round trip is often unknown when the first read starts. Check
      // again while reads run, so a far path opens its lanes in time.
-     s.laneTimer=setInterval(()=>{if(current(s)&&parallelLaneCount(s)>1)void ensureParallelLanes(s);},500);
+     s.laneTimer=setInterval(()=>{if(!current(s))return;if(++s.laneTicks%4===1)void sampleLaneRtt(s);if(parallelLaneCount(s)>1)void ensureParallelLanes(s);},500);s.laneTicks=0;
      const module=await import('./vendor/libav-wasm/index.js');
      const base=new URL('./vendor/libav-wasm/',document.baseURI).href;
      let header=null,lastError;
@@ -916,7 +1007,7 @@
          s.remuxer=await module.makeRemuxer({publicPath:base,workerUrl,workerOptions:{type:'module'},length:o.size,bufferSize:BLOCK,
            read:(offset,size)=>{const next=s.readTail.then(()=>read(s,offset,size));s.readTail=next.catch(()=>{});return next;}});
          if(!current(s)){await s.remuxer.destroy();return;}
-         header=await s.remuxer.init();if(!header?.info?.output)throw Error('No playable tracks');break;
+         header=await s.remuxer.init();trace(s,'init done');if(!header?.info?.output)throw Error('No playable tracks');break;
        }catch(e){lastError=e;try{await s.remuxer?.destroy?.();}catch{}s.remuxer=null;}
      }
      if(!current(s))return;
@@ -927,7 +1018,7 @@
      s.duration=Number(header.info.input?.duration)||a.state.sharedDuration;
      if(!Number.isFinite(s.duration)||s.duration<=0)throw Error('Unknown movie duration');
      s.preparing=true;
-     const initial=await prepareInitialBuffer(s,mime,header);
+     const initial=await prepareInitialBuffer(s,mime,header);trace(s,'initial ready');
      if(!current(s))return;
      const ms=new MediaSource();s.ms=ms;s.url=URL.createObjectURL(ms);
      const opened=new Promise((resolve,reject)=>{const timer=setTimeout(()=>reject(Error('MediaSource open timed out')),8000);ms.addEventListener('sourceopen',()=>{clearTimeout(timer);resolve();},{once:true});});
@@ -989,8 +1080,8 @@
    return {target,capacity:s.capacity,ready:s.ready,preparing:!!s.preparing,seconds:s.buffer?ahead(s.buffer.buffered,time):0,
      cacheBytes:s.cacheBytes||0,
      reconnecting:!!s.reconnecting,quotaLimited:s.capacity<Math.min(TARGET+5,remaining),
-     diskBytes:s.disk?.size||0,diskAvailable:!!s.disk,transferLanes:(s.conn?.open?1:0)+[...(s.aux?.values()||[])].filter(c=>c.open).length,linkRttMs:linkRttMs(),wantedLanes:parallelLaneCount(s),laneFailures:s.laneFailures||0,laneError:s.laneError||'',
-     laneMbps:[s.conn,...(s.aux?.values()||[])].filter(c=>c?.open).map(c=>Math.round((s.laneRates?.get(c)||0)/1e4)/100),...transferHealth(s,root?.performance?.now?.()??Date.now())};
+     diskBytes:s.disk?.size||0,diskAvailable:!!s.disk,transferLanes:(s.conn?.open?1:0)+[...(s.aux?.values()||[])].filter(c=>c.open).length,linkRttMs:linkRttMs(s),laneRttMs:s.laneRttMs??null,firstPartMs:s.firstPartMs??null,receiveMbps:receiveMbps(s),wantedLanes:parallelLaneCount(s),laneFailures:s.laneFailures||0,laneError:s.laneError||'',
+     hedges:s.hedges||0,laneMbps:[s.conn,...(s.aux?.values()||[])].filter(c=>c?.open).map(c=>Math.round((s.laneRates?.get(c)||0)/1e4)/100),timeline:(s.timeline||[]).slice(-40),...transferHealth(s,root?.performance?.now?.()??Date.now())};
  }
  if(typeof module!=='undefined'&&module.exports)module.exports={ahead,changedWindow,goal,playable,validRange,openDiskCache,bufferStatus,createTransferScheduler,createLivePriorityBudget,createTransferWindow,waitTransferCapacity,resumeRange,interruptedRange,transferHealth,splitRange,readParallel,recordBlockGoodput,rejectChannelRequests,retryBufferDelay,preflightPlayable,rangeDeadline,rangeTimeoutError,recoverableRangeFailure,TARGET};
  if(!root)return;

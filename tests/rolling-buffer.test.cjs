@@ -363,3 +363,14 @@ test('live video pressure halves aggregate bulk budget, clean windows restore it
  now=10000;assert.equal(rate([{at:0,pressure:true}],true),1048576);
  assert.equal(rate([],false),33554432);
 });
+test('a straggling slice is re-requested on another lane and the first copy wins',async()=>{
+ const {readParallel}=require('../rolling-buffer.js');
+ const raw=Uint8Array.from({length:1100000},(_,i)=>(i*7)%253),hedged=[];
+ const started=Date.now();
+ const result=await readParallel(0,1048576,['a','b','c','d'],(at,len,lane)=>
+   lane==='d'?new Promise(()=>{}):Promise.resolve(raw.slice(at,at+len).buffer),
+ async()=>{throw Error('no recovery expected');},[],(p,slow)=>{hedged.push(slow);return Promise.resolve(raw.slice(p.offset,p.offset+p.length).buffer);});
+ assert.deepEqual(new Uint8Array(result),raw.slice(0,1048576));
+ assert.deepEqual(hedged,['d']);
+ assert(Date.now()-started<3000);
+});
