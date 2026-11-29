@@ -761,7 +761,7 @@
        s.ready=true;send(s,{type:'buffered-file-active',id:s.offer.id,active:true});
        send(s,{type:'buffer-status',ready:true});
      }
-     s.preparing=false;a.recoveryCheck();void a.syncSeekablePlayback();
+     s.preparing=false;a.state.waitingForBuffer=false;a.recoveryCheck();void a.syncSeekablePlayback();a.resumeGuestPlayback?.();
      s.timer=setInterval(()=>{kick(s);if(s.ready&&Date.now()-(s.lastReport||0)>1000){s.lastReport=Date.now();const t=position(s);send(s,{type:'buffer-status',ready:playable(s.buffer.buffered,t,s.duration),watchingLive:!!bridge()?.state.bufferShowingLive});}},250);
      kick(s);
    }catch(e){if(current(s))stop(true,e.message);}
