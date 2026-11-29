@@ -16,6 +16,7 @@ const root = fileURLToPath(new URL('..', import.meta.url));
 const WEB_PORT = 39071;
 const PEER_PORT = 39072;
 const PAUSE_MS = Number(process.env.MARMALADE_PAUSE_MS || 120000);
+const MOVIE_SECONDS = 720;
 const dir = mkdtempSync(join(tmpdir(), 'marmalade-far-'));
 const movie = process.env.MARMALADE_REAL_MOVIE || join(dir, 'movie.webm');
 const shots = process.env.MARMALADE_SHOTS || '/opt/cursor/artifacts';
@@ -28,8 +29,8 @@ if (!process.env.MARMALADE_REAL_MOVIE) {
     '-t', '8', '-c:v', 'libvpx-vp9', '-deadline', 'realtime', '-cpu-used', '8',
     '-b:v', '8M', '-g', '48', '-pix_fmt', 'yuv420p', '-c:a', 'libopus', '-b:a', '96k', '-y', master],
     {timeout: 180000});
-  execFileSync('ffmpeg', ['-hide_banner', '-loglevel', 'error', '-stream_loop', '44',
-    '-i', master, '-c', 'copy', '-t', '360', '-y', movie], {timeout: 180000});
+  execFileSync('ffmpeg', ['-hide_banner', '-loglevel', 'error', '-stream_loop', '89',
+    '-i', master, '-c', 'copy', '-t', String(MOVIE_SECONDS), '-y', movie], {timeout: 180000});
 }
 
 const peerLib = readFileSync(new URL('../node_modules/peerjs/dist/peerjs.min.js', import.meta.url), 'utf8');
@@ -153,14 +154,17 @@ async function sharp(page) {
   });
 }
 
-async function untilSharp(page, timeout) {
+// After a seek, the guest must also be showing the new spot. Without the
+// target a guest still sharp at the old time passed in a few milliseconds.
+async function untilSharp(page, timeout, target = null) {
   const start = Date.now();
   try {
-    await page.waitForFunction(() => {
+    await page.waitForFunction(({target, limit}) => {
       const v = document.querySelector('#player');
       const s = window.MarmaladeAddonBridge.state;
+      if (target != null && (v.currentTime < target - 1 || v.currentTime > target + limit)) return false;
       return s.source === 'buffered-guest' && v.videoHeight >= 1080 && !s.bufferShowingLive && !s.sharpening && !v.paused;
-    }, null, {timeout});
+    }, {target, limit: timeout / 1000 + 2}, {timeout});
   } catch (error) {
     console.log('SHARP STATE', await page.evaluate(() => {
       const v = document.querySelector('#player');
@@ -230,16 +234,20 @@ try {
   metrics.after15s = await watchShare(room.guest, 20000);
 
   const hostTime = await room.host.evaluate(() => document.querySelector('#player').currentTime);
-  await seekHost(room.host, Math.max(0, hostTime - 10));
-  metrics.rewind10Ms = await untilSharp(room.guest, 8000);
+  const rewindTo = Math.max(0, hostTime - 10);
+  await seekHost(room.host, rewindTo);
+  metrics.rewind10Ms = await untilSharp(room.guest, 8000, rewindTo);
 
   const forwardFrom = await room.host.evaluate(() => document.querySelector('#player').currentTime);
   await seekHost(room.host, forwardFrom + 30);
-  metrics.forward30Ms = await untilSharp(room.guest, 8000);
+  metrics.forward30Ms = await untilSharp(room.guest, 8000, forwardFrom + 30);
 
+  // The movie is twelve minutes, so the five-minute jump still leaves room
+  // for the pause to fill ahead. A six-minute movie ended 30 s after it.
   const farFrom = await room.host.evaluate(() => document.querySelector('#player').currentTime);
-  await seekHost(room.host, Math.min(330, farFrom + 300));
-  metrics.forward5MinMs = await untilSharp(room.guest, 8000);
+  const farTo = Math.min(MOVIE_SECONDS - 240, farFrom + 300);
+  await seekHost(room.host, farTo);
+  metrics.forward5MinMs = await untilSharp(room.guest, 8000, farTo);
 
   const beforePause = (await sharp(room.guest)).ahead;
   await room.host.evaluate(() => document.querySelector('#player').pause());
@@ -260,7 +268,7 @@ try {
   metrics.slowJoin1080Ms = await untilSharp(slow.guest, 25000);
   const slowFrom = await slow.host.evaluate(() => document.querySelector('#player').currentTime);
   await seekHost(slow.host, slowFrom + 30);
-  metrics.slowForward30Ms = await untilSharp(slow.guest, 15000);
+  metrics.slowForward30Ms = await untilSharp(slow.guest, 15000, slowFrom + 30);
   await slow.context.close();
   clearShape();
 
