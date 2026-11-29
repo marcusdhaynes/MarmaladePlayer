@@ -212,7 +212,7 @@
    // The aggregate channel limit is unchanged; additional lanes are optional.
    if(hostChannels.size>=MAX_BULK_GUESTS){conn.close();return true;}
    hostLaneInfo.set(conn,{lane,entry});hostChannels.add(conn);
-   let busy=false,invalid=0,lastId=0,queued=null;
+   let busy=false,invalid=0,lastId=0,queue=[];
    const window=createTransferWindow();
    const authorized=()=>conn.open&&hostChannels.has(conn)&&a.state.connections.get(conn.peer)===entry&&entry.conn.open&&(lane===0||!!primary())&&hostSource(a.state)===file&&offer()?.id===o.id;
    const reply=m=>{if(authorized())conn.send(m);};
@@ -233,32 +233,32 @@
        if(++invalid>=8)conn.close();return;
      }
      invalid=0;
-     // One follow-up read stays queued so a finished lane starts the next
-     // range without a round trip. A third overlapping read is still refused.
+     // The current block, the prefetched next block, and a seek that arrives
+     // during both all have to be served. Dropping the seek left the guest
+     // waiting out a 30s range timeout, so the refill after a channel
+     // replacement never built a three-minute window.
      if(busy){
-       if(queued){if(++invalid>=8)conn.close();return;}
-       queued=m;lastId=m.id;return;
+       if(queue.length>=2){if(++invalid>=8)conn.close();return;}
+       queue.push(m);lastId=m.id;return;
      }
      busy=true;
+     const failQueued=()=>{for(const pending of queue.splice(0))try{reply({type:'failed',id:pending.id});}catch{}};
      try{
        let next=m;
        while(next&&authorized()){
-         const message=next;queued=null;
+         const message=next;
          lastId=Math.max(lastId,message.id);
          try{
-           if(!await serve(message)){
-             if(queued){try{reply({type:'failed',id:queued.id});}catch{}queued=null;}
-             return;
-           }
+           if(!await serve(message)){failQueued();return;}
          }catch(e){
            // A stalled transport is recoverable; a file read error is not.
            // Close only the bulk channel so the guest can retry the decoder read.
            if(e?.code==='TRANSFER_CONGESTION'){try{conn.close();}catch{}}
            else try{reply({type:'failed',id:message.id});}catch{}
-           if(queued){try{reply({type:'failed',id:queued.id});}catch{}queued=null;}
+           failQueued();
            return;
          }
-         next=queued;
+         next=queue.shift();
        }
      }finally{busy=false;}
    });

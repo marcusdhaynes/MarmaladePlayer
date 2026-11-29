@@ -1025,7 +1025,16 @@ try {
             const s=window.MarmaladeAddonBridge.state;
             return Object.values(s.peer.connections).flat().some(c=>c.open&&c!==window.__netemOldBulk&&c.label==='marmalade-buffer-v1');
           },null,{timeout:45000});
-          began=Date.now();await full('impaired-link replacement and refill',473);
+          began=Date.now();
+          try{await full('impaired-link replacement and refill',473);}catch(error){
+            const diagnostic=await viewer.evaluate(()=>{
+              const s=window.MarmaladeAddonBridge.state,v=document.querySelector('#player');
+              return {source:s.source,hostTime:s.sharedTime,guestTime:v.currentTime,paused:v.paused,videoHeight:v.videoHeight,
+                buffer:[...Array(v.buffered.length)].map((_,i)=>[v.buffered.start(i),v.buffered.end(i)]),rolling:window.MarmaladeRollingBuffer.getStatus()};
+            });
+            console.error('NETEM refill timeout diagnostic',JSON.stringify({diagnostic,queue:netemStats()}));
+            throw error;
+          }
           assert.equal(await viewer.locator('#player').evaluate(v=>v.currentSrc),original);
           assert.equal(await sender.locator('#player').evaluate(v=>v.paused),false);
           console.log('PASS impaired UDP link, 180-second refill, 24 FPS tolerance and same-source recovery',JSON.stringify(netemStats()));
