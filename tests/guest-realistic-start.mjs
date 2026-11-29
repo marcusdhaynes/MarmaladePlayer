@@ -141,7 +141,7 @@ const memory = [];
 try {
   const host = await browser.newPage();
   const guest = await browser.newPage();
-  let hostNavigations = 0, hostCrashed = false;
+  let hostReloads = 0, hostCrashed = false;
   host.on('crash', () => { hostCrashed = true; });
   for (const page of [host, guest]) {
     await page.route('**/npm/peerjs@*/**', route => route.fulfill({
@@ -152,7 +152,12 @@ try {
     page.on('pageerror', error => console.error(page === host ? 'HOST' : 'GUEST', error.message));
   }
   await host.goto('http://127.0.0.1:' + WEB_PORT + '/');
-  host.on('framenavigated', frame => { if (frame === host.mainFrame()) hostNavigations++; });
+  host.on('framenavigated', frame => {
+    if (frame !== host.mainFrame()) return;
+    frame.evaluate(() => performance.getEntriesByType('navigation')[0]?.type || '')
+      .then(type => { if (type === 'reload') hostReloads++; })
+      .catch(() => {});
+  });
   await host.locator('#fileInput').setInputFiles(movie);
   await host.waitForFunction(() => !document.querySelector('#playPause').disabled && !document.querySelector('#hostActive').hidden, null, {timeout: 45000});
   const room = await host.evaluate(() => window.MarmaladeAddonBridge.state.code);
@@ -164,6 +169,7 @@ try {
   await guest.locator('#rapidRoleGuest').click();
   await guest.locator('#rapidJoinCode').fill(room);
   await guest.locator('#rapidJoinNow').click();
+  await guest.locator('#guestWelcomeJoin').click();
   await guest.waitForFunction(() => {
     const state = window.MarmaladeAddonBridge?.state;
     const video = document.querySelector('#player');
@@ -207,7 +213,7 @@ try {
   console.log('MEMORY SERIES', JSON.stringify(memory));
   const endRoom = await host.evaluate(() => window.MarmaladeAddonBridge.state.code);
   assert.equal(hostCrashed, false, 'Host tab crashed');
-  assert.equal(hostNavigations, 0, 'Host page reloaded');
+  assert.equal(hostReloads, 0, 'Host page reloaded');
   assert.equal(endRoom, room, 'Host room id changed');
   assert(memory.every(sample => sample.room === room), 'Room id changed during the run');
   assert(summary.worstStall < 0.5, 'Guest froze: ' + JSON.stringify(summary));

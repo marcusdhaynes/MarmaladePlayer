@@ -611,9 +611,29 @@ html[data-window-theme="glass"] #dropZone .theater-volume-group .volume-track:ho
 html[data-reduce-transparency="true"] #dropZone .theater-volume-group .volume-track{background:var(--surface);backdrop-filter:none;box-shadow:none}
 @media(max-width:450px){#dropZone .theater-volume-group .volume-track{height:24px;padding:0 7px}}
 @media(pointer:coarse){#dropZone .theater-volume-group .volume-track{height:29px}}
+#guestWelcome{position:absolute;inset:0;z-index:12;display:grid;place-items:center;padding:22px;background:rgba(8,8,12,.28)}
+#guestWelcome[hidden]{display:none!important}
+#dropZone.guest-welcome-open #player,#dropZone.guest-welcome-open #guestLiveCover{filter:blur(16px)}
+.guest-welcome-card{width:min(440px,100%);padding:18px 18px 16px;border-radius:16px;background:rgba(18,18,24,.78);border:1px solid rgba(255,255,255,.16);box-shadow:0 18px 50px rgba(0,0,0,.38);color:var(--text);backdrop-filter:blur(16px)}
+html[data-window-theme="glass"] .guest-welcome-card{background:var(--glass-control);border-color:var(--glass-control-edge);box-shadow:var(--glass-control-shine)}
+html[data-reduce-transparency="true"] .guest-welcome-card{background:var(--surface);backdrop-filter:none}
+.guest-welcome-kicker{margin:0 0 4px;font-size:11px;letter-spacing:.14em;text-transform:uppercase;color:var(--orange)}
+.guest-welcome-card h2{margin:0 0 12px;font-size:22px;font-weight:650}
+.guest-welcome-stage{position:relative;aspect-ratio:16/9;border-radius:12px;overflow:hidden;background:#000;margin-bottom:12px}
+.stage video#guestWelcomePreview,.stage.has-video video#guestWelcomePreview{position:relative!important;inset:auto!important;width:100%!important;height:100%!important;visibility:visible!important;z-index:0;pointer-events:none;object-fit:contain}
+#guestWelcomeJoin{position:relative;z-index:1;width:100%;height:42px;border:0;border-radius:999px;background:var(--orange);color:#24160c;font-weight:750;font-size:15px}
+.guest-welcome-facts{display:grid;grid-template-columns:1fr 1fr;gap:8px 14px;margin:0 0 12px}
+.guest-welcome-facts div{min-width:0}
+.guest-welcome-facts dt{font-size:10px;letter-spacing:.08em;text-transform:uppercase;color:var(--muted)}
+.guest-welcome-facts dd{margin:2px 0 0;font-size:13px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.guest-welcome-progress{height:3px;border-radius:99px;background:rgba(255,255,255,.16);overflow:hidden;margin-bottom:14px}
+#guestWelcomeFill{display:block;height:100%;width:0;background:var(--orange)}
+@media(max-width:450px){.guest-welcome-card{padding:14px}.guest-welcome-card h2{font-size:20px}.guest-welcome-facts{grid-template-columns:1fr 1fr}}
 #dropZone .theater-volume-group #volumeTicks{position:absolute;inset:0 5px;pointer-events:none;z-index:2}
 #dropZone .theater-volume-group #volumeTicks[hidden]{display:none}
 #volumeTicks i{position:absolute;top:50%;width:1px;height:9px;transform:translate(-50%,-50%);background:currentColor;opacity:.42}
+#volumeTicks i.is-near{height:14px;opacity:1;background:var(--orange);box-shadow:0 0 6px var(--orange)}
+#dropZone .theater-volume-group #volume.is-snapped{filter:drop-shadow(0 0 3px var(--orange))}
 #dropZone .theater-volume-group .vol-mark{flex:0 0 auto;min-width:4ch!important;text-align:center;font-variant-numeric:tabular-nums}
 @media(max-width:800px){#dropZone .theater-volume-group #muteBtn{width:clamp(18px,5.6vw,25px)!important;min-width:0!important;padding:2px!important}#dropZone .theater-volume-group{gap:1px}#dropZone .theater-volume-group .vol-mark{font-size:clamp(7px,1.4vw,10px)}}
 </style>
@@ -655,6 +675,24 @@ html[data-reduce-transparency="true"] #dropZone .theater-volume-group .volume-tr
             <h1 id="stageTitle">Choose a movie.</h1>
             <p id="stageSubtitle">Click here or drop a video file to start your room.</p>
             <button type="button" id="stageRetryJoin" class="stage-retry-join" hidden>Retry Connection</button>
+          </div>
+          <div id="guestWelcome" class="guest-welcome" hidden>
+            <div class="guest-welcome-card" role="dialog" aria-modal="true" aria-labelledby="guestWelcomeTitle">
+              <p class="guest-welcome-kicker">Watch party</p>
+              <h2 id="guestWelcomeTitle">Join this room?</h2>
+              <div class="guest-welcome-stage">
+                <video id="guestWelcomePreview" muted playsinline preload="none"></video>
+              </div>
+              <dl class="guest-welcome-facts">
+                <div><dt>Movie</dt><dd id="guestWelcomeName">Waiting for the host</dd></div>
+                <div><dt>Position</dt><dd id="guestWelcomeTime">00:00</dd></div>
+                <div><dt>Picture</dt><dd id="guestWelcomeQuality">—</dd></div>
+                <div><dt>Watching</dt><dd id="guestWelcomeViewers">1</dd></div>
+                <div><dt>Room</dt><dd id="guestWelcomeCode">—</dd></div>
+              </dl>
+              <div class="guest-welcome-progress" aria-hidden="true"><span id="guestWelcomeFill"></span></div>
+              <button type="button" id="guestWelcomeJoin">Join</button>
+            </div>
           </div>
           
           <div class="theater-top">
@@ -1279,7 +1317,7 @@ html[data-reduce-transparency="true"] #dropZone .theater-volume-group .volume-tr
     const value=Math.max(0,Math.min(max,Number(raw)||0));
     const detent=Math.round(value/50)*50;
     // Modestly widen the capture zone around each 50% mark; no sticky lock.
-    if(snap&&Math.abs(value-detent)<=Math.min(26,step/2+2))return detent;
+    if(snap&&Math.abs(value-detent)<=max*0.03)return detent;
     return Math.max(0,Math.min(max,Math.round(value/step)*step));
   }
   const skipIntervalControl=document.getElementById('skipInterval');
@@ -1392,15 +1430,93 @@ html[data-reduce-transparency="true"] #dropZone .theater-volume-group .volume-tr
 
   const PEER_PREFIX = 'marmalade-';
   const HOST_CODE_STORAGE='marmalade:active-host-room';
+  const HOST_ID_KEY='marmalade:host-room-id';
+  const HOST_ID_TTL=12*60*60*1000;
+  const ROOM_LOG_KEY='marmalade:room-log';
+  const HOST_HEARTBEAT_KEY='marmalade:host-heartbeat';
   function rememberHostCode(code){
     try{
       if(code)sessionStorage.setItem(HOST_CODE_STORAGE,code);
       else sessionStorage.removeItem(HOST_CODE_STORAGE);
     }catch{}
   }
-  function previousHostCode(){
-    try{return parseCode(sessionStorage.getItem(HOST_CODE_STORAGE));}
+  function readDurableHostId(){
+    const now=Date.now();
+    for(const store of [sessionStorage, localStorage]){
+      try{
+        const raw=JSON.parse(store.getItem(HOST_ID_KEY)||'null');
+        if(raw&&parseCode(raw.id)&&now-(Number(raw.seenAt)||0)<HOST_ID_TTL)return parseCode(raw.id);
+      }catch{}
+    }
+    try{return parseCode(sessionStorage.getItem(HOST_CODE_STORAGE))||parseCode(new URLSearchParams(location.search).get('host'));}
     catch{return '';}
+  }
+  function noteRoomLog(reason, oldId, newId, detail){
+    const nav=performance.getEntriesByType?.('navigation')?.[0];
+    const entry={
+      time:new Date().toISOString(),
+      reason:String(reason||'').slice(0,80),
+      oldId:oldId||'',
+      newId:newId||'',
+      visibilityState:document.visibilityState,
+      wasDiscarded:!!document.wasDiscarded,
+      navigation:nav?.type||'',
+      heap:performance.memory?.usedJSHeapSize||0,
+      detail:String(detail||'').slice(0,800)
+    };
+    let log=[];
+    try{log=JSON.parse(localStorage.getItem(ROOM_LOG_KEY)||'[]');}catch{}
+    if(!Array.isArray(log))log=[];
+    log.push(entry);
+    if(log.length>80)log=log.slice(-80);
+    try{localStorage.setItem(ROOM_LOG_KEY, JSON.stringify(log));}catch{}
+    const view=document.getElementById('roomLogView');
+    if(view){
+      let last='';
+      try{last=localStorage.getItem('marmalade:last-error')||'';}catch{}
+      view.textContent=log.slice().reverse().map(row=>row.time+' '+row.reason+' '+(row.oldId||'—')+' → '+(row.newId||'—')+' '+(row.detail||'')).join('\n')+(last?'\nlast error '+last:'');
+    }
+  }
+  function publishHostUrl(code){
+    if(!parseCode(code))return;
+    try{
+      const url=new URL(location.href);
+      if(url.searchParams.get('room'))return;
+      if(url.searchParams.get('host')===code)return;
+      url.searchParams.set('host', code);
+      history.replaceState({marmaladeHost:code}, '', url);
+    }catch{}
+  }
+  function writeDurableHostId(code, reason){
+    const id=parseCode(code);
+    if(!id)return '';
+    const prev=state.code||'';
+    const record={id, seenAt:Date.now(), reason:reason||''};
+    try{sessionStorage.setItem(HOST_ID_KEY, JSON.stringify(record));}catch{}
+    try{localStorage.setItem(HOST_ID_KEY, JSON.stringify(record));}catch{}
+    rememberHostCode(id);
+    if(prev!==id)noteRoomLog(reason||'set', prev, id);
+    try{sessionStorage.setItem('marmalade:session-locked','1');}catch{}
+    publishHostUrl(id);
+    return id;
+  }
+  function getHostRoomId(reason){
+    const current=parseCode(state.code);
+    if(current)return writeDurableHostId(current, reason||'keep');
+    const stored=readDurableHostId();
+    if(stored)return writeDurableHostId(stored, reason||'restore');
+    return writeDurableHostId(newCode(), reason||'create');
+  }
+  function clearHostRoomId(reason){
+    noteRoomLog(reason||'end', state.code, '', 'explicit end');
+    try{sessionStorage.removeItem(HOST_ID_KEY);}catch{}
+    try{localStorage.removeItem(HOST_ID_KEY);}catch{}
+    try{localStorage.setItem(HOST_HEARTBEAT_KEY, JSON.stringify({clean:true, at:Date.now(), code:state.code||''}));}catch{}
+    rememberHostCode('');
+  }
+  function noteHostTeardown(reason){
+    const stack=new Error(reason).stack||reason;
+    noteRoomLog('teardown', state.code, state.code, stack);
   }
   const isAppleTouch = /iPad|iPhone|iPod/.test(navigator.userAgent) ||
     (navigator.platform === 'MacIntel' && navigator.maxTouchPoints > 1);
@@ -3575,6 +3691,63 @@ html[data-reduce-transparency="true"] #dropZone .theater-volume-group .volume-tr
   // Synchronous: call from the Join click before any await. Also call when
   // getAutoplayPolicy already allows audible playback, so a returning guest
   // starts with sound and no click.
+  function refreshGuestWelcome(){
+    const card=document.getElementById('guestWelcome');
+    if(!card||card.hidden)return;
+    const name=state.remoteFileName||el.fileName?.textContent||'Waiting for the host';
+    const duration=state.sharedDuration||media.duration||0;
+    const time=state.role==='guest'?expectedHostTime():media.currentTime||0;
+    const quality=state.sourceHeight?state.sourceHeight+'p':'Live';
+    $('guestWelcomeName').textContent=name;
+    $('guestWelcomeTime').textContent=timeString(time)+(duration? ' / '+timeString(duration):'');
+    $('guestWelcomeQuality').textContent=quality;
+    $('guestWelcomeViewers').textContent=el.viewers?.textContent?.replace(/\D/g,'')||'1';
+    $('guestWelcomeCode').textContent=state.code||'—';
+    const fill=$('guestWelcomeFill');
+    if(fill)fill.style.width=(duration?Math.max(0,Math.min(100,time/duration*100)):0)+'%';
+    const preview=$('guestWelcomePreview');
+    if(!preview)return;
+    // Attaching a stream before the document finishes loading keeps the
+    // window load event waiting on a live media element.
+    if(document.readyState!=='complete'){
+      if(!state.guestWelcomePreviewArmed){
+        state.guestWelcomePreviewArmed=true;
+        window.addEventListener('load',()=>{state.guestWelcomePreviewArmed=false;refreshGuestWelcome();},{once:true});
+      }
+      return;
+    }
+    const stream=state.guestLiveStream||(media.srcObject instanceof MediaStream?media.srcObject:null);
+    if(stream&&preview.srcObject!==stream)preview.srcObject=stream;
+    preview.muted=true;
+    const play=preview.play();
+    if(play&&play.catch)play.catch(()=>{});
+  }
+  function hideGuestWelcome(){
+    const card=document.getElementById('guestWelcome');
+    if(card)card.hidden=true;
+    el.stage.classList.remove('guest-welcome-open');
+    const preview=document.getElementById('guestWelcomePreview');
+    if(preview){
+      try{preview.pause();}catch{}
+      preview.srcObject=null;
+    }
+  }
+  function showGuestWelcome(){
+    if(state.role!=='guest'||state.guestWelcomeConfirmed)return;
+    const card=document.getElementById('guestWelcome');
+    if(!card)return;
+    card.hidden=false;
+    el.stage.classList.add('guest-welcome-open');
+    refreshGuestWelcome();
+    document.getElementById('guestWelcomeJoin')?.focus();
+  }
+  function confirmGuestWelcome(){
+    unlockGuestOutput();
+    state.guestWelcomeConfirmed=true;
+    hideGuestWelcome();
+    if(state.source==='remote')void enableRemotePlayback();
+    else resumeGuestPlayback();
+  }
   function unlockGuestOutput(){
     state.guestJoinGesture=true;
     state.guestOutputUnlocked=true;
@@ -4022,7 +4195,7 @@ html[data-reduce-transparency="true"] #dropZone .theater-volume-group .volume-tr
     // Tell guests not to auto-rejoin a room that was intentionally stopped.
     broadcast({type:'playback-stopped'});
     stopHostRecovery();
-    rememberHostCode('');
+    noteHostTeardown('stop-playback');
     removeMedia();
     closeConnections();
     state.transportRevision++;
@@ -4295,6 +4468,8 @@ html[data-reduce-transparency="true"] #dropZone .theater-volume-group .volume-tr
   }
   function selectRole(role) {
     if (role === state.role) return;
+    state.guestWelcomeConfirmed=false;
+    hideGuestWelcome();
     clearTimeout(state.joinDebounce);
     closeConnections();
     removeMedia();
@@ -5269,7 +5444,7 @@ html[data-reduce-transparency="true"] #dropZone .theater-volume-group .volume-tr
     if(state.peer!==peer||state.role!=='host'||hostRecoveryTimer)return;
     if(hostRecoveryStarted===null)hostRecoveryStarted=performance.now();
     configureIce();
-    connection('Restoring room service…','error');
+    connection('Reconnecting room…','error');
     updateRoomActions();
     hostRecoveryTimer=setTimeout(()=>{
       hostRecoveryTimer=null;
@@ -5278,9 +5453,11 @@ html[data-reduce-transparency="true"] #dropZone .theater-volume-group .volume-tr
       if(navigator.onLine===false){recoverHost(peer,code);return;}
       if(peer.destroyed){
         try{
-          const replacement=new window.Peer(PEER_PREFIX+code,PEER_OPTIONS);
+          const same=getHostRoomId('reconnect');
+          const replacement=new window.Peer(PEER_PREFIX+same,PEER_OPTIONS);
           state.peer=replacement;
-          configureHostPeer(replacement,code);
+          state.code=same;
+          configureHostPeer(replacement,same);
           clearTimeout(hostRegistrationTimer);
           hostRegistrationTimer=setTimeout(()=>{
             if(state.peer===replacement&&!replacement.open){
@@ -5290,6 +5467,8 @@ html[data-reduce-transparency="true"] #dropZone .theater-volume-group .volume-tr
           },13500);
         }catch{recoverHost(peer,code);}
       }else{
+        // The signaling socket dropped. Reconnect this peer so its existing
+        // calls stay up. A new Peer is only created after this one is destroyed.
         try{if(peer.disconnected)peer.reconnect();}catch{}
         recoverHost(peer,code);
       }
@@ -5301,14 +5480,15 @@ html[data-reduce-transparency="true"] #dropZone .theater-volume-group .volume-tr
     clearTimeout(hostRegistrationTimer);
     hostRegistrationTimer=setTimeout(()=>{
       if(state.peer!==peer||state.role!=='host'||peer.open)return;
-      try{peer.destroy();}catch{}
+      noteRoomLog('registration-timeout', code, code, 'replace socket');
+      try{if(!peer.destroyed)peer.destroy();}catch{}
       recoverHost(peer,code);
     },JOIN_TIMEOUT_MS);
     peer.on('open',()=>{
       if(state.peer!==peer||state.role!=='host')return;
       stopHostRecovery();
       state.connecting=false;state.code=code;
-      rememberHostCode(code);
+      writeDurableHostId(code,'open');
       el.inviteLink.value=inviteUrl(code);
       el.hostActive.hidden=false;
       updateRoomActions();updateRoomPanel();
@@ -5321,35 +5501,26 @@ html[data-reduce-transparency="true"] #dropZone .theater-volume-group .volume-tr
       if(state.peer===peer&&state.role==='host')recoverHost(peer,code);
     });
     peer.on('disconnected',()=>{
-      if(state.peer===peer){
-        updateRoomActions();
-        recoverHost(peer,code);
-      }
+      if(state.peer!==peer)return;
+      connection('Reconnecting room…','error');
+      noteRoomLog('disconnected', code, code, 'peer.reconnect');
+      updateRoomActions();
+      recoverHost(peer,code);
     });
     peer.on('error',error=>{
       if(state.peer!==peer)return;
       console.warn('Host signaling error',error);
       if(error?.type==='unavailable-id'||error?.type==='invalid-id'){
-        // A movie in this tab keeps its invitation forever. Minting a new
-        // code looks like the room reset and strands every guest.
-        if(state.source||state.fileReady||state.broadcasting||(error.type==='unavailable-id'&&hostRecoveryStarted!==null&&performance.now()-hostRecoveryStarted<60000)){
-          try{peer.destroy();}catch{}
-          recoverHost(peer,code);return;
-        }
-        stopHostRecovery();
-        const fresh=newCode();
-        rememberHostCode(fresh);
-        state.peer=null;
-        try{peer.destroy();}catch{}
-        state.code=fresh;
-        const replacement=new window.Peer(PEER_PREFIX+fresh,PEER_OPTIONS);
-        state.peer=replacement;
-        configureHostPeer(replacement,fresh);
-        el.inviteLink.value='';
-        updateRoomActions();
-        notify('Room ID changed during recovery. Guests need a NEW invitation link.');
+        // The id is still reserved. Drop this socket and register the same
+        // room id again. Never mint a different code.
+        connection('Reconnecting room…','error');
+        noteRoomLog(error.type, code, code, 'retry same room id');
+        try{if(!peer.destroyed)peer.destroy();}catch{}
+        recoverHost(peer, code);
       }else if(['network','server-error','socket-error','socket-closed'].includes(error?.type)){
-        recoverHost(peer,code);
+        connection('Reconnecting room…','error');
+        noteRoomLog(error.type, code, code, 'retry same room id');
+        recoverHost(peer, code);
       }else{
         // A single guest media error is not a host registration outage.
         console.debug('Peer error did not invalidate the room',error?.type);
@@ -5362,7 +5533,7 @@ html[data-reduce-transparency="true"] #dropZone .theater-volume-group .volume-tr
     // The room code is part of the active session identity. Publish it before
     // the relay probe so a typed seek started while ICE is being prepared is
     // not discarded when the code appears a moment later.
-    const code=previousHostCode()||newCode();
+    const code=getHostRoomId('create');
     state.code=code;
     await prepareManagedRelay();
     if(!state.connecting||state.role!=='host'||state.code!==code)return;
@@ -6053,6 +6224,7 @@ html[data-reduce-transparency="true"] #dropZone .theater-volume-group .volume-tr
     updateRoomPanel();
     connection('Connecting…');
     setStage('Finding your party…','Connecting to your host.','JOINING');
+    showGuestWelcome();
     await prepareManagedRelay();
     if(state.connecting&&state.role==='guest'&&state.code===code)startGuestJoinAttempt(code,1);
   }
@@ -6077,10 +6249,11 @@ html[data-reduce-transparency="true"] #dropZone .theater-volume-group .volume-tr
       savedAt:Date.now()
     };
     try{sessionStorage.setItem(HOST_SESSION_KEY,JSON.stringify(record));}catch{}
-    rememberHostCode(state.code);
+    writeDurableHostId(state.code, 'heartbeat');
   }
   function clearHostSession(){
     try{sessionStorage.removeItem(HOST_SESSION_KEY);}catch{}
+    clearHostRoomId('end-room');
     state.hostSessionSeek=null;
     state.hostRestoreNotice='';
   }
@@ -6414,14 +6587,43 @@ html[data-reduce-transparency="true"] #dropZone .theater-volume-group .volume-tr
     el.mute.setAttribute('aria-pressed',String(silent));
     el.mute.title = silent ? 'Unmute' : 'Mute';
   }
+  function layoutVolumeTicks(){
+    const input=el.volume, box=$('volumeTicks');
+    if(!input||!box)return;
+    const track=input.parentElement?.getBoundingClientRect();
+    const rect=input.getBoundingClientRect();
+    const width=rect.width||input.clientWidth||0;
+    if(track&&width){
+      box.style.left=(rect.left-track.left)+'px';
+      box.style.width=width+'px';
+      box.style.right='auto';
+    }
+    const max=Number(input.max)||volumeMax||200;
+    const thumb=Math.min(16, Math.max(12, width*0.14));
+    const count=Math.floor(max/50)+1;
+    const value=Number(input.value)||0;
+    box.replaceChildren(...Array.from({length:count},(_,i)=>{
+      const tick=document.createElement('i');
+      const pct=max?(i*50)/max:0;
+      tick.style.left=(thumb/2+pct*Math.max(0,width-thumb))+'px';
+      tick.dataset.value=String(i*50);
+      tick.classList.toggle('is-near', Math.abs(i*50-value)<=max*0.03);
+      return tick;
+    }));
+    input.classList.toggle('is-snapped', volumeSnap.checked&&Math.abs(Math.round(value/50)*50-value)<0.1&&value>0);
+  }
   function setVolume(raw,fromPointer=false) {
+    const previous=state.volumePercent;
     const next=quantizeVolume(raw,volumeStep,volumeMax,fromPointer&&volumeSnap.checked);
+    if(fromPointer&&next!==previous&&next%50===0)navigator.vibrate?.(8);
     if(next===state.volumePercent&&(!state.soundMuted||next===0))return;
     state.volumePercent=next;
     if(next){state.lastVolume=next/100;state.soundMuted=false;}
     else state.soundMuted=false;
     rememberPreference('volume-level',next);
+    el.volume.value=String(next);
     applyVolume();
+    layoutVolumeTicks();
     if(state.source==='remote'&&state.role==='guest'){
       primeGuestAudioFromGesture(true);recoverGuestSound();
     }else if(state.source&&(next>100||state.audioContext||state.hostMonitorActive)){
@@ -6432,9 +6634,7 @@ html[data-reduce-transparency="true"] #dropZone .theater-volume-group .volume-tr
     volumeStep=Number(volumeIncrement.value)||10;volumeMax=Number(volumeMaximum.value)||200;
     el.volume.max=String(volumeMax);el.volume.step=String(volumeStep);
     el.volume.setAttribute('aria-label','My volume from 0 to '+volumeMax+' percent');
-    $('volumeTicks').replaceChildren(...Array.from({length:volumeMax/50+1},(_,i)=>{
-      const tick=document.createElement('i');tick.style.left=(i*50/volumeMax*100)+'%';return tick;
-    }));
+    layoutVolumeTicks();
     $('volumeTicks').hidden=!volumeSnap.checked;
     state.volumePercent=quantizeVolume(state.volumePercent,volumeStep,volumeMax,false);
     state.lastVolume=Math.min(volumeMax/100,state.volumePercent>0?state.volumePercent/100:state.lastVolume);
@@ -7894,6 +8094,19 @@ html[data-reduce-transparency="true"] #dropZone .theater-volume-group .volume-tr
     event.preventDefault();
     playPauseFromStage();
   });
+  document.getElementById('guestWelcomeJoin')?.addEventListener('click',event=>{
+    event.preventDefault();
+    event.stopPropagation();
+    confirmGuestWelcome();
+  });
+  document.getElementById('guestWelcome')?.addEventListener('keydown',event=>{
+    if(event.key==='Enter'){event.preventDefault();confirmGuestWelcome();return;}
+    if(event.key!=='Tab')return;
+    const join=document.getElementById('guestWelcomeJoin');
+    if(!join)return;
+    event.preventDefault();
+    join.focus();
+  });
   document.getElementById('stageRetryJoin').addEventListener('click',event=>{
     event.stopPropagation();
     el.stage.classList.remove('join-failed');
@@ -8063,7 +8276,8 @@ html[data-reduce-transparency="true"] #dropZone .theater-volume-group .volume-tr
     }else{state.autoBufferSuppressed=false;void startBroadcast().finally(updateBroadcastIndicator);}
   });
   el.endRoom.addEventListener('click',()=>{
-    stopHostRecovery();rememberHostCode('');
+    stopHostRecovery();
+    clearHostRoomId('end-room');
     stopBroadcast();closeConnections();
     notify('Room ended. Your video is still on this device.');
   });
@@ -8333,6 +8547,14 @@ html[data-reduce-transparency="true"] #dropZone .theater-volume-group .volume-tr
     volumePointer=null;
   });
   el.volume.addEventListener('input',()=>setVolume(el.volume.value));
+  el.volume.addEventListener('keydown',event=>{
+    if(!event.shiftKey)return;
+    if(!['ArrowLeft','ArrowRight','ArrowUp','ArrowDown'].includes(event.key))return;
+    event.preventDefault();
+    const dir=event.key==='ArrowRight'||event.key==='ArrowUp'?50:-50;
+    setVolume(state.volumePercent+dir,false);
+  });
+  window.addEventListener('resize',()=>layoutVolumeTicks());
   for(const [control,key] of [[volumeIncrement,'volume-increment'],[volumeMaximum,'volume-maximum'],[volumeSnap,'volume-snap']]){
     control.addEventListener('change',()=>{
       rememberPreference(key,control===volumeSnap?control.checked:control.value);
@@ -8889,6 +9111,7 @@ html[data-reduce-transparency="true"] #dropZone .theater-volume-group .volume-tr
       syncState();
     }
     if(state.role==='guest'&&state.guestConn?.open){
+      refreshGuestWelcome();
       recoveryCheck();
       if(state.bufferedMode || state.localVerified)void syncSeekablePlayback();
     }
@@ -8914,7 +9137,38 @@ html[data-reduce-transparency="true"] #dropZone .theater-volume-group .volume-tr
     // drops signaling; discard reloads and restores the same room id.
     if(!event.persisted){try { state.peer?.destroy(); } catch { /* no-op */ }}
   });
+  function hostStayAwake(){
+    if(state.role!=='host'||!state.code)return;
+    // Chrome Memory Saver and Edge Sleeping Tabs leave a tab alone while it
+    // is playing media with audio. The movie does that when it is unmuted.
+    // If the host muted it, a 20 Hz tone at gain 0.015 stays above Chromium's
+    // silence threshold without being a practical listening level.
+    if(state.roomWantsPlay||state.broadcasting)requestWakeLock();
+    const needTone=(state.soundMuted||state.volumePercent===0||document.hidden)&&(state.roomWantsPlay||state.broadcasting||state.fileReady);
+    if(!needTone){
+      try{state.hostKeepAlive?.stop();}catch{}
+      state.hostKeepAlive=null;
+      return;
+    }
+    const Context=window.AudioContext||window.webkitAudioContext;
+    if(!Context||state.hostKeepAlive)return;
+    try{
+      const ctx=state.audioContext||new Context();
+      if(!state.audioContext)state.audioContext=ctx;
+      if(ctx.state==='suspended')void ctx.resume();
+      const osc=ctx.createOscillator();
+      const gain=ctx.createGain();
+      osc.frequency.value=20;
+      gain.gain.value=0.015;
+      osc.connect(gain);gain.connect(ctx.destination);osc.start();
+      state.hostKeepAlive=osc;
+    }catch{}
+  }
   function hostClockTick(){
+    hostStayAwake();
+    if(state.role==='host'&&state.code){
+      try{localStorage.setItem(HOST_HEARTBEAT_KEY, JSON.stringify({clean:false, at:Date.now(), code:state.code, heap:performance.memory?.usedJSHeapSize||0}));}catch{}
+    }
     if(state.role!=='host'||!state.peer?.open||!state.source||!state.fileReady)return;
     noteHostAdvance();
     syncState();
@@ -9049,6 +9303,27 @@ html[data-reduce-transparency="true"] #dropZone .theater-volume-group .volume-tr
     expectedHostTime,applyVolume,showStage,badge,syncSeekablePlayback,updateBufferDisplay,recoveryCheck,stopGuestAudioRelay,updateQualityHint,holdGuestPicture,armGuestPictureRelease,resumeGuestPlayback,armGuestElements:unlockGuestOutput,showLiveDuringBuffer,seekWithoutSnapBack,
     chooseVideo:selectHostFile,chooseNativeStream,openMoviePicker,notify,
     pauseAndSeekGameFrame,stopGameVideo,setGameFrameMode,seekToTime:time=>{previousSeek={at:0,time:-1};commitSeek(time);}};
+  window.addEventListener('error',event=>{
+    const detail=(event.message||'')+'\n'+(event.error?.stack||'');
+    try{localStorage.setItem('marmalade:last-error', JSON.stringify({time:new Date().toISOString(), kind:'error', detail:detail.slice(0,1200)}));}catch{}
+    noteRoomLog('uncaught', state.code, state.code, detail);
+  });
+  window.addEventListener('unhandledrejection',event=>{
+    const reason=event.reason;
+    const detail=(reason&&(reason.stack||reason.message))||String(reason||'');
+    try{localStorage.setItem('marmalade:last-error', JSON.stringify({time:new Date().toISOString(), kind:'rejection', detail:String(detail).slice(0,1200)}));}catch{}
+    noteRoomLog('unhandledrejection', state.code, state.code, detail);
+  });
+  try{
+    const beat=JSON.parse(localStorage.getItem(HOST_HEARTBEAT_KEY)||'null');
+    if(beat&&beat.clean===false)noteRoomLog('unexpected-end', beat.code||'', '', 'previous session ended unexpectedly: crash/discard/reload');
+  }catch{}
+  noteRoomLog('load', '', readDurableHostId(), (performance.getEntriesByType('navigation')[0]?.type||'')+' discarded='+!!document.wasDiscarded);
+  // An open page never activates a waiting worker and never reloads when
+  // the controller changes. A new build applies on the next visit.
+  if('serviceWorker' in navigator){
+    navigator.serviceWorker.addEventListener('controllerchange',()=>noteRoomLog('sw-controller', state.code, state.code, 'no reload'));
+  }
   // Offline app shell is optional; room signaling and WebRTC require connectivity.
   if ('serviceWorker' in navigator && location.protocol === 'https:') {
     window.addEventListener('load', () => navigator.serviceWorker.register('./sw.js').catch(() => {}));

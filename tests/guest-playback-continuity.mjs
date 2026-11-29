@@ -163,6 +163,7 @@ async function runPath(browser, relay) {
     await host.locator('#playPause').click({force: true});
     const invite = await host.locator('#inviteLink').inputValue();
     await guest.goto(invite, {waitUntil: 'domcontentloaded'});
+    await guest.locator('#guestWelcomeJoin').click();
     await guest.waitForFunction(() => {
       const state = window.MarmaladeAddonBridge?.state;
       const video = document.querySelector('#player');

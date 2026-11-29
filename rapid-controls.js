@@ -70,6 +70,10 @@
    if(event.key==='Enter'){event.preventDefault();submitJoin();}
  });
  joinEntry.addEventListener('input',()=>{if(state.role==='guest')el.joinInput.value=joinEntry.value;});
+ const roomLog=document.createElement('details');
+ roomLog.className='rapid-turn';roomLog.id='roomLogPanel';
+ roomLog.innerHTML='<summary>Advanced · Room log</summary><pre id="roomLogView" style="max-height:140px;overflow:auto;white-space:pre-wrap;font-size:11px;margin:6px 0"></pre>';
+ stack.append(roomLog);
  const turn=document.createElement('details');
  turn.className='rapid-turn';turn.id='rapidTurn';turn.innerHTML=
    '<summary>VPN / Restricted Network Relay</summary>'+

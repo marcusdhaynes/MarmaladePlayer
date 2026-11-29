@@ -220,6 +220,7 @@ try {
     };
   });
   await guest.goto(invite,{waitUntil:'load'});
+  await guest.locator('#guestWelcomeJoin').click();
   await guest.waitForFunction(()=>document.querySelector('#joinActive').hidden===false,
     null,{timeout:18000});
   console.log('E2E guest joined control channel');
@@ -903,6 +904,7 @@ try {
         }});
       });
       await viewer.goto(await sender.locator('#inviteLink').inputValue());
+      await viewer.locator('#guestWelcomeJoin').click();
       const full=async(label,minTime,maxTime=Infinity)=>{
         await viewer.waitForFunction(({height,minTime,maxTime})=>{
           const v=document.querySelector('#player');
@@ -1207,6 +1209,7 @@ try {
       },min,{timeout:120000});
       const joined=Date.now();
       await Promise.all(guests.map(page=>page.goto(invite)));
+      await Promise.all(guests.map(page=>page.locator('#guestWelcomeJoin').click()));
       await Promise.all(guests.map(page=>full(page)));
       await sender.waitForFunction(()=>{
         const s=window.MarmaladeAddonBridge.state;

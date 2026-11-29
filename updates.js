@@ -13,12 +13,6 @@
   var installed = nativeStamped ? nativeBuild.slice(0,12) : stamped ? build.slice(0,12) : 'v'+CURRENT_VERSION;
   function automaticChecks(){try{return localStorage.getItem('marmalade:auto-update-checks')!=='false';}catch{return true;}}
   var inFlight=null;
-  function activePlayback(){
-    var state=window.MarmaladeAddonBridge?.state,video=document.getElementById('player');
-    var hosting=false;
-    try{hosting=!!sessionStorage.getItem('marmalade:active-host-room');}catch(e){}
-    return !!(hosting||state?.source||state?.fileReady||state?.broadcasting||state?.guestConn?.open||state?.connections?.size||video&&!video.paused);
-  }
   // Dismissal is persisted PER VERSION: localStorage key
   // `updates:dismissed:<version>` — that version's ribbon never reappears.
   function dismissedKey(version) { return 'updates:dismissed:' + version; }
@@ -116,15 +110,10 @@
   function dismissVersion(version) {
     try { localStorage.setItem(dismissedKey(version), '1'); } catch (e) { /* ignore */ }
   }
-  function applyUpdate(info) {
-    // Web: open the release asset/page, then refresh to the new deployed
-    // version. APK/native builds hand the download to the platform
-    // installer; Android still requires the user's install tap.
-    if(activePlayback()){window.MarmaladeAddonBridge?.notify('Pause playback and leave the room before updating.');return;}
-    if(info.web){if(!nativeStamped)window.location.reload();return;}
-    if(nativeStamped&&!info.native)return;
-    if (info.downloadUrl) window.open(info.downloadUrl, '_blank', 'noopener');
-    if(!nativeStamped)window.location.reload();
+  function applyUpdate() {
+    // Never reload, navigate, or download from this page. A newer build
+    // waits until the next time the app is opened.
+    window.MarmaladeAddonBridge?.notify('An update is available. It applies the next time you open Marmalade.');
   }
 
   function renderSection(el,info,status){
@@ -161,7 +150,7 @@
     actions.append(check);
     if(info){
       var update=document.createElement('button');update.type='button';
-      update.className='updates-install';update.textContent=info.web?'Reload Deployed Build':info.native?(info.preview?'Get Android Preview':'Download Installer'):'Get v'+info.version;
+      update.className='updates-install';update.textContent='Applies next time you open Marmalade';
       update.addEventListener('click',function(){applyUpdate(info);});
       actions.append(update);
     }
@@ -182,7 +171,7 @@
     var ribbon = document.createElement('div');
     ribbon.id = 'museUpdateRibbon';
     ribbon.setAttribute('role', 'button');
-    ribbon.setAttribute('aria-label', 'Update available, version ' + info.version + '. Activate to update.');
+    ribbon.setAttribute('aria-label', 'Update available, version ' + info.version + '. It applies the next time you open Marmalade.');
     ribbon.style.cssText = 'position:fixed;top:8px;left:50%;transform:translateX(-50%);z-index:9999;' +
       'display:flex;align-items:center;gap:8px;padding:3px 6px 3px 12px;border-radius:999px;' +
       'font-size:12px;line-height:1.4;background:rgba(127,127,127,.16);' +
