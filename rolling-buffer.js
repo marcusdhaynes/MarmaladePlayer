@@ -305,7 +305,7 @@
  function current(s){const a=bridge();return session===s&&!s.closed&&a?.state.role==='guest'&&a.state.guestConn===s.control&&!a.state.localVerified;}
  function send(s,m){if(s.control.open)try{s.control.send(m);}catch{}}
  function cancel(s){
-   s.closed=true;clearInterval(s.timer);clearTimeout(s.kickTimer);
+   s.closed=true;clearInterval(s.timer);clearInterval(s.laneTimer);clearTimeout(s.kickTimer);
    for(const req of s.requests.values()){clearTimeout(req.timer);req.reject(Error('Buffer session cancelled'));}
    s.requests.clear();s.cache.clear();
    void s.disk?.close();s.disk=null;
@@ -404,6 +404,10 @@
    if(m.type==='part'){
      const b=m.bytes instanceof ArrayBuffer?new Uint8Array(m.bytes):ArrayBuffer.isView(m.bytes)?new Uint8Array(m.bytes.buffer,m.bytes.byteOffset,m.bytes.byteLength):null;
      if(!b||!b.length||b.length>PART||m.offset!==req.received||req.received+b.length>req.bytes.length){finish(Error('Invalid movie range'));return;}
+     if(!req.received){
+       const wait=(root?.performance?.now?.()??Date.now())-req.started;
+       s.firstPartMs=s.firstPartMs==null?wait:Math.min(s.firstPartMs,wait);
+     }
      req.bytes.set(b,req.received);req.received+=b.length;
      s.receivedBytes=(s.receivedBytes||0)+b.length;
      s.lastTransferAt=root?.performance?.now?.()??Date.now();
@@ -472,7 +476,9 @@
    return samples.length?Math.min(...samples):null;
  }
  function parallelLaneCount(s){
-   const rtt=linkRttMs();
+   // The first-byte wait of a range includes one round trip, so it stands in
+   // until the WebRTC stats report one.
+   const rtt=linkRttMs()??(s?.firstPartMs!=null?s.firstPartMs:null);
    // Each SCTP association keeps its own loss-limited window, so N lanes carry
    // roughly N times one lane on a lossy or distant path. A 200 ms+ path opens
    // them at once. Any other path opens them only after a measured slow block,
@@ -514,10 +520,35 @@
      })));
    })().finally(()=>{s.laneSetup=null;});
  }
- async function chooseLanes(s){
+ async function chooseLanes(s,length=0){
    if(!current(s)||s.reconnecting||!s.conn?.open)return [s.conn];
    await ensureParallelLanes(s);
-   return [s.conn,...(s.aux?.values()||[])].filter(c=>c?.open);
+   const open=()=>[s.conn,...(s.aux?.values()||[])].filter(c=>c?.open);
+   // A large read waits up to 3 s for lanes that are still opening. On a
+   // 300 ms path that is shorter than one 256 KB step on a single lane.
+   if(length>=256*1024&&s.laneSetup&&open().length<2&&parallelLaneCount(s)>1){
+     await Promise.race([s.laneSetup.catch(()=>{}),delay(3000)]);
+     if(!current(s)||s.reconnecting||!s.conn?.open)return [s.conn];
+   }
+   return open();
+ }
+ function mayBeFar(s){
+   const rtt=linkRttMs()??s?.firstPartMs??null;
+   return rtt==null||rtt>=50;
+ }
+ function parallelRange(s,offset,length,lanes){
+   return readParallel(offset,length,lanes,(at,count,c)=>request(s,at,count,c),async(p,error,c)=>{
+     if(!current(s)||!recoverableRangeFailure(error,c,c===s.conn?s.conn:(c.open?c:null),s.reconnecting))throw error;
+     if(c===s.conn&&error.code==='RANGE_TIMEOUT'){await reconnect(s);}
+     else if(c!==s.conn){try{c.close();}catch{}}
+     if(s.reconnectTask)await s.reconnectTask;
+     s.rangeRetries=(s.rangeRetries||0)+1;
+     const prefix=error.prefix instanceof Uint8Array?error.prefix:new Uint8Array(0);
+     const result=new Uint8Array(p.length),used=Math.min(prefix.length,p.length-1);
+     result.set(prefix.subarray(0,used));
+     result.set(new Uint8Array(await requestRecoverable(s,p.offset+used,p.length-used)),used);
+     return result.buffer;
+   },lanes.map(c=>s.laneRates?.get(c)));
  }
  function fetchBlock(s,offset,length){
    if(!s.inflight)s.inflight=new Map();
@@ -525,20 +556,26 @@
    if(pending)return pending;
    const job=(async()=>{
      if(s.reconnectTask)await s.reconnectTask;
-     const lanes=await chooseLanes(s),start=root?.performance?.now?.()??Date.now();
-     const result=lanes.length<2||length<256*1024?await requestRecoverable(s,offset,length):
-       await readParallel(offset,length,lanes,(at,count,c)=>request(s,at,count,c),async(p,error,c)=>{
-       if(!current(s)||!recoverableRangeFailure(error,c,c===s.conn?s.conn:(c.open?c:null),s.reconnecting))throw error;
-       if(c===s.conn&&error.code==='RANGE_TIMEOUT'){await reconnect(s);}
-       else if(c!==s.conn){try{c.close();}catch{}}
-       if(s.reconnectTask)await s.reconnectTask;
-       s.rangeRetries=(s.rangeRetries||0)+1;
-       const prefix=error.prefix instanceof Uint8Array?error.prefix:new Uint8Array(0);
-       const result=new Uint8Array(p.length),used=Math.min(prefix.length,p.length-1);
-       result.set(prefix.subarray(0,used));
-       result.set(new Uint8Array(await requestRecoverable(s,p.offset+used,p.length-used)),used);
-       return result.buffer;
-     },lanes.map(c=>s.laneRates?.get(c)));
+     const start=root?.performance?.now?.()??Date.now();
+     let lanes=await chooseLanes(s,length);
+     let result;
+     if(lanes.length<2&&length>=512*1024&&mayBeFar(s)){
+       // On a path that may be far, read a single-lane block in 256 KB steps
+       // and switch the rest to all lanes as soon as they open. One 1 MB read
+       // on one 300 ms lane took about 15 s and held the guest on the live
+       // picture through the whole join.
+       const out=new Uint8Array(length);let done=0;
+       while(done<length){
+         if(done&&length-done>=256*1024)lanes=await chooseLanes(s,length-done);
+         if(lanes.length>=2&&length-done>=256*1024){
+           out.set(new Uint8Array(await parallelRange(s,offset+done,length-done,lanes)),done);done=length;break;
+         }
+         const n=Math.min(256*1024,length-done);
+         out.set(new Uint8Array(await requestRecoverable(s,offset+done,n)),done);done+=n;
+       }
+       result=out.buffer;
+     }else result=lanes.length<2||length<256*1024?await requestRecoverable(s,offset,length):
+       await parallelRange(s,offset,length,lanes);
      recordBlockGoodput(s,length,(root?.performance?.now?.()??Date.now())-start);
      return result;
    })();
@@ -867,6 +904,9 @@
      // Extra channels join while the first bytes already move. Waiting for
      // every handshake before the first read kept a far guest on the live picture.
      if(parallelLaneCount(s)>1)void ensureParallelLanes(s);
+     // The round trip is often unknown when the first read starts. Check
+     // again while reads run, so a far path opens its lanes in time.
+     s.laneTimer=setInterval(()=>{if(current(s)&&parallelLaneCount(s)>1)void ensureParallelLanes(s);},500);
      const module=await import('./vendor/libav-wasm/index.js');
      const base=new URL('./vendor/libav-wasm/',document.baseURI).href;
      let header=null,lastError;
