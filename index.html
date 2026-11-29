@@ -3286,6 +3286,28 @@ html[data-reduce-transparency="true"] #dropZone .theater-volume-group .volume-tr
   // In local-file mode sharedAt is the estimated *host sample time* mapped
   // onto this browser's monotonic clock. Do not add RTT/2 twice: that pushed
   // guests ahead, especially on very bad connections.
+  // A small backward seek lands on the previous keyframe and the picture
+  // jumps back a couple of seconds. Keep the playhead where it is and ease
+  // with playback rate instead. A real relocate, several seconds either way, still seeks.
+  function seekWithoutSnapBack(element, target){
+    if(!element||!Number.isFinite(target))return false;
+    const before=element.currentTime||0;
+    const jump=target-before;
+    if(jump<-0.35&&jump>=-4){
+      try{element.playbackRate=0.92;}catch{}
+      return false;
+    }
+    const limit=Number.isFinite(element.duration)&&element.duration>0?element.duration:target;
+    try{element.currentTime=clamp(target,0,limit);}catch{return false;}
+    const snappedBack=before-(element.currentTime||0);
+    if(snappedBack>0.35&&snappedBack<4){
+      try{element.currentTime=before;}catch{}
+      try{element.playbackRate=jump>0?1.06:0.92;}catch{}
+      return false;
+    }
+    try{if(element.playbackRate!==1)element.playbackRate=1;}catch{}
+    return true;
+  }
   function expectedHostTime() {
     const transit = state.localVerified ? 0 : clamp(state.observedRtt / 2000, 0, .5);
     return clamp(state.sharedTime + (state.hostPlaying ? Math.max(0,(performance.now()-state.sharedAt)/1000) + transit : 0),
@@ -3466,7 +3488,7 @@ html[data-reduce-transparency="true"] #dropZone .theater-volume-group .volume-tr
     button.hidden=false;
     button.textContent='Join';
     state.inviteSoundGate=true;
-    if(!el.stage.classList.contains('has-video'))
+    if(!el.stage.classList.contains('has-video')&&!state.connecting&&!state.guestConn&&!state.source)
       setStage('You’re invited.', 'Press Join to watch and hear the movie.', 'YOUR INVITATION');
   }
   // Unmuted play failed. Do not mute first. Without a gesture, Join unlocks
@@ -3569,7 +3591,7 @@ html[data-reduce-transparency="true"] #dropZone .theater-volume-group .volume-tr
       if((relocate&&ahead>=3)||ahead>=12){
         hideLiveDuringBuffer();
         if(Number.isFinite(at)){
-          if(relocate){try{media.currentTime=at;media.playbackRate=1;}catch{}}
+          if(relocate)seekWithoutSnapBack(media, at);
           else if(gap<-0.3)media.playbackRate=0.92;
         }
         state.waitingForBuffer=false;
@@ -3583,12 +3605,9 @@ html[data-reduce-transparency="true"] #dropZone .theater-volume-group .volume-tr
     const nowMs=performance.now();
     if(media.currentTime>(syncProgressTime||0)+.2){syncProgressTime=media.currentTime;syncProgressAt=nowMs;}
     const hardSeek=target=>{
-      const jump=target-media.currentTime;
-      // Small backward corrections are the snap between the live frame and
-      // the previous one. A real rewind is several seconds and still seeks.
-      if(jump<-0.35&&jump>=-4){media.playbackRate=0.9;return;}
-      pictureHoldOnSeek=Math.abs(jump)>1;
-      try{media.currentTime=clamp(target,0,media.duration);}catch{}
+      const before=media.currentTime;
+      pictureHoldOnSeek=Math.abs(target-before)>1;
+      if(!seekWithoutSnapBack(media, target)){pictureHoldOnSeek=false;return;}
       pictureHoldOnSeek=false;
       syncHardSeekAt=nowMs;
       syncProgressTime=media.currentTime;
@@ -8713,29 +8732,25 @@ html[data-reduce-transparency="true"] #dropZone .theater-volume-group .volume-tr
       selectRole('guest');
       el.joinInput.value=queryCode;
       const policy=mediaAutoplayPolicy();
-      // Media Engagement, a site Allow setting, or a browser that does not
-      // require a gesture: start unmuted, with no Join click and no prompt.
+      // The invitation always connects. Sound is attempted unmuted first.
+      // A browser that blocks autoplay gets a button that only unlocks
+      // sound; it must not leave the guest sitting unconnected.
       if(policy==='allowed'){
         state.guestAudibleGranted=true;
         ensureGuestAudioContext();
         primeGuestElement(media);
         primeGuestElement(ensureLiveCover());
-        autoJoinCode();
-        return;
+      }else{
+        primeGuestElement(media).then(ok=>{
+          if(ok){
+            state.guestAudibleGranted=true;
+            ensureGuestAudioContext();
+            primeGuestElement(state.liveCover||ensureLiveCover());
+            hideAudioUnlock();
+          }else if(!state.guestJoinGesture)offerJoinForSound();
+        });
       }
-      // Policy missing or restricted. Still try unmuted play() before
-      // asking for a click. NotAllowedError reveals Join; it does not mute.
-      primeGuestElement(media).then(ok=>{
-        if(state.guestJoinGesture||state.peer||state.source)return;
-        if(ok){
-          state.guestAudibleGranted=true;
-          ensureGuestAudioContext();
-          primeGuestElement(ensureLiveCover());
-          autoJoinCode();
-          return;
-        }
-        offerJoinForSound();
-      });
+      autoJoinCode();
     };
     const whenPeerReady=()=>{
       if(typeof window.Peer==='function')startInvitation();
@@ -8806,7 +8821,7 @@ html[data-reduce-transparency="true"] #dropZone .theater-volume-group .volume-tr
     });
   }
   window.MarmaladeAddonBridge={state,media,el,ensureAudioPlayback,
-    expectedHostTime,applyVolume,showStage,badge,syncSeekablePlayback,updateBufferDisplay,recoveryCheck,stopGuestAudioRelay,updateQualityHint,holdGuestPicture,armGuestPictureRelease,resumeGuestPlayback,armGuestElements:unlockGuestOutput,
+    expectedHostTime,applyVolume,showStage,badge,syncSeekablePlayback,updateBufferDisplay,recoveryCheck,stopGuestAudioRelay,updateQualityHint,holdGuestPicture,armGuestPictureRelease,resumeGuestPlayback,armGuestElements:unlockGuestOutput,showLiveDuringBuffer,seekWithoutSnapBack,
     chooseVideo:selectHostFile,chooseNativeStream,openMoviePicker,notify,
     pauseAndSeekGameFrame,stopGameVideo,setGameFrameMode,seekToTime:time=>{previousSeek={at:0,time:-1};commitSeek(time);}};
   // Offline app shell is optional; room signaling and WebRTC require connectivity.

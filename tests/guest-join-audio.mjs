@@ -168,14 +168,15 @@ async function scenario(policy, clickJoin) {
     const policyName = await guest.evaluate(() => navigator.getAutoplayPolicy?.('mediaelement') || 'missing');
     console.log(policy, 'getAutoplayPolicy', policyName);
     if (clickJoin) {
-      await guest.locator('#stageRetryJoin').waitFor({state: 'visible', timeout: 15000});
-      const before = await guest.evaluate(() => ({
-        open: !!window.MarmaladeAddonBridge.state.guestConn?.open,
-        source: window.MarmaladeAddonBridge.state.source || ''
-      }));
-      assert.equal(before.open, false, 'strict invite connected before the Join click');
-      assert.equal(before.source, '', 'strict invite started video before the Join click');
-      await guest.locator('#stageRetryJoin').click();
+      await guest.waitForFunction(() => {
+        const state = window.MarmaladeAddonBridge.state;
+        return state.connecting || state.guestConn?.open;
+      }, null, {timeout: 15000});
+      const unlock = guest.locator('#stageRetryJoin');
+      try {
+        await unlock.waitFor({state: 'visible', timeout: 8000});
+        await unlock.click();
+      } catch { /* audible autoplay already succeeded; no sound button */ }
     } else {
       await guest.waitForFunction(() => {
         const state = window.MarmaladeAddonBridge.state;

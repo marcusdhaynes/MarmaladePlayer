@@ -745,6 +745,10 @@
      const ms=new MediaSource();s.ms=ms;s.url=URL.createObjectURL(ms);
      const opened=new Promise((resolve,reject)=>{const timer=setTimeout(()=>reject(Error('MediaSource open timed out')),8000);ms.addEventListener('sourceopen',()=>{clearTimeout(timer);resolve();},{once:true});});
      s.attached=true;a.state.bufferedMode=true;a.state.waitingForBuffer=true;a.state.source='buffered-guest';
+     const shown=a.media.currentTime||0;
+     // Keep the live picture on top before the element is reloaded, so the
+     // visible clock does not jump when the file lands on an earlier keyframe.
+     if(a.state.guestLiveStream)a.showLiveDuringBuffer?.();
      a.holdGuestPicture?.();a.stopGuestAudioRelay(false);a.media.pause();a.media.srcObject=null;a.media.src=s.url;a.media.preload='auto';a.media.load();a.applyVolume();
      a.armGuestPictureRelease?.();
      a.showStage(true);a.badge('BUFFERED MOVIE');
@@ -755,7 +759,14 @@
      for(const data of initial){if(!current(s))return;await update(s.buffer,()=>s.buffer.appendBuffer(data));}
      if(!current(s))return;
      const at=position(s);
-     a.media.currentTime=at;
+     if(typeof a.seekWithoutSnapBack==='function'){
+       if(!a.seekWithoutSnapBack(a.media, at)&&shown>at+0.35&&shown-at<4){
+         try{a.media.currentTime=shown;}catch{}
+       }
+     }else{
+       const back=shown-at;
+       try{a.media.currentTime=(back>0.35&&back<4)?shown:at;}catch{}
+     }
      s.cursor=at+ahead(s.buffer.buffered,at);
      if(preflightPlayable(s.buffer.buffered,at,s.duration)){
        s.ready=true;send(s,{type:'buffered-file-active',id:s.offer.id,active:true});
