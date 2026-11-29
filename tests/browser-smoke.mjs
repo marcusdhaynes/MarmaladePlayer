@@ -419,15 +419,22 @@ try {
       status:200,contentType:'application/javascript',body:fakePeer}));
     await page.route('**/mediainfo.js@*', route=>route.fulfill({status:200,contentType:'application/javascript',body:'window.MediaInfo = async () => ({analyzeData:async()=>({media:{track:[]}})});'}));
     await page.goto('http://127.0.0.1:'+port+path,{waitUntil:'load'});
-    // Audible autoplay is blocked unless the browser already allows it.
-    // The invitation then waits for Join, and that click unlocks sound.
+    // An invitation connects on its own. Join is only the sound unlock, and
+    // it disappears as soon as the room is underway. Click it only when the
+    // guest is still waiting.
     if(path.includes('room=')){
       await page.waitForFunction(()=>{
+        const state=window.MarmaladeAddonBridge?.state;
         const join=document.querySelector('#stageRetryJoin');
         const active=document.querySelector('#joinActive');
-        return (join&&!join.hidden)||(active&&!active.hidden);
+        return !!(state?.connecting||state?.guestConn||state?.source||(active&&!active.hidden)||(join&&!join.hidden));
       },null,{timeout:8000});
-      if(await page.locator('#stageRetryJoin').isVisible())
+      const started=await page.evaluate(()=>{
+        const state=window.MarmaladeAddonBridge?.state;
+        const active=document.querySelector('#joinActive');
+        return !!(state?.connecting||state?.guestConn||state?.source||(active&&!active.hidden));
+      });
+      if(!started)
         await page.locator('#stageRetryJoin').click();
     }
     return {page,errors};
