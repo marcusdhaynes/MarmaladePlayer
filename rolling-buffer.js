@@ -9,7 +9,7 @@
  // One SCTP flow under loss and delay settles well below a 16 Mbit pipe.
  // Extra flows each carry their own window. A fast LAN never opens them.
  const delay=ms=>new Promise(resolve=>setTimeout(resolve,ms));
- const bridge=()=>root.MarmaladeAddonBridge;
+ const bridge=()=>root?.MarmaladeAddonBridge;
  const keys=new WeakMap(),hostChannels=new Set(),hostLaneInfo=new WeakMap();
  const MAX_LANES=8;
  let session=null,failedKey='',retryAt=0;
@@ -25,7 +25,10 @@
    const end=ahead(ranges,from);
    return !end||!ahead(ranges,to)||Math.abs(from+end-to-ahead(ranges,to))>.08;
  }
- function goal(time,duration){return Math.max(0,Math.min(TARGET+5,duration-time));}
+ function goal(time,duration){
+   const paused=bridge()?.state?.hostPlaying===false;
+   return Math.max(0,Math.min((paused?TARGET*2:TARGET)+5,duration-time));
+ }
  function playable(ranges,time,duration){return ahead(ranges,time)>=Math.min(LOW,goal(time,duration))-.05;}
  function validRange(offset,length,total){
    return Number.isSafeInteger(offset)&&Number.isSafeInteger(length)&&offset>=0&&length>0&&length<=BLOCK&&offset<total&&length<=total-offset;
@@ -219,7 +222,7 @@
    // The aggregate channel limit is unchanged; additional lanes are optional.
    if(hostChannels.size>=MAX_BULK_GUESTS){conn.close();return true;}
    hostLaneInfo.set(conn,{lane,entry});hostChannels.add(conn);
-   let busy=false,invalid=0,lastId=0,queue=[];
+   let busy=false,invalid=0,lastId=0,queue=[],serving=0,abortId=0;
    const window=createTransferWindow();
    const authorized=()=>conn.open&&hostChannels.has(conn)&&a.state.connections.get(conn.peer)===entry&&entry.conn.open&&(lane===0||!!primary())&&hostSource(a.state)===file&&offer()?.id===o.id;
    const reply=m=>{if(authorized())conn.send(m);};
@@ -228,7 +231,9 @@
      // is never copied into one ArrayBuffer, and each slice is droppable
      // as soon as the data channel has accepted it.
      armChannelBackpressure(conn);
+     serving=m.id;
      for(let pos=0;pos<m.length;){
+       if(abortId===m.id||!authorized())return false;
        if(!await waitTransferCapacity(conn,window,authorized,{now:()=>root?.performance?.now?.()??Date.now()}))return false;
        const count=Math.min(PART,m.length-pos);
        const readAt=m.offset+pos;
@@ -254,6 +259,8 @@
      // waiting out a 30s range timeout, so the refill after a channel
      // replacement never built a three-minute window.
      if(busy){
+       const far=Math.abs(m.offset-(queue[0]?.offset??m.offset))>BLOCK;
+       if(far){abortId=serving;queue.length=0;queue.push(m);lastId=m.id;return;}
        if(queue.length>=2){if(++invalid>=8)conn.close();return;}
        queue.push(m);lastId=m.id;return;
      }
@@ -360,7 +367,7 @@
    if(!current(s)||!channel?.open||!validRange(offset,length,s.offer.size))return Promise.reject(Error('Invalid or disconnected range'));
    return new Promise((resolve,reject)=>{
      const now=()=>root?.performance?.now?.()??Date.now();
-     const id=++s.sequence,req={bytes:new Uint8Array(length),received:0,resolve,reject,timer:0,started:now(),channel};
+     const id=++s.sequence,req={bytes:new Uint8Array(length),received:0,resolve,reject,timer:0,started:now(),channel,offset};
      s.lastTransferAt=req.started;
      req.arm=()=>{
        clearTimeout(req.timer);
@@ -449,30 +456,39 @@
    const channels=[...(s.aux?.values()||[])];s.aux?.clear();
    for(const c of channels){rejectChannelRequests(s,c);try{c.close();}catch{}}
  }
- async function chooseLanes(s){
+ function linkRttMs(){
+   const st=bridge()?.state;
+   const samples=[st?.localClockBestRtt,st?.observedRtt].filter(n=>Number.isFinite(n)&&n>=0&&n<30000);
+   return samples.length?Math.min(...samples):null;
+ }
+ function parallelLaneCount(s){
+   const rtt=linkRttMs();
+   // A 200 ms+ path cannot fill a 1080p file through one 16 KB flow.
+   // Six ordered channels share the window; a fast LAN stays on one.
+   if(rtt!=null&&rtt>=180)return 6;
+   if(s?.goodputBps>0&&s.goodputBps<12e6)return 6;
+   return 1;
+ }
+ async function ensureParallelLanes(s){
    const now=Date.now();
+   if(!current(s)||s.reconnecting||!s.conn?.open)return;
+   const cap=Math.min(MAX_LANES,parallelLaneCount(s),Number(s.offer.parallelRanges)||1);
+   if(cap<2||now<(s.nextLaneAttempt||0))return;
+   if(s.laneSetup)return;
+   s.nextLaneAttempt=now+4000;
+   const primary=s.conn;
+   s.laneSetup=(async()=>{
+     await Promise.all(Array.from({length:cap-1},(_,index)=>openChannel(s,index+1).catch(()=>{
+       if(s.conn!==primary)return;
+       const lane=index+1,c=s.aux?.get(lane);
+       s.aux?.delete(lane);
+       if(c){rejectChannelRequests(s,c);try{c.close();}catch{}}
+     })));
+   })().finally(()=>{s.laneSetup=null;});
+ }
+ async function chooseLanes(s){
    if(!current(s)||s.reconnecting||!s.conn?.open)return [s.conn];
-   const cap=Math.min(MAX_LANES,Number(s.offer.parallelRanges)||1);
-   // Only use extra transport paths after measuring a slow primary path.
-   // Healthy LAN transfers retain the ordinary single-channel protocol.
-   if(cap>1&&s.receivedBytes>=256*1024&&s.goodputBps>0&&s.goodputBps<8e6&&now>=(s.nextLaneAttempt||0)){
-     s.nextLaneAttempt=now+4000;
-     // Setup must not block the primary range or accumulate duplicate opens.
-     if(!s.laneSetup){
-       const primary=s.conn;
-       s.laneSetup=(async()=>{
-         for(let lane=1;lane<cap;lane++){
-           if(!current(s)||s.reconnecting||s.conn!==primary)break;
-           if(s.aux?.get(lane)?.open)continue;
-           try{await openChannel(s,lane);}catch{
-             if(s.conn!==primary)break;
-             const c=s.aux?.get(lane);s.aux?.delete(lane);
-             if(c){rejectChannelRequests(s,c);try{c.close();}catch{}}
-           }
-         }
-       })().finally(()=>{s.laneSetup=null;});
-     }
-   }
+   await ensureParallelLanes(s);
    return [s.conn,...(s.aux?.values()||[])].filter(c=>c?.open);
  }
  function fetchBlock(s,offset,length){
@@ -556,24 +572,77 @@
      try{fn();}catch(e){clear();reject(e);}
    });
  }
+ function timeByte(s,time){
+   const size=s.offer?.size||0,duration=s.duration||0;
+   if(!(size>0)||!(duration>0))return 0;
+   return Math.max(0,Math.min(size-1,Math.floor(Math.max(0,time)/duration*size)));
+ }
  function evictStaleCache(s){
    const duration=s.duration||0,size=s.offer?.size||0;
    if(!(duration>1)||!(size>0)||!s.cache?.size)return;
-   const playByte=Math.floor(Math.max(0,position(s))/duration*size);
-   const keepFrom=Math.max(0,playByte-Math.floor(30/duration*size));
+   const playByte=timeByte(s,position(s));
+   const keepFrom=Math.max(0,playByte-Math.floor(45/duration*size));
    for(const key of [...s.cache.keys()]){
      if(key+BLOCK<keepFrom){
        const evicted=s.cache.get(key);
        s.cacheBytes-=evicted?.length||0;
        s.cache.delete(key);
+       if(evicted&&s.disk)void s.disk.put(key,evicted);
      }
    }
+ }
+ function cancelFarReads(s,time){
+   const focus=timeByte(s,time);
+   for(const [id,req] of s.requests){
+     if(Math.abs((req.offset||0)-focus)<=2*BLOCK)continue;
+     clearTimeout(req.timer);s.requests.delete(id);
+     const error=Error('Seek superseded');error.code='SEEK';
+     req.reject(error);
+   }
+   if(s.inflight){
+     for(const key of [...s.inflight.keys()])if(Math.abs(key-focus)>2*BLOCK)s.inflight.delete(key);
+   }
+ }
+ async function warmIdle(s){
+   if(!current(s)||s.warming||!s.offer)return;
+   const playing=bridge()?.state?.hostPlaying!==false;
+   const time=position(s);
+   const cushion=ahead(s.buffer?.buffered,time);
+   if(playing&&cushion<20)return;
+   if(!playing&&cushion<6)return;
+   s.warming=true;
+   try{
+     const targets=[time-30,time-10,time+10,time+30];
+     if(!playing)targets.push(time+120,time+300,time+600);
+     const chapters=bridge()?.state?.chapterStarts;
+     if(Array.isArray(chapters)){
+       for(const start of chapters){
+         if(Math.abs(start-time)>8&&Math.abs(start-time)<900)targets.push(start);
+       }
+     }
+     for(const target of targets){
+       if(!current(s)||target<1||target>=s.duration-1)continue;
+       const start=Math.floor(timeByte(s,target)/BLOCK)*BLOCK;
+       if(s.cache.has(start)||s.inflight?.has(start))continue;
+       const expected=Math.min(BLOCK,s.offer.size-start);
+       const cached=await s.disk?.get(start);
+       if(cached?.length===expected)continue;
+       const bytes=new Uint8Array(await fetchBlock(s,start,expected));
+       if(!current(s))return;
+       if(s.disk)await s.disk.put(start,bytes);
+       else if(!s.cache.has(start)&&s.cacheBytes+bytes.length<=CACHE_LIMIT){
+         s.cache.set(start,bytes);s.cacheBytes+=bytes.length;
+       }
+     }
+   }catch{}
+   finally{s.warming=false;}
  }
  async function prune(s,time,aggressive=false){
    const ranges=s.buffer.buffered,remove=[];
    // Keep about 30s behind the playhead and one target window ahead.
    // A few extra seconds absorb a keyframe that starts just inside the window.
-   const back=Math.max(0,time-(aggressive?2:30)),end=time+TARGET+8;
+   const paused=bridge()?.state?.hostPlaying===false;
+   const back=Math.max(0,time-(aggressive?2:paused?90:45)),end=time+(paused?TARGET*2:TARGET)+8;
    for(let i=0;i<ranges.length;i++){
      const a=ranges.start(i),b=ranges.end(i);
      if(a<back-.5)remove.push([a,Math.min(b,back)]);
@@ -595,10 +664,13 @@
     if(s.capacity<TARGET+5&&Date.now()>=(s.quotaRetryAt||0)){
       s.capacity=Math.min(TARGET+5,Math.max(LOW,s.capacity+5));s.quotaRetryAt=Date.now()+QUOTA_RETRY_MS;
     }
+    if(a.state.hostPlaying===false)s.capacity=Math.max(s.capacity,Math.min(TARGET*2+5,goal(time,s.duration)));
     const wanted=Math.min(s.capacity,goal(time,s.duration));
-   if(available>=wanted-.15){kick(s,200);return;}
+   if(available>=wanted-.15){void warmIdle(s);kick(s,200);return;}
    s.running=true;
    try{
+     if(s.seenRevision!=null&&s.seenRevision!==a.state.hostSyncVersion)cancelFarReads(s,time);
+     s.seenRevision=a.state.hostSyncVersion;
      await prune(s,time);
      if(!current(s))return;
      // A seek outside the downloaded window starts at the new playhead;
@@ -644,7 +716,7 @@
      }
      if(chunk?.finished&&ahead(s.buffer.buffered,latest)<wanted-.5)s.cursor=null;
      kick(s,chunk?.data?.byteLength?0:300);
-   }catch(e){if(current(s)){if(s.reconnecting||!s.conn?.open){s.cursor=null;void reconnect(s);}else stop(true,e.message);}}
+   }catch(e){if(current(s)){if(e?.code==='SEEK'){s.cursor=null;kick(s);}else if(s.reconnecting||!s.conn?.open){s.cursor=null;void reconnect(s);}else stop(true,e.message);}}
    finally{s.running=false;}
  }
  async function openChannel(s,lane=0){
@@ -701,7 +773,7 @@
  function preflightPlayable(ranges,time,duration){
    // More runway than the ordinary 3-second resume floor prevents
    // repeated source changes as soon as the first playable chunk arrives.
-   return ahead(ranges,time)>=Math.max(0,Math.min(8,duration-time)-.05);
+   return ahead(ranges,time)>=Math.max(0,Math.min(3,duration-time)-.05);
  }
  async function prepareInitialBuffer(s,mime,header){
    const v=document.createElement('video');
@@ -750,9 +822,13 @@
    session=s;
    try{
      // Optional storage must never delay room playback or connection setup.
-     void openDiskCache(root).then(disk=>{if(current(s))s.disk=disk;else void disk?.close();}).catch(()=>{});
+     void openDiskCache(root,256*BLOCK).then(disk=>{if(current(s))s.disk=disk;else void disk?.close();}).catch(()=>{});
      await openChannel(s);
      if(!current(s))return;
+     if(parallelLaneCount(s)>1){
+       await ensureParallelLanes(s);
+       if(s.laneSetup)await Promise.race([s.laneSetup,delay(4000)]);
+     }
      const module=await import('./vendor/libav-wasm/index.js');
      const base=new URL('./vendor/libav-wasm/',document.baseURI).href;
      let header=null,lastError;

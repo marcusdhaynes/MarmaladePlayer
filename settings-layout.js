@@ -284,6 +284,12 @@
    window.dispatchEvent(new Event('marmalade:room-privacy-changed'));
  });
  pages.get('party').querySelector('.settings-stack').append(privacy);
+ const resumeRow=document.createElement('label');resumeRow.className='settings-row settings-toggle-row';
+ resumeRow.innerHTML='<span>Resume Where I Left Off <small>Start the same movie at the saved position.</small></span><input type="checkbox" id="resumePlayback" aria-label="Resume where I left off">';
+ const resumePlayback=resumeRow.querySelector('input');
+ try{resumePlayback.checked=localStorage.getItem('marmalade:resume-playback')!=='false';}catch{resumePlayback.checked=true;}
+ resumePlayback.addEventListener('change',()=>{try{localStorage.setItem('marmalade:resume-playback',String(resumePlayback.checked));}catch{}});
+ pages.get('party').querySelector('.settings-stack').append(resumeRow);
  const clearRoom=document.createElement('button');clearRoom.type='button';clearRoom.id='forgetLastRoom';clearRoom.className='settings-action-row';clearRoom.textContent='Forget Last Room';
  clearRoom.addEventListener('click',()=>{
   try{localStorage.removeItem('marmalade:last-joined-room-code');window.dispatchEvent(new Event('marmalade:room-privacy-changed'));window.MarmaladeAddonBridge?.notify('Saved invitation cleared.');}catch{window.MarmaladeAddonBridge?.notify('Could not clear saved invitation.');}

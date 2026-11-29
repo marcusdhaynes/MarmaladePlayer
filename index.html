@@ -1608,8 +1608,16 @@ html[data-reduce-transparency="true"] .guest-welcome-card{background:var(--surfa
         // are returned to the browsers.
         const config=await fetch(new URL('relay-config.json',document.baseURI),{cache:'no-store',signal:AbortSignal.timeout(2200)});
         if(config.ok){
-          const {credentialEndpoint}=await config.json();
-          if(credentialEndpoint){
+          const {credentialEndpoint,iceServers:configured}=await config.json();
+          if(Array.isArray(configured)&&configured.length){
+            managedRelayServers=configured.flatMap(row=>{
+              const urls=(Array.isArray(row.urls)?row.urls:[row.urls]).filter(validTurnUrl);
+              return urls.length&&typeof row.username==='string'&&typeof row.credential==='string'&&row.username&&row.credential?[{urls,username:row.username,credential:row.credential}]:[];
+            });
+            managedLoaded=managedRelayServers.length>0;
+            if(managedLoaded)managedRelayExpires=Date.now()+10*60*1000;
+          }
+          if(!managedLoaded&&credentialEndpoint){
             const url=new URL(credentialEndpoint,document.baseURI);
             if(url.protocol==='https:'){
               const response=await fetch(url,{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({application:'marmaladeum'}),cache:'no-store',signal:AbortSignal.timeout(5000)});
@@ -2041,12 +2049,19 @@ html[data-reduce-transparency="true"] .guest-welcome-card{background:var(--surfa
     $('chapterList').replaceChildren();$('timelineChapterMarkers').replaceChildren();
     for(const id of ['chapterPrevious','chapterNext','chapterImport','chapterClear'])$(id).disabled=true;
   }
+  function resumeEnabled(){
+    return localPreference('resume-playback','true')!=='false';
+  }
+  function fileProgressKey(file){
+    return 'file:'+String(file.name||'').toLowerCase()+'|'+file.size+'|'+(file.lastModified||0);
+  }
   function progressKeys(){
     if(state.role==='host'&&state.source==='native'&&state.nativeMediaKey)
       return ['library:'+state.nativeMediaKey];
     if(state.role==='host'&&state.source==='file'&&state.file){
       const file=state.file;
-      return ['file:'+file.name.toLowerCase()+'|'+file.size,
+      return [fileProgressKey(file),
+        'file:'+file.name.toLowerCase()+'|'+file.size,
         state.localFingerprint?'hash:'+state.localFingerprint:null].filter(Boolean);
     }
     if(state.role==='guest'&&state.remoteFingerprint){
@@ -2233,9 +2248,9 @@ html[data-reduce-transparency="true"] .guest-welcome-card{background:var(--surfa
   }
   function restoreWatchPosition(){
     if(state.gameFrameMode)return;
+    if(!resumeEnabled()){state.resumeChecked=true;return;}
     if(state.role!=='host'||!['file','native','hosted'].includes(state.source)||
       state.resumeChecked||!Number.isFinite(stableMovieDuration())||stableMovieDuration()<=0)return;
-    if(media.currentTime>2||!media.paused){state.resumeChecked=true;return;}
     const record=progressKeys().map(key=>watchProgress[key])
       .filter(value=>value&&Number.isFinite(value.time)&&Number.isFinite(value.updated))
       .sort((a,b)=>b.updated-a.updated)[0];
@@ -2245,9 +2260,13 @@ html[data-reduce-transparency="true"] .guest-welcome-card{background:var(--surfa
     const duration=stableMovieDuration();
     if(Math.abs(record.duration-duration)>Math.max(3,duration*.005))return;
     const point=record.time;
-    if(point<5||point>=Math.max(duration-30,duration*.98))return;
+    if(point<1||point>=Math.max(duration-30,duration*.98))return;
+    // A room restore or an early play() can leave the element at 0. Put the
+    // saved position back, and keep it there if a later reset lands on 0.
     try{
       media.currentTime=Math.min(point,duration-3);
+      state.resumeHoldPoint=media.currentTime;
+      state.resumeHoldUntil=performance.now()+5000;
       notify('Resumed '+el.fileName.textContent+' at '+timeString(point)+'.');
       void restoreSavedSubtitle();
     }catch{}
@@ -2860,6 +2879,9 @@ html[data-reduce-transparency="true"] .guest-welcome-card{background:var(--surfa
       playbackRate: media.playbackRate||1, advancing: hostMediaAdvancing(),
       duration: ['file','native','hosted'].includes(state.source) && Number.isFinite(stableMovieDuration()) ? stableMovieDuration() : 0,
       live: state.broadcasting || state.source === 'hosted', sourceHeight: sourceHeight(), sourceWidth: media.videoWidth || 0,
+      hostOutgoingBitrate: state.hostLink?.outgoing||0, hostUploadBitrate: state.hostLink?.upload||0,
+      hostQualityLimit: state.hostLink?.limit||'',
+      chapterStarts: chapterRows.slice(0, 24).map(row => Number(row.start)).filter(n => Number.isFinite(n) && n > 1),
       revision: state.transportRevision, fingerprint: state.localFingerprint,
       sentAt: performance.now(), seq: ++state.localSnapshotSequence,
       mediaKind: state.source === 'native' ? 'file' : state.source === 'hosted' ? 'hosted' : state.source,
@@ -2870,7 +2892,7 @@ html[data-reduce-transparency="true"] .guest-welcome-card{background:var(--surfa
       ackPeer: state.lastTransportAck?.peer || '', ackId: state.lastTransportAck?.id || 0 };
   }
   function syncState() {
-    if(state.role!=='host'||!state.peer)return;
+    if(state.role!=='host'||!state.peer||state.hostScrubTimer)return;
     const now=performance.now();
     if(state.hostMonitorRequested)updateHostMonitor();
     let complete=null;
@@ -2933,8 +2955,24 @@ html[data-reduce-transparency="true"] .guest-welcome-card{background:var(--surfa
     if (action === 'play') void media.play().catch(() => notify('Playback blocked. Tap play again.'));
     if (action === 'pause') media.pause();
     if (action === 'seek' && Number.isFinite(Number(value))) {
-      media.currentTime = Math.min(stableMovieDuration() || 0, Math.max(0, Number(value)));
-      issueKeyframe();
+      const point=Math.min(stableMovieDuration() || 0, Math.max(0, Number(value)));
+      media.currentTime=point;
+      state.pendingScrub=point;
+      state.seeking=true;
+      clearTimeout(state.hostScrubTimer);
+      // Rapid scrubs publish only the resting position, so guests fetch that
+      // range once instead of chasing every intermediate frame.
+      state.hostScrubTimer=setTimeout(()=>{
+        state.hostScrubTimer=0;
+        state.seeking=false;
+        issueKeyframe();
+        state.transportRevision++;
+        state.lastTransportAck=commandPeer&&Number.isSafeInteger(commandId)?{peer:commandPeer,id:commandId}:null;
+        updateTransport();
+        syncState();
+      },320);
+      updateTransport();
+      return;
     }
     if (action === 'skip' && Number.isFinite(Number(value))) {
       media.currentTime = Math.min(stableMovieDuration() || 0, Math.max(0, media.currentTime + Math.max(-60, Math.min(60, Number(value)))));
@@ -3526,8 +3564,49 @@ html[data-reduce-transparency="true"] .guest-welcome-card{background:var(--surfa
   // The file window can run out a few seconds after the switch on a relay.
   // Pausing there leaves a frozen frame while the host clock runs away.
   // Keep the MediaSource on the main element and play the live track on top.
+  function liveBridgeBlurry(){
+    const cover=state.liveCover;
+    const height=(cover?.videoHeight)||(state.source==='remote'?media.videoHeight:0)||0;
+    const bitrate=state.guestInboundBitrate||0;
+    if(height>=720&&(bitrate===0||bitrate>=900000))return false;
+    if(height>0&&height<720)return true;
+    if(bitrate>0&&bitrate<700000)return true;
+    return false;
+  }
+  function ensureSharpening(){
+    let node=document.getElementById('guestSharpening');
+    if(node)return node;
+    node=document.createElement('div');
+    node.id='guestSharpening';
+    node.hidden=true;
+    node.setAttribute('role','status');
+    node.textContent='Sharpening…';
+    node.style.cssText='position:absolute;left:50%;top:58%;transform:translate(-50%,-50%);z-index:8;padding:8px 14px;border-radius:999px;background:rgba(16,16,20,.78);color:var(--text,#f8f4ed);border:1px solid rgba(255,255,255,.16);font-size:13px;letter-spacing:.08em;text-transform:uppercase;pointer-events:none;';
+    el.stage.append(node);
+    return node;
+  }
+  function hideSharpening(){
+    const node=document.getElementById('guestSharpening');
+    if(node)node.hidden=true;
+    state.sharpening=false;
+  }
   function showLiveDuringBuffer(){
     if(!liveStandbyReady())return false;
+    if(liveBridgeBlurry()){
+      const hold=ensureSharpening();
+      hold.hidden=false;
+      const cover=state.liveCover;
+      if(cover){
+        if(cover.videoHeight>=720){cover.hidden=false;try{cover.pause();}catch{}}
+        else{try{cover.pause();}catch{}cover.hidden=true;}
+      }
+      if(!media.paused)media.pause();
+      state.bufferShowingLive=true;
+      state.waitingForBuffer=false;
+      state.sharpening=true;
+      return true;
+    }
+    hideSharpening();
     const cover=ensureLiveCover();
     if(cover.srcObject!==state.guestLiveStream)cover.srcObject=state.guestLiveStream;
     cover.hidden=false;
@@ -3551,6 +3630,7 @@ html[data-reduce-transparency="true"] .guest-welcome-card{background:var(--surfa
     const cover=state.liveCover;
     if(cover){cover.pause();cover.hidden=true;}
     state.bufferShowingLive=false;
+    hideSharpening();
   }
   function ensureAudioUnlock(){
     let button=document.getElementById('guestAudioUnlock');
@@ -3808,7 +3888,7 @@ html[data-reduce-transparency="true"] .guest-welcome-card{background:var(--surfa
       // file. A host relocate, including a real rewind, is several seconds
       // and has to land once that spot is playable.
       const relocate=gap>0.8||gap<-4;
-      if((relocate&&ahead>=3)||ahead>=12){
+      if(ahead>=3){
         hideLiveDuringBuffer();
         if(Number.isFinite(at)){
           if(relocate)seekWithoutSnapBack(media, at);
@@ -4322,7 +4402,10 @@ html[data-reduce-transparency="true"] .guest-welcome-card{background:var(--surfa
     if(state.lastOpenedHandle)void saveHostHandle(state.lastOpenedHandle);
     const saved=readHostSession();
     if(!(saved&&file.name===saved.name&&Number(file.size)===Number(saved.size)))state.hostSessionSeek=null;
-    else if(!Number.isFinite(state.hostSessionSeek))state.hostSessionSeek=Number(saved.currentTime)||0;
+    else if(!Number.isFinite(state.hostSessionSeek)){
+      const point=Number(saved.currentTime)||0;
+      state.hostSessionSeek=point>=1?point:null;
+    }
     chooseVideo(file);
     updateRoomPanel();
   }
@@ -4997,6 +5080,10 @@ html[data-reduce-transparency="true"] .guest-welcome-card{background:var(--surfa
           void tuneGuest(entry);
         }
       }
+      const sent=outbound.bytesSent||0;
+      const upload=previous&&secs?Math.max(0,(sent-(entry.previousBytesSent||0))*8/secs):0;
+      entry.previousBytesSent=sent;
+      state.hostLink={outgoing:outgoingCapacity||0,upload,limit:outbound.qualityLimitationReason||'none'};
       const report={
         type:'encoder-diagnostics',fps:fps||outbound.framesPerSecond||0,
         width:outbound.frameWidth||0,height:outbound.frameHeight||0,
@@ -5005,6 +5092,7 @@ html[data-reduce-transparency="true"] .guest-welcome-card{background:var(--surfa
         encoder:String(outbound.encoderImplementation||'unknown').slice(0,72),
         headroomFactor:entry.highHeadroomFactor||1,
         outgoingCapacity,
+        upload,
         motionRescue:!!entry.motionRescue
       };
       send(entry.conn,report);
@@ -5159,7 +5247,18 @@ html[data-reduce-transparency="true"] .guest-welcome-card{background:var(--surfa
       // A healthy link keeps the selected resolution. A full link must drop
       // resolution and keep frames moving; holding 1080p there block-pixelates
       // and then freezes. motionRescue is the same choice after encoder stalls.
-      params.degradationPreference = relieve ? 'maintain-framerate' : 'maintain-resolution';
+      // Keep the live bridge sharp. A far link that cannot hold that
+      // resolution is hidden until the original file is ready.
+      params.degradationPreference = 'maintain-resolution';
+      try{
+        const caps=RTCRtpSender.getCapabilities?.('video');
+        const transceiver=pc.getTransceivers?.().find(item=>item.sender===sender);
+        if(caps&&transceiver?.setCodecPreferences){
+          const rank=codec=>/H264/i.test(codec.mimeType)?0:/VP9/i.test(codec.mimeType)?1:2;
+          const codecs=caps.codecs.filter(codec=>/^video\//i.test(codec.mimeType)).sort((a,b)=>rank(a)-rank(b));
+          if(codecs.length)transceiver.setCodecPreferences(codecs);
+        }
+      }catch{}
       let scalingSupported=true,applied=false;
       try {
         await sender.setParameters(params);applied=true;
@@ -5174,7 +5273,7 @@ html[data-reduce-transparency="true"] .guest-welcome-card{background:var(--surfa
             compatible.encodings[0].maxBitrate=bitrate;
             compatible.encodings[0].maxFramerate=captureFpsCeiling;
             compatible.encodings[0].scaleResolutionDownBy=scale;
-            compatible.degradationPreference=relieve?'maintain-framerate':'maintain-resolution';
+            compatible.degradationPreference='maintain-resolution';
             await sender.setParameters(compatible);
             applied=true;
           } catch { /* Existing capture-size fallback below. */ }
@@ -5799,6 +5898,9 @@ html[data-reduce-transparency="true"] .guest-welcome-card{background:var(--surfa
         state.lastAcceptedRevision = Math.max(state.lastAcceptedRevision,data.revision);
         if (data.revision > state.hostSyncVersion) state.hostSyncVersion = data.revision;
       }
+      if (Array.isArray(data.chapterStarts)) {
+        state.chapterStarts = data.chapterStarts.filter(n => typeof n === 'number' && n > 1 && n < 1e7).slice(0, 24);
+      }
       if (typeof data.playing === 'boolean') state.hostPlaying = data.playing;
       if (typeof data.advancing === 'boolean') state.hostClockAdvancing = data.advancing;
       if (Number.isFinite(data.playbackRate) && data.playbackRate >= 0 && data.playbackRate <= 4)
@@ -6083,8 +6185,10 @@ html[data-reduce-transparency="true"] .guest-welcome-card{background:var(--surfa
             limit:String(data.limit||'unknown').slice(0,36),
             encodeMs:Math.max(0,data.encodeMs||0),
             headroomFactor:Math.max(1,Math.min(2,data.headroomFactor||1)),
-            outgoingCapacity:Math.max(0,data.outgoingCapacity||0)
+            outgoingCapacity:Math.max(0,data.outgoingCapacity||0),
+            upload:Math.max(0,data.upload||0)
           };
+          state.hostLink=state.highEncoderStats;
           updateDiagnostics();
         }
         if(data.type==='picture-probe' && Number.isFinite(data.brightness) &&
@@ -6292,12 +6396,14 @@ html[data-reduce-transparency="true"] .guest-welcome-card{background:var(--surfa
   }
   function applyHostSessionPosition(){
     const point=state.hostSessionSeek;
-    if(!Number.isFinite(point)||state.role!=='host')return false;
+    state.hostSessionSeek=null;
+    if(!resumeEnabled()||!Number.isFinite(point)||point<1||state.role!=='host')return false;
     const duration=stableMovieDuration();
     if(!(duration>0))return false;
-    try{media.currentTime=Math.min(Math.max(0,point),Math.max(0,duration-0.25));}catch{return false;}
+    try{media.currentTime=Math.min(point,Math.max(0,duration-0.25));}catch{return false;}
     state.resumeChecked=true;
-    state.hostSessionSeek=null;
+    state.resumeHoldPoint=media.currentTime;
+    state.resumeHoldUntil=performance.now()+5000;
     if(state.roomWantsPlay&&media.paused)void media.play().catch(()=>{});
     return true;
   }
@@ -6390,6 +6496,7 @@ html[data-reduce-transparency="true"] .guest-welcome-card{background:var(--surfa
       const stall = sample.frames > 0 && received > 10 && decodeFps < 5 ? 1 : 0;
        const incomingBitrate = 8 * Math.max(0, sample.bytes - (prev.bytes || 0)) / elapsed;
        state.bitrateEstimate = incomingBitrate;
+       state.guestInboundBitrate = incomingBitrate;
        const poor = frozen > 0 || stall || (decodeFps < 20 && received > 10) ||
          lost / Math.max(1, lost + received) > 0.04;
       const jitterFrames = sample.jitterFrames - prev.jitterFrames;
@@ -9049,6 +9156,11 @@ html[data-reduce-transparency="true"] .guest-welcome-card{background:var(--surfa
     updateRoomPanel();
     notify('This browser cannot decode that format. Try “Share a video-player window”.');
   });
+  media.addEventListener('timeupdate',()=>{
+    if(!state.resumeHoldUntil||performance.now()>state.resumeHoldUntil)return;
+    if(!(state.resumeHoldPoint>=1)||media.currentTime>=1)return;
+    try{media.currentTime=state.resumeHoldPoint;}catch{}
+  });
   for (const event of ['play', 'pause', 'seeked', 'ended']) media.addEventListener(event, () => {
     if(state.role==='host'){
       if(event==='play'){
@@ -9115,7 +9227,71 @@ html[data-reduce-transparency="true"] .guest-welcome-card{background:var(--surfa
       recoveryCheck();
       if(state.bufferedMode || state.localVerified)void syncSeekablePlayback();
     }
+    void refreshLinkReadout();
   },1200);
+  async function refreshLinkReadout(){
+    const view=document.getElementById('roomLinkReadout');
+    if(!view)return;
+    const pc=(state.role==='host'
+      ?[...state.connections.values()].find(entry=>entry.call)?.call
+      :state.guestCall)?.peerConnection;
+    let candidate='—',relay='direct',rtt='—',throughput='—';
+    if(pc?.getStats){
+      try{
+        const stats=await pc.getStats();
+        let pair=null;
+        stats.forEach(item=>{
+          if(item.type==='candidate-pair'&&item.state==='succeeded'&&(item.nominated||item.selected))pair=item;
+        });
+        if(pair){
+          let remote=null;
+          stats.forEach(item=>{if(item.id===pair.remoteCandidateId)remote=item;});
+          candidate=remote?.candidateType||'—';
+          relay=candidate==='relay'?(remote?.address||remote?.url||'relay'):'direct';
+          if(Number.isFinite(pair.currentRoundTripTime)){
+            state.observedRtt=Math.round(pair.currentRoundTripTime*1000);
+            rtt=state.observedRtt+' ms';
+          }
+          const bytes=(pair.bytesReceived||0)+(pair.bytesSent||0);
+          const now=performance.now();
+          if(state.linkBytes&&now>state.linkBytes.at){
+            throughput=(((bytes-state.linkBytes.bytes)*8000)/(now-state.linkBytes.at)/1e6).toFixed(2)+' Mbps';
+          }
+          state.linkBytes={at:now,bytes};
+          if(state.role==='guest'){
+            let inbound=null;
+            stats.forEach(item=>{
+              if(item.type==='inbound-rtp'&&!item.isRemote&&(item.kind==='video'||item.mediaType==='video'))inbound=item;
+            });
+            const prev=state.linkVideoBytes;
+            if(inbound&&prev&&now>prev.at)state.guestInboundBitrate=Math.max(0,(inbound.bytesReceived-prev.bytes)*8/((now-prev.at)/1000));
+            if(inbound)state.linkVideoBytes={at:now,bytes:inbound.bytesReceived||0};
+          }
+        }
+      }catch{}
+    }
+    const path=state.role==='guest'
+      ?(state.sharpening?'sharpening':state.source==='buffered-guest'&&!state.bufferShowingLive?'file stream':state.bufferShowingLive||state.source==='remote'?'live bridge':'waiting')
+      :(state.broadcasting?'hosting':'local');
+    const shown=state.bufferShowingLive&&state.liveCover&&!state.liveCover.hidden?state.liveCover:media;
+    const height=shown?.videoHeight||0;
+    const ahead=state.role==='guest'?window.MarmaladeRollingBuffer?.aheadOfHost?.()||0:0;
+    const outgoing=state.highEncoderStats?.outgoingCapacity||state.hostLink?.outgoing||0;
+    const upload=state.highEncoderStats?.upload||state.hostLink?.upload||0;
+    const limit=state.highEncoderStats?.limit||state.hostLink?.limit||'—';
+    const kbps=n=>n?Math.round(n/1000)+' kbps':'—';
+    view.textContent=[
+      'path '+path,
+      'candidate '+candidate+(relay!=='direct'?' via '+relay:''),
+      'rtt '+rtt,
+      'throughput '+throughput,
+      'buffer '+(ahead?ahead.toFixed(1)+' s':'—'),
+      'decoded '+(height?height+'p':'—'),
+      'host outgoing '+kbps(outgoing),
+      'limit '+limit,
+      'upload '+kbps(upload)
+    ].join('\n');
+  }
   document.addEventListener('visibilitychange',()=>{
     if(document.visibilityState==='visible')hostTabForeground();
     else persistHostSession();
