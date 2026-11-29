@@ -3359,15 +3359,16 @@ body.native-pip-active.floating-overlay-active .stage.pip-interactive .subtitle-
     if (state.role !== 'guest' || !(state.localVerified || state.bufferedMode) || !Number.isFinite(media.duration) || !media.duration) return;
     if(state.bufferShowingLive){
       const ahead=window.MarmaladeRollingBuffer?.aheadOfHost?.()||0;
-      if(ahead>=12){
+      const at=window.MarmaladeRollingBuffer?.hostPosition?.();
+      const gap=Number.isFinite(at)?at-media.currentTime:0;
+      // A couple of seconds early is the snap between the live frame and the
+      // file. A host relocate, including a real rewind, is several seconds
+      // and has to land once that spot is playable.
+      const relocate=gap>0.8||gap<-4;
+      if((relocate&&ahead>=3)||ahead>=12){
         hideLiveDuringBuffer();
-        const at=window.MarmaladeRollingBuffer?.hostPosition?.();
-        // Never rewind the file to match the host. A backward seek is the
-        // snap the guest just reported. Slow down if we are early; jump only
-        // forward, and only when the gap is real.
         if(Number.isFinite(at)){
-          const gap=at-media.currentTime;
-          if(gap>0.8){try{media.currentTime=at;}catch{}}
+          if(relocate){try{media.currentTime=at;media.playbackRate=1;}catch{}}
           else if(gap<-0.3)media.playbackRate=0.92;
         }
         state.waitingForBuffer=false;
@@ -3382,7 +3383,9 @@ body.native-pip-active.floating-overlay-active .stage.pip-interactive .subtitle-
     if(media.currentTime>(syncProgressTime||0)+.2){syncProgressTime=media.currentTime;syncProgressAt=nowMs;}
     const hardSeek=target=>{
       const jump=target-media.currentTime;
-      if(jump<-0.35&&!(revisionChanged&&jump<-1.5)){media.playbackRate=0.9;return;}
+      // Small backward corrections are the snap between the live frame and
+      // the previous one. A real rewind is several seconds and still seeks.
+      if(jump<-0.35&&jump>=-4){media.playbackRate=0.9;return;}
       pictureHoldOnSeek=Math.abs(jump)>1;
       try{media.currentTime=clamp(target,0,media.duration);}catch{}
       pictureHoldOnSeek=false;
@@ -4461,15 +4464,6 @@ body.native-pip-active.floating-overlay-active .stage.pip-interactive .subtitle-
         const pressure=loss>.015||networkLimited||blocky;
         const transferPressure=loss>.03;
         entry.liveTransferHealth={at:now,pressure:transferPressure,healthy:!transferPressure,local:Number.isFinite(rtt)&&rtt<.05};
-        // While the guest is watching the original file on a delayed link,
-        // the live encode is only a standby. Leave it at 2 Mbps so the file
-        // can build its window. The picture they are watching is the file.
-        const standbyCap=entry.bufferedFile&&!entry.watchingLive&&Number.isFinite(rtt)&&rtt>.04?2000000:0;
-        if((entry.standbyBitrateCap||0)!==standbyCap&&(standbyCap===0||levelForGuest(entry).bitrate>standbyCap)){
-          entry.standbyBitrateCap=standbyCap;
-          entry.applied='';
-          void tuneGuest(entry);
-        }
         const roomBelow=LEVELS.filter(level=>level.height<height).length;
         if(pressure){
           entry.clearQualityWindows=0;
@@ -4675,11 +4669,9 @@ body.native-pip-active.floating-overlay-active .stage.pip-interactive .subtitle-
       ? getHighVideoTrack(current.height,!!(entry.compatCanvas||entry.captureRescue))
       : entry.compatCanvas ? getCompatCanvasTrack(sending.height) : state.outgoing?.getVideoTracks()[0];
     if (!newTrack || newTrack.readyState !== 'live') return;
-    let bitrate = budgetForGuest(entry,Math.round(sending.bitrate *
+    const bitrate = budgetForGuest(entry,Math.round(sending.bitrate *
       (current.height > STREAM_HEIGHT ?
         (entry.highBitrateFactor ?? 1)*(entry.highHeadroomFactor ?? 1) : 1)));
-    if(entry.bufferedFile&&!entry.watchingLive&&entry.standbyBitrateCap)
-      bitrate=Math.min(bitrate,entry.standbyBitrateCap);
     const exactCapture=[...state.lowCompatCaptures.values()].find(c=>c.track===newTrack);
     const naturalHeight = newTrack.getSettings?.().height || exactCapture?.height || (wantsHigh ? sourceHeight() : STREAM_HEIGHT);
     const naturalWidth = newTrack.getSettings?.().width || exactCapture?.width || (wantsHigh ? media.videoWidth : STREAM_WIDTH);

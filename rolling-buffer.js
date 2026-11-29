@@ -6,10 +6,12 @@
  'use strict';
  const TARGET=180,LOW=3,BLOCK=1024*1024,PART=16*1024,CACHE_LIMIT=24*BLOCK,QUOTA_RETRY_MS=30000;
  const LABEL='marmalade-buffer-v1';
+ // One SCTP flow under loss and delay settles well below a 16 Mbit pipe.
+ // Extra flows each carry their own window. A fast LAN never opens them.
  const delay=ms=>new Promise(resolve=>setTimeout(resolve,ms));
  const bridge=()=>root.MarmaladeAddonBridge;
  const keys=new WeakMap(),hostChannels=new Set(),hostLaneInfo=new WeakMap();
- const MAX_LANES=3;
+ const MAX_LANES=8;
  let session=null,failedKey='',retryAt=0;
  function ahead(ranges,time){
    for(let i=0;i<(ranges?.length||0);i++)
@@ -210,33 +212,55 @@
    // The aggregate channel limit is unchanged; additional lanes are optional.
    if(hostChannels.size>=MAX_BULK_GUESTS){conn.close();return true;}
    hostLaneInfo.set(conn,{lane,entry});hostChannels.add(conn);
-   let busy=false,invalid=0,lastId=0;
+   let busy=false,invalid=0,lastId=0,queued=null;
    const window=createTransferWindow();
    const authorized=()=>conn.open&&hostChannels.has(conn)&&a.state.connections.get(conn.peer)===entry&&entry.conn.open&&(lane===0||!!primary())&&hostSource(a.state)===file&&offer()?.id===o.id;
    const reply=m=>{if(authorized())conn.send(m);};
+   const serve=async m=>{
+     const bytes=new Uint8Array(await (file.read?file.read(m.offset,m.length):file.slice(m.offset,m.offset+m.length).arrayBuffer()));
+     if(bytes.length!==m.length)throw Error('Short file read');
+     for(let pos=0;pos<bytes.length;pos+=PART){
+       if(!await waitTransferCapacity(conn,window,authorized,{now:()=>root?.performance?.now?.()??Date.now()}))return false;
+       const part=bytes.slice(pos,pos+PART);
+       if(!await scheduleHostPart(part.length,authorized,()=>reply({type:'part',id:m.id,offset:pos,bytes:part})))return false;
+     }
+     reply({type:'done',id:m.id});
+     return true;
+   };
    conn.on('data',async m=>{
      if(!authorized()){conn.close();return;}
-     if(m?.type!=='read'||!Number.isSafeInteger(m.id)||m.id<=lastId||!validRange(m.offset,m.length,o.size)||busy){
+     if(m?.type!=='read'||!Number.isSafeInteger(m.id)||m.id<=lastId||!validRange(m.offset,m.length,o.size)){
        if(++invalid>=8)conn.close();return;
      }
-     invalid=0;lastId=m.id;
+     invalid=0;
+     // One follow-up read stays queued so a finished lane starts the next
+     // range without a round trip. A third overlapping read is still refused.
+     if(busy){
+       if(queued){if(++invalid>=8)conn.close();return;}
+       queued=m;lastId=m.id;return;
+     }
      busy=true;
      try{
-       const bytes=new Uint8Array(await (file.read?file.read(m.offset,m.length):file.slice(m.offset,m.offset+m.length).arrayBuffer()));
-       if(bytes.length!==m.length)throw Error('Short file read');
-       for(let pos=0;pos<bytes.length;pos+=PART){
-         if(!await waitTransferCapacity(conn,window,authorized,{now:()=>root?.performance?.now?.()??Date.now()}))return;
-         const part=bytes.slice(pos,pos+PART);
-         if(!await scheduleHostPart(part.length,authorized,()=>reply({type:'part',id:m.id,offset:pos,bytes:part})))return;
+       let next=m;
+       while(next&&authorized()){
+         const message=next;queued=null;
+         lastId=Math.max(lastId,message.id);
+         try{
+           if(!await serve(message)){
+             if(queued){try{reply({type:'failed',id:queued.id});}catch{}queued=null;}
+             return;
+           }
+         }catch(e){
+           // A stalled transport is recoverable; a file read error is not.
+           // Close only the bulk channel so the guest can retry the decoder read.
+           if(e?.code==='TRANSFER_CONGESTION'){try{conn.close();}catch{}}
+           else try{reply({type:'failed',id:message.id});}catch{}
+           if(queued){try{reply({type:'failed',id:queued.id});}catch{}queued=null;}
+           return;
+         }
+         next=queued;
        }
-       reply({type:'done',id:m.id});
-     }catch(e){
-       // A stalled transport is recoverable; a file read error is not.
-       // Close only the bulk channel so the guest can retry the decoder read.
-       if(e?.code==='TRANSFER_CONGESTION'){try{conn.close();}catch{}}
-       else try{reply({type:'failed',id:m.id});}catch{}
-     }
-     finally{busy=false;}
+     }finally{busy=false;}
    });
    const release=()=>{
      hostChannels.delete(conn);
@@ -415,8 +439,8 @@
    const cap=Math.min(MAX_LANES,Number(s.offer.parallelRanges)||1);
    // Only use extra transport paths after measuring a slow primary path.
    // Healthy LAN transfers retain the ordinary single-channel protocol.
-   if(cap>1&&s.receivedBytes>=2*BLOCK&&s.goodputBps>0&&s.goodputBps<6e6&&now>=(s.nextLaneAttempt||0)){
-     s.nextLaneAttempt=now+15000;
+   if(cap>1&&s.receivedBytes>=256*1024&&s.goodputBps>0&&s.goodputBps<8e6&&now>=(s.nextLaneAttempt||0)){
+     s.nextLaneAttempt=now+4000;
      // Setup must not block the primary range or accumulate duplicate opens.
      if(!s.laneSetup){
        const primary=s.conn;
@@ -435,24 +459,32 @@
    }
    return [s.conn,...(s.aux?.values()||[])].filter(c=>c?.open);
  }
- async function fetchBlock(s,offset,length){
-   if(s.reconnectTask)await s.reconnectTask;
-   const lanes=await chooseLanes(s),start=root?.performance?.now?.()??Date.now();
-   const result=lanes.length<2||length<256*1024?await requestRecoverable(s,offset,length):
-     await readParallel(offset,length,lanes,(at,count,c)=>request(s,at,count,c),async(p,error,c)=>{
-     if(!current(s)||!recoverableRangeFailure(error,c,c===s.conn?s.conn:(c.open?c:null),s.reconnecting))throw error;
-     if(c===s.conn&&error.code==='RANGE_TIMEOUT'){await reconnect(s);}
-     else if(c!==s.conn){try{c.close();}catch{}}
+ function fetchBlock(s,offset,length){
+   if(!s.inflight)s.inflight=new Map();
+   const pending=s.inflight.get(offset);
+   if(pending)return pending;
+   const job=(async()=>{
      if(s.reconnectTask)await s.reconnectTask;
-     s.rangeRetries=(s.rangeRetries||0)+1;
-     const prefix=error.prefix instanceof Uint8Array?error.prefix:new Uint8Array(0);
-     const result=new Uint8Array(p.length),used=Math.min(prefix.length,p.length-1);
-     result.set(prefix.subarray(0,used));
-     result.set(new Uint8Array(await requestRecoverable(s,p.offset+used,p.length-used)),used);
-     return result.buffer;
-   },lanes.map(c=>s.laneRates?.get(c)));
-   recordBlockGoodput(s,length,(root?.performance?.now?.()??Date.now())-start);
-   return result;
+     const lanes=await chooseLanes(s),start=root?.performance?.now?.()??Date.now();
+     const result=lanes.length<2||length<256*1024?await requestRecoverable(s,offset,length):
+       await readParallel(offset,length,lanes,(at,count,c)=>request(s,at,count,c),async(p,error,c)=>{
+       if(!current(s)||!recoverableRangeFailure(error,c,c===s.conn?s.conn:(c.open?c:null),s.reconnecting))throw error;
+       if(c===s.conn&&error.code==='RANGE_TIMEOUT'){await reconnect(s);}
+       else if(c!==s.conn){try{c.close();}catch{}}
+       if(s.reconnectTask)await s.reconnectTask;
+       s.rangeRetries=(s.rangeRetries||0)+1;
+       const prefix=error.prefix instanceof Uint8Array?error.prefix:new Uint8Array(0);
+       const result=new Uint8Array(p.length),used=Math.min(prefix.length,p.length-1);
+       result.set(prefix.subarray(0,used));
+       result.set(new Uint8Array(await requestRecoverable(s,p.offset+used,p.length-used)),used);
+       return result.buffer;
+     },lanes.map(c=>s.laneRates?.get(c)));
+     recordBlockGoodput(s,length,(root?.performance?.now?.()??Date.now())-start);
+     return result;
+   })();
+   s.inflight.set(offset,job);
+   job.finally(()=>{if(s.inflight?.get(offset)===job)s.inflight.delete(offset);}).catch(()=>{});
+   return job;
  }
  async function read(s,offset,size){
    if(!Number.isSafeInteger(offset)||!Number.isSafeInteger(size)||offset<0||size<0||size>16*BLOCK)throw Error('Invalid decoder read');
@@ -468,11 +500,30 @@
        block=await s.disk?.get(start);
        if(!block||block.length!==expected){
          if(!current(s))throw Error('Buffer session cancelled');
-         block=new Uint8Array(await fetchBlock(s,start,expected));
+         const follow=start+expected;
+         if(follow<s.offer.size&&!s.cache.has(follow)&&!s.inflight?.has(follow)){
+           const followLength=Math.min(BLOCK,s.offer.size-follow);
+           void fetchBlock(s,follow,followLength).then(buf=>{
+             if(!current(s)||s.cache.has(follow))return;
+             const next=new Uint8Array(buf);
+             s.cache.set(follow,next);s.cacheBytes+=next.length;
+             while(s.cacheBytes>CACHE_LIMIT){
+               const key=s.cache.keys().next().value;
+               if(key===follow||key===start)break;
+               const evicted=s.cache.get(key);s.cacheBytes-=evicted.length;s.cache.delete(key);
+               if(s.disk)void s.disk.put(key,evicted);
+             }
+           }).catch(()=>{});
+         }
+         const downloaded=await fetchBlock(s,start,expected);
+         const warmed=s.cache.get(start);
+         block=warmed instanceof Uint8Array&&warmed.length===expected?warmed:new Uint8Array(downloaded);
        }
        if(!current(s))throw Error('Buffer session cancelled');
-       s.cache.set(start,block);s.cacheBytes+=block.length;
-       while(s.cacheBytes>CACHE_LIMIT){const k=s.cache.keys().next().value,evicted=s.cache.get(k);s.cacheBytes-=evicted.length;s.cache.delete(k);if(s.disk)await s.disk.put(k,evicted);}
+       if(s.cache.get(start)!==block){
+         s.cache.set(start,block);s.cacheBytes+=block.length;
+         while(s.cacheBytes>CACHE_LIMIT){const k=s.cache.keys().next().value,evicted=s.cache.get(k);s.cacheBytes-=evicted.length;s.cache.delete(k);if(s.disk)await s.disk.put(k,evicted);}
+       }else{s.cache.delete(start);s.cache.set(start,block);}
      }else{s.cache.delete(start);s.cache.set(start,block);}
      const count=Math.min(length-written,block.length-(pos-start));
      out.set(block.subarray(pos-start,pos-start+count),written);written+=count;
