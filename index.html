@@ -1564,10 +1564,10 @@ body.native-pip-active.floating-overlay-active .stage.pip-interactive .subtitle-
   const LEVELS = [
     { id: '144', height: 144, bitrate: 350000, fps: 24 },
     { id: '240', height: 240, bitrate: 420000, fps: 24 },
-    { id: '360', height: 360, bitrate: 520000, fps: 24 },
-    { id: '480', height: 480, bitrate: 950000, fps: 24 },
-    { id: '540', height: 540, bitrate: 1200000, fps: 24 },
-    { id: '720', height: 720, bitrate: 5000000, fps: 24 },
+    { id: '360', height: 360, bitrate: 900000, fps: 24 },
+    { id: '480', height: 480, bitrate: 1600000, fps: 24 },
+    { id: '540', height: 540, bitrate: 2500000, fps: 24 },
+    { id: '720', height: 720, bitrate: 6000000, fps: 24 },
     { id: '1080', height: 1080, bitrate: 10000000, fps: 24 },
   ];
   // Allow a single 1080p movie to retain motion detail without starving the
@@ -3316,16 +3316,77 @@ body.native-pip-active.floating-overlay-active .stage.pip-interactive .subtitle-
     }
   }
   let syncHardSeekAt=0, syncProgressTime=0, syncProgressAt=0;
+  function liveStandbyReady(){
+    return !!state.guestLiveStream?.getVideoTracks?.().some(track=>track.readyState==='live');
+  }
+  function ensureLiveCover(){
+    if(state.liveCover)return state.liveCover;
+    const cover=document.createElement('video');
+    cover.id='guestLiveCover';
+    cover.muted=true;cover.playsInline=true;cover.autoplay=true;
+    cover.setAttribute('playsinline','');
+    cover.style.cssText='position:absolute;inset:0;width:100%;height:100%;object-fit:contain;z-index:3;background:#000;pointer-events:none;';
+    cover.hidden=true;
+    media.after(cover);
+    state.liveCover=cover;
+    return cover;
+  }
+  // The file window can run out a few seconds after the switch on a relay.
+  // Pausing there leaves a frozen frame while the host clock runs away.
+  // Keep the MediaSource on the main element and play the live track on top.
+  function showLiveDuringBuffer(){
+    if(!liveStandbyReady())return false;
+    const cover=ensureLiveCover();
+    if(cover.srcObject!==state.guestLiveStream)cover.srcObject=state.guestLiveStream;
+    cover.hidden=false;
+    pictureGuardMinimum=0;
+    if(pictureGuard)pictureGuard.hidden=true;
+    state.bufferShowingLive=true;
+    state.waitingForBuffer=false;
+    if(!media.paused)media.pause();
+    const level=state.soundMuted?0:state.volumePercent/100;
+    cover.muted=state.soundMuted||level===0;
+    try{cover.volume=Math.min(1,level);}catch{}
+    void cover.play().catch(()=>{});
+    return true;
+  }
+  function hideLiveDuringBuffer(){
+    const cover=state.liveCover;
+    if(cover){cover.pause();cover.hidden=true;}
+    state.bufferShowingLive=false;
+  }
   async function syncSeekablePlayback(force=false) {
     if (state.role !== 'guest' || !(state.localVerified || state.bufferedMode) || !Number.isFinite(media.duration) || !media.duration) return;
+    if(state.bufferShowingLive){
+      const ahead=window.MarmaladeRollingBuffer?.aheadOfHost?.()||0;
+      const at=window.MarmaladeRollingBuffer?.hostPosition?.();
+      const gap=Number.isFinite(at)?at-media.currentTime:0;
+      // A couple of seconds early is the snap between the live frame and the
+      // file. A host relocate, including a real rewind, is several seconds
+      // and has to land once that spot is playable.
+      const relocate=gap>0.8||gap<-4;
+      if((relocate&&ahead>=3)||ahead>=12){
+        hideLiveDuringBuffer();
+        if(Number.isFinite(at)){
+          if(relocate){try{media.currentTime=at;media.playbackRate=1;}catch{}}
+          else if(gap<-0.3)media.playbackRate=0.92;
+        }
+        state.waitingForBuffer=false;
+        if(state.hostPlaying&&media.paused){try{await media.play();}catch{needsTapToPlay(true);}}
+      }
+      return;
+    }
     const expected = expectedHostTime();
     const drift = expected - media.currentTime;
     const revisionChanged = state.hostSyncVersion !== state.localLastSync;
     const nowMs=performance.now();
     if(media.currentTime>(syncProgressTime||0)+.2){syncProgressTime=media.currentTime;syncProgressAt=nowMs;}
     const hardSeek=target=>{
-      const jump=Math.abs(target-media.currentTime);
-      pictureHoldOnSeek=jump>1;
+      const jump=target-media.currentTime;
+      // Small backward corrections are the snap between the live frame and
+      // the previous one. A real rewind is several seconds and still seeks.
+      if(jump<-0.35&&jump>=-4){media.playbackRate=0.9;return;}
+      pictureHoldOnSeek=Math.abs(jump)>1;
       try{media.currentTime=clamp(target,0,media.duration);}catch{}
       pictureHoldOnSeek=false;
       syncHardSeekAt=nowMs;
@@ -3339,7 +3400,8 @@ body.native-pip-active.floating-overlay-active .stage.pip-interactive .subtitle-
       // then seeks again, so the picture walks backward.
       const ranges=media.buffered;
       let available=0;for(let i=0;i<ranges.length;i++)if(ranges.start(i)<=expected+.08&&ranges.end(i)>expected){available=ranges.end(i)-expected;break;}
-      if(available<.15&&expected<media.duration-.1){
+      if(available<.5&&expected<media.duration-.1){
+        if(showLiveDuringBuffer()){window.MarmaladeRollingBuffer?.kick();return;}
         if(!state.waitingForBuffer){state.waitingForBuffer=true;notifyWaiting(false);}
         if(!media.paused)media.pause();
         if(((revisionChanged&&Math.abs(drift)>1)||Math.abs(drift)>8) &&
@@ -4124,10 +4186,13 @@ body.native-pip-active.floating-overlay-active .stage.pip-interactive .subtitle-
         }
         if (data.type === 'buffer-status' && typeof data.ready==='boolean') {
           entry.bufferReady=data.ready;entry.lastBufferReport=performance.now();
+          if(typeof data.watchingLive==='boolean')entry.watchingLive=data.watchingLive;
           // Optional coordinated pause, only for seekable buffered sources.
           if((state.source==='hosted'||state.source==='file'||state.source==='native')&&state.strictSync){
             const active=[...state.connections.values()].filter(e=>e.conn.open&&!e.localMirror&&(state.source==='hosted'||e.bufferedFile));
-            const wait=active.some(e=>e.bufferReady===false && performance.now()-(e.lastBufferReport||0)<15000);
+            // A guest with a live picture must not freeze the host while the
+            // original file is still downloading. They watch the stream.
+            const wait=active.some(e=>e.bufferReady===false && !e.call?.open && performance.now()-(e.lastBufferReport||0)<15000);
             if(wait&&!state.heldForBuffer&&!media.paused){state.heldForBuffer=true;media.pause();syncState();}
             if(!wait&&state.heldForBuffer){state.heldForBuffer=false;void media.play().catch(()=>{});syncState();}
           }
@@ -4388,8 +4453,17 @@ body.native-pip-active.floating-overlay-active .stage.pip-interactive .subtitle-
       // Treating a 20 fps local encode as congestion starved every guest's
       // buffer and left them on the pixelated live fallback.
       if(!media.paused&&previous&&secs>=1.4){
-        const pressure=loss>.02||networkLimited;
-        entry.liveTransferHealth={at:now,pressure,healthy:!pressure&&fps>=16&&!undersized,local:rtt<.02};
+        const qp=frameDelta>0&&previous&&Number.isFinite(outbound.qpSum)&&Number.isFinite(previous.qpSum)
+          ?(outbound.qpSum-previous.qpSum)/frameDelta:null;
+        entry.lastQp=qp;
+        // A blocky high-resolution encode is the pixelation report. Step the
+        // picture down so the same bits stay sharp. Do not treat that, or a
+        // merely slow encoder, as a reason to stop the movie file.
+        const blocky=qp!=null&&qp>34;
+        entry.blocky=blocky;
+        const pressure=loss>.015||networkLimited||blocky;
+        const transferPressure=loss>.03;
+        entry.liveTransferHealth={at:now,pressure:transferPressure,healthy:!transferPressure,local:Number.isFinite(rtt)&&rtt<.05};
         const roomBelow=LEVELS.filter(level=>level.height<height).length;
         if(pressure){
           entry.clearQualityWindows=0;
@@ -4400,7 +4474,7 @@ body.native-pip-active.floating-overlay-active .stage.pip-interactive .subtitle-
             entry.applied='';
             void tuneGuest(entry);
           }
-        }else if(loss<.005&&fps>=20&&!networkLimited){
+        }else if(loss<.005&&fps>=20&&!networkLimited&&!blocky&&(qp==null||qp<28)){
           entry.congestedWindows=0;
           entry.clearQualityWindows=(entry.clearQualityWindows||0)+1;
           if((entry.qualityStepsDown||0)>0&&entry.clearQualityWindows>=4){
@@ -4603,7 +4677,7 @@ body.native-pip-active.floating-overlay-active .stage.pip-interactive .subtitle-
     const naturalWidth = newTrack.getSettings?.().width || exactCapture?.width || (wantsHigh ? media.videoWidth : STREAM_WIDTH);
     const scale = Math.max(1, naturalHeight / Math.max(1, sending.height),
       naturalWidth / Math.max(1, Math.round(sending.height * naturalWidth / Math.max(1, naturalHeight))));
-    const relieve=(sending.height<current.height)||entry.motionRescue||entry.lastLimit==='bandwidth';
+    const relieve=(sending.height<current.height)||entry.motionRescue||entry.lastLimit==='bandwidth'||entry.blocky;
     const signature = `${newTrack.id}/${bitrate}/${scale.toFixed(2)}/${current.fps}/${entry.motionRescue?'rescue':'detail'}/${entry.qualityStepsDown||0}`;
     if (signature === entry.applied) return;
     entry.tuning = true;
@@ -5894,6 +5968,10 @@ body.native-pip-active.floating-overlay-active .stage.pip-interactive .subtitle-
     // and verified local copies remain on the original host timeline.
     const mirror=state.role==='host' && state.hostMonitorActive;
     try { media.volume = isolatedHostAudio ? 1 : mirror ? 0 : state.speakerGain ? 1 : Math.min(1,level); } catch {}
+    if(state.liveCover){
+      state.liveCover.muted=state.soundMuted||level===0;
+      try{state.liveCover.volume=Math.min(1,level);}catch{}
+    }
     if (state.speakerGain) {
       const silent=hardMute||mirror||state.guestAudioFallback;
       setPersonalParam(state.speakerGain.gain,state.audioContext,silent?0:level,silent);
@@ -8340,7 +8418,7 @@ body.native-pip-active.floating-overlay-active .stage.pip-interactive .subtitle-
   }, 5000);
   window.setInterval(()=>{
     if(state.role==='host'&&state.peer?.open && state.source && state.fileReady){
-      if(state.heldForBuffer&&(!state.strictSync||![...state.connections.values()].some(e=>e.conn.open&&!e.localMirror&&(state.source==='hosted'||e.bufferedFile)&&e.bufferReady===false&&performance.now()-(e.lastBufferReport||0)<15000))){state.heldForBuffer=false;void media.play().catch(()=>{});}
+      if(state.heldForBuffer&&(!state.strictSync||![...state.connections.values()].some(e=>e.conn.open&&!e.localMirror&&(state.source==='hosted'||e.bufferedFile)&&e.bufferReady===false&&!e.call?.open&&performance.now()-(e.lastBufferReport||0)<15000))){state.heldForBuffer=false;void media.play().catch(()=>{});}
       syncState();
     }
     if(state.role==='guest'&&state.guestConn?.open){
