@@ -602,8 +602,15 @@ body.native-pip-active.floating-overlay-active .stage.pip-interactive .subtitle-
 #dropZone .theater-bottom>.theater-actions{flex:0 0 auto!important;min-width:0!important}
 #dropZone .theater-bottom>.theater-volume-group{display:flex;align-items:center;gap:3px;flex:1 1 0;min-width:0}
 #dropZone .theater-volume-group #muteBtn{flex:0 0 auto}
-#dropZone .theater-volume-group .volume-track{flex:1 1 0;min-width:0;position:relative;display:flex;align-items:center}
-#dropZone .theater-volume-group #volume{width:100%!important;min-width:0!important;max-width:none!important;flex:1 1 0!important;margin:0!important;touch-action:none;position:relative;z-index:1;background:transparent}
+#dropZone .theater-volume-group .volume-track{flex:1 1 0;min-width:0;position:relative;display:flex;align-items:center;height:26px;padding:0 10px;border-radius:999px;border:1px solid rgba(255,255,255,.18);background:rgba(255,255,255,.075);box-shadow:inset 0 1px 0 rgba(255,255,255,.08);box-sizing:border-box}
+#dropZone .theater-volume-group .volume-track:hover,#dropZone .theater-volume-group .volume-track:focus-within{background:rgba(255,255,255,.14);border-color:rgba(255,193,137,.72)}
+#dropZone .theater-volume-group #volume{width:100%!important;min-width:0!important;max-width:none!important;flex:1 1 0!important;margin:0!important;touch-action:none;position:relative;z-index:1;background:transparent;accent-color:var(--orange)}
+#dropZone .theater-volume-group #volume:focus-visible{outline:2px solid var(--orange);outline-offset:2px}
+html[data-window-theme="glass"] #dropZone .theater-volume-group .volume-track{background:var(--glass-control);border-color:var(--glass-control-edge);box-shadow:var(--glass-control-shine);backdrop-filter:blur(12px)}
+html[data-window-theme="glass"] #dropZone .theater-volume-group .volume-track:hover,html[data-window-theme="glass"] #dropZone .theater-volume-group .volume-track:focus-within{background:var(--glass-control-hover);border-color:rgba(233,217,255,.57)}
+html[data-reduce-transparency="true"] #dropZone .theater-volume-group .volume-track{background:var(--surface);backdrop-filter:none;box-shadow:none}
+@media(max-width:450px){#dropZone .theater-volume-group .volume-track{height:24px;padding:0 7px}}
+@media(pointer:coarse){#dropZone .theater-volume-group .volume-track{height:29px}}
 #dropZone .theater-volume-group #volumeTicks{position:absolute;inset:0 5px;pointer-events:none;z-index:2}
 #dropZone .theater-volume-group #volumeTicks[hidden]{display:none}
 #volumeTicks i{position:absolute;top:50%;width:1px;height:9px;transform:translate(-50%,-50%);background:currentColor;opacity:.42}
@@ -1587,7 +1594,8 @@ body.native-pip-active.floating-overlay-active .stage.pip-interactive .subtitle-
     speakerGain: null, soundMuted: false, audioReady: false, volumePercent: 100, volumeDetent: false, animationFrame: 0,
     canvasStream: null, lowCompatCaptures: new Map(), interval: null, connections: new Map(), guestConn: null,
     guestCall: null, lastVolume: 1, pingAt: 0, connecting: false, toastTimeout: null,
-    audioUnlockRequired: false,
+    audioUnlockRequired: false, guestJoinGesture: false, guestAudibleGranted: false,
+    inviteSoundGate: false,
     guestAudioContext: null, guestAudioSource: null, guestAudioGain: null,
     guestAudioFallback: false, guestAudioPrimed: false,
     hostMonitorActive: false, hostMonitorLoading: false, hostMonitorDelayMs: 0,
@@ -3323,7 +3331,7 @@ body.native-pip-active.floating-overlay-active .stage.pip-interactive .subtitle-
     if(state.liveCover)return state.liveCover;
     const cover=document.createElement('video');
     cover.id='guestLiveCover';
-    cover.muted=true;cover.playsInline=true;cover.autoplay=true;
+    cover.muted=false;cover.playsInline=true;cover.autoplay=true;
     cover.setAttribute('playsinline','');
     cover.style.cssText='position:absolute;inset:0;width:100%;height:100%;object-fit:contain;z-index:3;background:#000;pointer-events:none;';
     cover.hidden=true;
@@ -3346,12 +3354,12 @@ body.native-pip-active.floating-overlay-active .stage.pip-interactive .subtitle-
     if(!media.paused)media.pause();
     const level=state.soundMuted?0:state.volumePercent/100;
     cover.muted=state.soundMuted||level===0;
-    try{cover.volume=Math.min(1,level);}catch{}
-    void cover.play().catch(()=>{
-      cover.muted=true;
-      state.audioUnlockRequired=!state.soundMuted&&state.volumePercent>0;
-      if(state.audioUnlockRequired)showAudioUnlock();
-      cover.play().catch(()=>{});
+    try{cover.volume=Math.min(1,level||1);}catch{}
+    const coverPlay=cover.play();
+    if(coverPlay&&typeof coverPlay.catch==='function')coverPlay.catch(error=>{
+      if(error&&error.name==='AbortError')return;
+      if(error&&error.name!=='NotAllowedError')return;
+      noteUnmutedBlocked(cover);
     });
     return true;
   }
@@ -3379,25 +3387,135 @@ body.native-pip-active.floating-overlay-active .stage.pip-interactive .subtitle-
     return button;
   }
   function showAudioUnlock(){
+    // Last resort, after unmuted play was rejected and the Join gesture
+    // could not start sound either. Never the first thing a guest sees.
     if(state.role!=='guest'||state.soundMuted||state.volumePercent===0)return;
+    if(!state.guestJoinGesture&&!state.guestAudibleGranted)return;
     ensureAudioUnlock().hidden=false;
   }
   function hideAudioUnlock(){
     const button=document.getElementById('guestAudioUnlock');
     if(button)button.hidden=true;
   }
-  // The Join click is the guest's gesture. Resume audio inside that turn,
-  // on this same element, so a stream that arrives later can stay audible.
-  function unlockGuestOutput(){
-    state.guestOutputUnlocked=true;
-    primeGuestAudioFromGesture();
-    media.playsInline=true;
-    const started=media.play();
-    if(started&&typeof started.catch==='function')started.catch(()=>{});
-    if(state.liveCover){
-      const coverPlay=state.liveCover.play();
-      if(coverPlay&&typeof coverPlay.catch==='function')coverPlay.catch(()=>{});
+  // One short silent clip, played during the Join click, so each element
+  // receives unmuted autoplay permission before any await.
+  const GUEST_SILENT_WAV='data:audio/wav;base64,UklGRrQBAABXQVZFZm10IBAAAAABAAEAQB8AAIA+AAACABAAZGF0YZABAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA';
+  function wireGuestElement(element,ctx){
+    if(!element||element.dataset.marmaladeAudioWired==='1'||!ctx)return;
+    try{
+      const source=ctx.createMediaElementSource(element);
+      const gain=ctx.createGain();
+      gain.gain.value=1;
+      source.connect(gain);
+      gain.connect(ctx.destination);
+      element.dataset.marmaladeAudioWired='1';
+    }catch{}
+  }
+  function mediaAutoplayPolicy(){
+    try{return navigator.getAutoplayPolicy?.('mediaelement')||'';}
+    catch{return '';}
+  }
+  function guestHoldsSound(){
+    if(state.role!=='guest'||state.soundMuted||state.volumePercent===0)return false;
+    if(state.guestAudioFallback&&state.guestAudioContext?.state==='running')return false;
+    return !!(state.guestJoinGesture||state.guestAudibleGranted||mediaAutoplayPolicy()==='allowed');
+  }
+  function ensureGuestAudioContext(){
+    const Context=window.AudioContext||window.webkitAudioContext;
+    if(!Context)return null;
+    try{
+      const ctx=state.guestAudioContext||new Context({latencyHint:'interactive'});
+      if(state.guestAudioContext!==ctx){
+        state.guestAudioContext=ctx;
+        void routeNewAudioContext(ctx);
+        ctx.addEventListener('statechange',()=>{
+          if(state.guestAudioContext===ctx){
+            state.guestAudioPrimed=ctx.state==='running';
+            recoverGuestSound();
+          }
+        });
+      }
+      if(ctx.state!=='running')void ctx.resume().then(()=>{state.guestAudioPrimed=ctx.state==='running';}).catch(()=>{});
+      else state.guestAudioPrimed=true;
+      wireGuestElement(media,ctx);
+      wireGuestElement(ensureLiveCover(),ctx);
+      return ctx;
+    }catch{return state.guestAudioContext;}
+  }
+  function primeGuestElement(element){
+    if(!element)return Promise.resolve(false);
+    element.playsInline=true;
+    element.autoplay=true;
+    element.muted=false;
+    try{element.volume=Math.min(1,Math.max(0.05,(state.volumePercent||100)/100));}catch{}
+    if(!element.getAttribute('src')&&!element.srcObject)element.src=GUEST_SILENT_WAV;
+    const started=element.play();
+    if(!started||typeof started.then!=='function')return Promise.resolve(true);
+    return started.then(()=>{state.guestAudibleGranted=true;return true;}).catch(error=>{
+      if(error&&error.name==='AbortError')return true;
+      return false;
+    });
+  }
+  // A guest who arrived with no click, and whose unmuted play() was rejected,
+  // gets a Join button. That click is the gesture. Tap-for-sound stays hidden.
+  function offerJoinForSound(){
+    if(state.guestJoinGesture||state.soundMuted||state.volumePercent===0)return;
+    hideAudioUnlock();
+    const button=document.getElementById('stageRetryJoin');
+    if(!button)return;
+    button.hidden=false;
+    button.textContent='Join';
+    state.inviteSoundGate=true;
+    if(!el.stage.classList.contains('has-video'))
+      setStage('You’re invited.', 'Press Join to watch and hear the movie.', 'YOUR INVITATION');
+  }
+  // Unmuted play failed. Do not mute first. Without a gesture, Join unlocks
+  // sound. After a gesture, use the already-running audio context. The muted
+  // overlay is only when both of those failed.
+  function noteUnmutedBlocked(element){
+    if(!element)return;
+    if(state.soundMuted||state.volumePercent===0){
+      element.muted=true;
+      const quiet=element.play();
+      if(quiet&&typeof quiet.catch==='function')quiet.catch(()=>{});
+      return;
     }
+    if(!state.guestJoinGesture&&!state.guestAudibleGranted&&mediaAutoplayPolicy()!=='allowed'){
+      offerJoinForSound();
+      return;
+    }
+    if(element===media&&(state.source==='buffered-guest'||state.source==='local-guest')){
+      const again=element.play();
+      if(again&&typeof again.catch==='function')again.catch(()=>{});
+      return;
+    }
+    const stream=element.srcObject instanceof MediaStream?element.srcObject:state.guestLiveStream;
+    if(stream&&enableGuestAudioRelay(stream)){
+      element.muted=true;
+      const relayedPlay=element.play();
+      if(relayedPlay&&typeof relayedPlay.catch==='function')relayedPlay.catch(()=>{});
+      state.audioUnlockRequired=false;
+      hideAudioUnlock();
+      return;
+    }
+    element.muted=true;
+    state.audioUnlockRequired=true;
+    showAudioUnlock();
+    const fallback=element.play();
+    if(fallback&&typeof fallback.catch==='function')fallback.catch(()=>{needsTapToPlay(true);});
+  }
+  // Synchronous: call from the Join click before any await. Also call when
+  // getAutoplayPolicy already allows audible playback, so a returning guest
+  // starts with sound and no click.
+  function unlockGuestOutput(){
+    state.guestJoinGesture=true;
+    state.guestOutputUnlocked=true;
+    state.audioUnlockRequired=false;
+    state.inviteSoundGate=false;
+    hideAudioUnlock();
+    ensureGuestAudioContext();
+    primeGuestElement(media);
+    primeGuestElement(state.liveCover||ensureLiveCover());
   }
   let guestResumeAt=0;
   // A handoff replaces the element source and Chrome/Edge will not leave
@@ -3412,11 +3530,9 @@ body.native-pip-active.floating-overlay-active .stage.pip-interactive .subtitle-
       const cover=state.liveCover;
       if(cover&&cover.paused){
         guestResumeAt=now;
-        cover.play().catch(()=>{
-          cover.muted=true;
-          state.audioUnlockRequired=!state.soundMuted&&state.volumePercent>0;
-          if(state.audioUnlockRequired)showAudioUnlock();
-          cover.play().catch(()=>{});
+        cover.play().catch(error=>{
+          if(error&&error.name==='AbortError')return;
+          if(!error||error.name==='NotAllowedError')noteUnmutedBlocked(cover);
         });
       }
       return;
@@ -3433,14 +3549,11 @@ body.native-pip-active.floating-overlay-active .stage.pip-interactive .subtitle-
       if(!media.muted&&!state.audioUnlockRequired)hideAudioUnlock();
     }).catch(error=>{
       if(error&&error.name==='AbortError')return;
-      media.muted=true;
-      state.audioUnlockRequired=!state.soundMuted&&state.volumePercent>0;
-      if(state.audioUnlockRequired)showAudioUnlock();
-      media.play().then(()=>{
-        if(state.source==='remote'||bufferAhead()>=0.2)state.waitingForBuffer=false;
-      }).catch(()=>{
+      if(error&&error.name!=='NotAllowedError'){
         if(!showLiveDuringBuffer())needsTapToPlay(true);
-      });
+        return;
+      }
+      noteUnmutedBlocked(media);
     });
   }
   async function syncSeekablePlayback(force=false) {
@@ -5293,8 +5406,12 @@ body.native-pip-active.floating-overlay-active .stage.pip-interactive .subtitle-
           notify('The host stream contains no audio track. Ask the host to restart broadcasting.');
           send(state.guestConn,{type:'requestmedia',reason:'missing-audio-track'});
         }
+        if(!state.soundMuted&&state.volumePercent>0)stopGuestAudioRelay(false);
+        media.muted=state.soundMuted||state.volumePercent===0;
+        try{media.volume=Math.min(1,(state.volumePercent||100)/100);}catch{}
         try {
           await media.play(); // Native video and audio, independent of Web Audio.
+          state.guestAudibleGranted=true;
           if (state.guestCall !== call || state.source!=='remote' || media.srcObject!==stream) return;
           if(state.audioSourceNode&&state.audioContext?.state!=='running'&&!state.guestAudioFallback){
             needsTapToPlay(true);recoverGuestSound();
@@ -5303,24 +5420,25 @@ body.native-pip-active.floating-overlay-active .stage.pip-interactive .subtitle-
           connection('Watching live','online');
         } catch (error) {
           if (state.guestCall !== call || state.source!=='remote' || media.srcObject!==stream) return;
-          // First try the audio output activated by the original Join gesture.
-          // WebRTC keeps A/V timestamps on its tracks; the browser can render
-          // the picture muted while the pre-unlocked output plays movie audio.
-          const relayed=enableGuestAudioRelay(stream);
-          media.muted=true;
-          try {
-            await media.play();
-            if (state.guestCall !== call || state.source!=='remote' || media.srcObject!==stream) return;
-            needsTapToPlay(false);
-            state.audioUnlockRequired=!relayed&&!state.soundMuted&&state.volumePercent>0;
-            connection('Watching live','online');
-            if(!relayed){primeGuestAudioFromGesture(true);recoverGuestSound();}
-          } catch {
-            if (state.guestCall !== call || state.source!=='remote' || media.srcObject!==stream) return;
-            needsTapToPlay(true);
-            connection('Tap Play to start video','error');
-            notify('Tap Play to start the movie on this device.');
+          if(error&&error.name==='AbortError')return;
+          // Unmuted play is always first. NotAllowedError is the only reason
+          // to fall back: Join if the guest has not clicked, otherwise the
+          // audio context unlocked by that click, and only then Tap for sound.
+          if(!error||error.name==='NotAllowedError'){
+            noteUnmutedBlocked(media);
+            if(!state.guestJoinGesture&&!state.guestAudibleGranted&&mediaAutoplayPolicy()!=='allowed'){
+              connection('Press Join to start with sound','online');
+            }else if(state.audioUnlockRequired){
+              connection('Tap for sound','error');
+            }else{
+              needsTapToPlay(false);
+              connection('Watching live','online');
+            }
+            return;
           }
+          needsTapToPlay(true);
+          connection('Tap Play to start video','error');
+          notify('Tap Play to start the movie on this device.');
         }
       };
       call.on('stream',stream=>{
@@ -5537,7 +5655,9 @@ body.native-pip-active.floating-overlay-active .stage.pip-interactive .subtitle-
     if(!el.stage.classList.contains('has-video')){
       setStage(message.includes('Host room did not answer')?'Host not reachable':'Room connection failed',message+details,'CONNECTION TROUBLE');
       el.stage.classList.add('join-failed');
-      document.getElementById('stageRetryJoin').hidden=false;
+      const retryButton=document.getElementById('stageRetryJoin');
+      retryButton.hidden=false;
+      if(!state.inviteSoundGate)retryButton.textContent='Retry Connection';
     }
     updateRoomPanel();
     notify(message);
@@ -5832,10 +5952,17 @@ body.native-pip-active.floating-overlay-active .stage.pip-interactive .subtitle-
     closeConnections();
     removeMedia({preserveGuestAudio:true});
     state.role = 'guest';
-    // A deep link joins without a trusted in-page gesture; still attempt
-    // autoplay where the browser permits it. Manual input/Join already
-    // primes audio at the original trusted interaction.
-    primeGuestAudioFromGesture(true);
+    // removeMedia() calls media.load(), which cancels a play() started
+    // earlier in this click. Play the same elements again before the first
+    // await, while the Join activation is still on the stack. An invite
+    // whose browser already allows audible autoplay takes this unmuted path
+    // with no click. Never start the element muted.
+    if(state.guestJoinGesture||state.guestAudibleGranted||mediaAutoplayPolicy()==='allowed'){
+      if(mediaAutoplayPolicy()==='allowed')state.guestAudibleGranted=true;
+      ensureGuestAudioContext();
+      primeGuestElement(media);
+      primeGuestElement(ensureLiveCover());
+    }else primeGuestAudioFromGesture(true);
     state.recommendation=DEFAULT_LEVEL;
     state.requestedQuality=recommendedLevel(localPreference('guest-quality',DEFAULT_LEVEL));
     state.userChoseQuality=localPreference('guest-quality','')!=='';
@@ -6051,7 +6178,8 @@ body.native-pip-active.floating-overlay-active .stage.pip-interactive .subtitle-
       if(route?.outputGate)setPersonalParam(route.outputGate.gain,route.ctx,hardMute?0:1,true);
     }
     const isolatedHostAudio=state.role==='host'&&['file','native'].includes(state.source)&&state.audioDestination&&state.audioContext?.state==='running';
-    media.muted = (!isolatedHostAudio&&hardMute) || (state.guestAudioFallback&&state.guestAudioContext?.state==='running') || (state.role==='guest'&&state.source==='remote'&&state.audioUnlockRequired);
+    const guestUnlocked=guestHoldsSound();
+    media.muted = guestUnlocked?false:((!isolatedHostAudio&&hardMute) || (state.guestAudioFallback&&state.guestAudioContext?.state==='running') || (state.role==='guest'&&state.source==='remote'&&state.audioUnlockRequired));
     if(state.guestAudioGain && state.guestAudioContext){
       try{
         const ctx=state.guestAudioContext;
@@ -6065,7 +6193,7 @@ body.native-pip-active.floating-overlay-active .stage.pip-interactive .subtitle-
     try { media.volume = isolatedHostAudio ? 1 : mirror ? 0 : state.speakerGain ? 1 : Math.min(1,level); } catch {}
     if(state.liveCover){
       state.liveCover.muted=state.soundMuted||level===0;
-      try{state.liveCover.volume=Math.min(1,level);}catch{}
+      try{state.liveCover.volume=Math.min(1,level||(guestUnlocked?1:0));}catch{}
     }
     if (state.speakerGain) {
       const silent=hardMute||mirror||state.guestAudioFallback;
@@ -6578,6 +6706,10 @@ body.native-pip-active.floating-overlay-active .stage.pip-interactive .subtitle-
     primeGuestAudioFromGesture(true);
     recoverGuestSound();applyVolume();
     media.defaultMuted=false;
+    if(!state.soundMuted&&state.volumePercent>0){
+      stopGuestAudioRelay(false);
+      media.muted=false;
+    }
     if(state.audioContext?.state==='suspended')void state.audioContext.resume().then(recoverGuestSound).catch(()=>{});
     try{
       await media.play();
@@ -6586,9 +6718,8 @@ body.native-pip-active.floating-overlay-active .stage.pip-interactive .subtitle-
       // Autoplay may reject audible playback before the first ordinary
       // interaction. Keep the picture moving if muted playback is allowed;
       // recover sound during normal usage, never change the user's mute/volume.
-      media.muted=true;
-      try{await media.play();needsTapToPlay(false);}catch{needsTapToPlay(true);}
-      state.audioUnlockRequired=!state.soundMuted&&state.volumePercent>0;
+      if(!error||error.name==='NotAllowedError')noteUnmutedBlocked(media);
+      else needsTapToPlay(true);
       primeGuestAudioFromGesture(true);
     }
   }
@@ -7573,7 +7704,18 @@ body.native-pip-active.floating-overlay-active .stage.pip-interactive .subtitle-
   document.getElementById('stageRetryJoin').addEventListener('click',event=>{
     event.stopPropagation();
     el.stage.classList.remove('join-failed');
+    // The click itself is the activation. Unlock every guest element and
+    // the shared audio context before joinRoom awaits anything.
+    unlockGuestOutput();
     event.currentTarget.hidden=true;
+    if(state.guestConn?.open||state.source){
+      state.audioUnlockRequired=false;
+      media.muted=state.soundMuted||state.volumePercent===0;
+      applyVolume();
+      resumeGuestPlayback();
+      if(state.source==='remote')void enableRemotePlayback();
+      return;
+    }
     void joinRoom();
   });
   el.joinInput.addEventListener('input', () => {
@@ -7752,7 +7894,10 @@ body.native-pip-active.floating-overlay-active .stage.pip-interactive .subtitle-
   });
   // Critical: user activation from typing/pasting a room code expires
   // during the app's debounce; capture it before autoJoinCode runs.
-  el.joinInput.addEventListener('input',()=>primeGuestAudioFromGesture());
+  el.joinInput.addEventListener('input',()=>{
+    if(navigator.userActivation?.isActive&&state.role!=='host')unlockGuestOutput();
+    else primeGuestAudioFromGesture();
+  });
   el.joinInput.addEventListener('paste',()=>queueMicrotask(()=>primeGuestAudioFromGesture()));
   el.leave.addEventListener('click', leaveRoom);
   // Tap/click = Play/Pause. Hold for 550ms = FULL Stop and return to the
@@ -8564,7 +8709,33 @@ body.native-pip-active.floating-overlay-active .stage.pip-interactive .subtitle-
     // holds the invitation until every image finishes, and a missed load
     // event never starts the connection.
     const startInvitation=()=>{
-      if(state.role==='host'&&!state.peer&&!state.source)autoJoinCode();
+      if(state.role!=='host'||state.peer||state.source)return;
+      selectRole('guest');
+      el.joinInput.value=queryCode;
+      const policy=mediaAutoplayPolicy();
+      // Media Engagement, a site Allow setting, or a browser that does not
+      // require a gesture: start unmuted, with no Join click and no prompt.
+      if(policy==='allowed'){
+        state.guestAudibleGranted=true;
+        ensureGuestAudioContext();
+        primeGuestElement(media);
+        primeGuestElement(ensureLiveCover());
+        autoJoinCode();
+        return;
+      }
+      // Policy missing or restricted. Still try unmuted play() before
+      // asking for a click. NotAllowedError reveals Join; it does not mute.
+      primeGuestElement(media).then(ok=>{
+        if(state.guestJoinGesture||state.peer||state.source)return;
+        if(ok){
+          state.guestAudibleGranted=true;
+          ensureGuestAudioContext();
+          primeGuestElement(ensureLiveCover());
+          autoJoinCode();
+          return;
+        }
+        offerJoinForSound();
+      });
     };
     const whenPeerReady=()=>{
       if(typeof window.Peer==='function')startInvitation();
@@ -8635,7 +8806,7 @@ body.native-pip-active.floating-overlay-active .stage.pip-interactive .subtitle-
     });
   }
   window.MarmaladeAddonBridge={state,media,el,ensureAudioPlayback,
-    expectedHostTime,applyVolume,showStage,badge,syncSeekablePlayback,updateBufferDisplay,recoveryCheck,stopGuestAudioRelay,updateQualityHint,holdGuestPicture,armGuestPictureRelease,resumeGuestPlayback,
+    expectedHostTime,applyVolume,showStage,badge,syncSeekablePlayback,updateBufferDisplay,recoveryCheck,stopGuestAudioRelay,updateQualityHint,holdGuestPicture,armGuestPictureRelease,resumeGuestPlayback,armGuestElements:unlockGuestOutput,
     chooseVideo:selectHostFile,chooseNativeStream,openMoviePicker,notify,
     pauseAndSeekGameFrame,stopGameVideo,setGameFrameMode,seekToTime:time=>{previousSeek={at:0,time:-1};commitSeek(time);}};
   // Offline app shell is optional; room signaling and WebRTC require connectivity.

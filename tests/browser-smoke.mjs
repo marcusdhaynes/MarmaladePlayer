@@ -419,6 +419,17 @@ try {
       status:200,contentType:'application/javascript',body:fakePeer}));
     await page.route('**/mediainfo.js@*', route=>route.fulfill({status:200,contentType:'application/javascript',body:'window.MediaInfo = async () => ({analyzeData:async()=>({media:{track:[]}})});'}));
     await page.goto('http://127.0.0.1:'+port+path,{waitUntil:'load'});
+    // Audible autoplay is blocked unless the browser already allows it.
+    // The invitation then waits for Join, and that click unlocks sound.
+    if(path.includes('room=')){
+      await page.waitForFunction(()=>{
+        const join=document.querySelector('#stageRetryJoin');
+        const active=document.querySelector('#joinActive');
+        return (join&&!join.hidden)||(active&&!active.hidden);
+      },null,{timeout:8000});
+      if(await page.locator('#stageRetryJoin').isVisible())
+        await page.locator('#stageRetryJoin').click();
+    }
     return {page,errors};
   }
   // Real decoded video (not just a MediaStream connection) must be visible,
