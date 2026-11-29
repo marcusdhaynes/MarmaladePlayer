@@ -3349,6 +3349,9 @@ html[data-reduce-transparency="true"] #dropZone .theater-volume-group .volume-tr
     if(state.role!=='guest'||state.seeking||state.bufferShowingLive)return false;
     if(!(state.bufferedMode||state.localVerified)||!(media.duration>0))return false;
     const ahead = media.currentTime - expectedHostTime();
+    // A lead of several seconds is a host seek, including a paused rewind.
+    // Holding here would skip that seek and leave the guest at the old time.
+    if(ahead>4)return false;
     if((guestClockStale()||!state.hostPlaying) && ahead>0.35){
       if(!media.paused)media.pause();
       if(media.playbackRate!==1)media.playbackRate=1;
