@@ -62,7 +62,11 @@
    doc.addEventListener('pointerover',event=>{
      if(event.pointerType==='touch')return;
      const node=target(event.target);if(!node||node.contains(event.relatedTarget))return;
-     hide();timer=win.setTimeout(()=>show(node,true),350);
+     // A keyboard tooltip owns the tip. A pointer that slides under it
+     // while focus moves must not replace the focused control's label.
+     const focused=target(doc.activeElement);
+     if(focused&&doc.activeElement===focused&&!active?.pointer)return;
+     hide();timer=win.setTimeout(()=>{if(target(doc.activeElement)===node||!target(doc.activeElement))show(node,true);},350);
    });
    doc.addEventListener('pointerout',event=>{
      const node=active?.node||target(event.target);

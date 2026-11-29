@@ -908,8 +908,16 @@ try {
           const v=document.querySelector('#player');
           if(window.MarmaladeAddonBridge.state.source!=='buffered-guest'||
              v.videoHeight!==height||v.currentTime<minTime||v.currentTime>maxTime)return false;
+          const duration=v.duration;
           for(let i=0;i<v.buffered.length;i++){
-            if(v.buffered.start(i)<=v.currentTime&&v.buffered.end(i)-v.currentTime>=180)return true;
+            if(v.buffered.start(i)>v.currentTime)continue;
+            const end=v.buffered.end(i);
+            const ahead=end-v.currentTime;
+            // The looped sample is twelve minutes. Inside the final three
+            // minutes a 180-second cushion is longer than the file. Filling
+            // through the end is the rolling target, and it is success.
+            const reachesEnd=Number.isFinite(duration)&&duration>0&&end>=duration-.75;
+            if(ahead>=180||reachesEnd)return true;
           }
           return false;
         },{height,minTime,maxTime},{timeout:120000});

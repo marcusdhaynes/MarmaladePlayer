@@ -342,7 +342,8 @@
   sceneGeneration++;sceneBusy=false;sceneStatus.textContent=message;sceneControls();
  }
  async function scenePixels(time){
-  const frame=await getFrame(time);
+  // Scene steps must not wait behind or be rejected by hover previews.
+  const frame=await getFrame(time,true);
   const image=new Image();image.src=frame;await image.decode();
   sceneContext.drawImage(image,0,0,32,18);
   return sceneContext.getImageData(0,0,32,18).data;
