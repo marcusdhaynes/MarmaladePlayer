@@ -82,3 +82,19 @@ jobs:
         env:
           MARMALADE_REAL_MS: '600000'
         run: node tests/guest-realistic-start.mjs
+  guest-join-audio:
+    name: Guest join audio
+    runs-on: ubuntu-22.04
+    timeout-minutes: 12
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+      - name: Install test-only browser and local PeerJS signaling
+        run: npm install --no-save --no-package-lock playwright@1.56.1 peerjs@1.5.5 peer@1.0.2
+      - run: npx playwright install --with-deps chromium
+      - name: Install sample movie encoder and original-file decoder
+        run: sudo apt-get update -qq && sudo apt-get install -y -qq ffmpeg && node scripts/install-mkv-decoder.mjs
+      - name: Play guest sound with and without a Join click
+        run: node tests/guest-join-audio.mjs

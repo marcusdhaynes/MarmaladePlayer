@@ -57,10 +57,11 @@
  function submitJoin(){
    const raw=joinEntry.value.trim();
    if(!raw){joinEntry.focus();return;}
-   // Convert to the existing join path, which handles full links and both
-   // legacy 8-symbol and new 12-symbol codes.
+   // Unlock sound in THIS click, before the synthetic join click. A
+   // programmatic click does not keep the browser's transient activation.
    el.joinInput.value=raw;
    if(state.role!=='guest')el.joinTab.click();
+   bridge.armGuestElements?.();
    el.joinRoom.click();
    update();
  }
@@ -129,6 +130,7 @@
    if(state.connecting){bridge.notify('A room connection is already in progress.');return;}
    if(state.role!=='guest')el.joinTab.click();
    el.joinInput.value=code;joinEntry.value=code;
+   bridge.armGuestElements?.();
    el.joinRoom.click();
    bridge.notify('Rejoining last room '+code+'…');
  });
