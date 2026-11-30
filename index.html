@@ -4701,6 +4701,19 @@ html[data-reduce-transparency="true"] .guest-welcome-card{background:var(--surfa
             void tuneAllGuests();
           }
         }
+        // The guest reports its measured original-file rate. When that is below
+        // the movie's bitrate the file cannot keep up yet, so the live bridge
+        // to this guest holds 1080p (lower frame quality, never lower
+        // resolution) and the file only gets what is left over.
+        if (data.type === 'file-link' && Number.isFinite(data.fileBps) && Number.isFinite(data.movieBps)) {
+          const fileBps=Math.max(0,data.fileBps),liveBps=Math.max(0,Number(data.liveBps)||0);
+          const slow=data.movieBps>0&&fileBps<data.movieBps&&!data.onFile;
+          const was=!!entry.slowLink;
+          entry.fileLink={at:Date.now(),fileBps,liveBps,linkBps:fileBps+liveBps,movieBps:data.movieBps};
+          entry.slowLink=slow;
+          if(slow&&!was){entry.qualityStepsDown=0;entry.congestedWindows=0;}
+          if(slow||was){entry.applied='';void tuneGuest(entry);}
+        }
         if (data.type === 'hello' || data.type === 'requeststate') send(conn, hostStatus());
         if (data.type === 'local-verified' && typeof data.verified === 'boolean') {
           entry.localMirror=data.verified;
@@ -4837,6 +4850,7 @@ html[data-reduce-transparency="true"] .guest-welcome-card{background:var(--surfa
   // down. Lower resolution stays sharp; holding 1080p on a full link pixelates.
   function sendLevelForGuest(entry){
     const selected=levelForGuest(entry);
+    if(entry.slowLink)return selected;
     const steps=Math.max(0,entry.qualityStepsDown||0);
     if(!steps)return selected;
     const lower=LEVELS.filter(level=>level.height<selected.height);
@@ -4992,6 +5006,17 @@ html[data-reduce-transparency="true"] .guest-welcome-card{background:var(--surfa
       const loss=entry.lastLoss||0;
       const networkLimited=outbound.qualityLimitationReason==='bandwidth';
       entry.lastLimit=outbound.qualityLimitationReason||'none';
+      // A codec the host cannot encode in real time is demoted for the next
+      // negotiation (AV1 -> VP9 -> H.264 -> VP8).
+      entry.cpuWindows=outbound.qualityLimitationReason==='cpu'?(entry.cpuWindows||0)+1:0;
+      if(entry.cpuWindows>=3){
+        entry.cpuWindows=0;
+        let mime='';stats.forEach(x=>{if(x.id===outbound.codecId)mime=x.mimeType||'';});
+        if(mime&&!state.demotedCodecs.has(mime.toLowerCase())&&videoCodecOrder().length>1){
+          state.demotedCodecs.add(mime.toLowerCase());
+          console.info('Encoder CPU limited; demoting',mime);
+        }
+      }
       const undersized=outbound.frameHeight>0&&outbound.frameHeight<targetHeight*.95;
       // A static shot need not spend the maximum bitrate. Only a link that is
       // actually lossy or bandwidth-limited yields the original-file transfer.
@@ -5011,7 +5036,12 @@ html[data-reduce-transparency="true"] .guest-welcome-card{background:var(--surfa
         const transferPressure=loss>.03;
         entry.liveTransferHealth={at:now,pressure:transferPressure,healthy:!transferPressure,local:Number.isFinite(rtt)&&rtt<.05};
         const roomBelow=LEVELS.filter(level=>level.height<height).length;
-        if(pressure){
+        if(entry.slowLink){
+          entry.congestedWindows=0;
+          const prior=entry.slowFactor||1;
+          entry.slowFactor=pressure?Math.max(.45,prior*.85):loss<.01&&!networkLimited?Math.min(1,prior+.05):prior;
+          if(entry.slowFactor!==prior){entry.applied='';void tuneGuest(entry);}
+        }else if(pressure){
           entry.clearQualityWindows=0;
           entry.congestedWindows=(entry.congestedWindows||0)+1;
           if(entry.congestedWindows>=2&&(entry.qualityStepsDown||0)<roomBelow){
@@ -5201,6 +5231,49 @@ html[data-reduce-transparency="true"] .guest-welcome-card{background:var(--surfa
     catch(error){console.warn('Compatibility video capture unavailable',error);return null;}
     return track;
   }
+  // Live codec order: AV1 only when this machine can encode it
+  // power-efficiently, else VP9, then H.264, then VP8. A codec that becomes
+  // CPU limited is demoted. Applied to every outgoing offer as well, because
+  // codec preferences only take effect at negotiation.
+  state.demotedCodecs=new Set();state.av1Efficient=false;
+  try{
+    navigator.mediaCapabilities?.encodingInfo?.({type:'webrtc',video:{contentType:'video/AV1',width:1920,height:1080,bitrate:3000000,framerate:24}})
+      .then(info=>{state.av1Efficient=!!(info?.supported&&info?.powerEfficient);}).catch(()=>{});
+  }catch{}
+  function videoCodecOrder(){
+    const caps=RTCRtpSender.getCapabilities?.('video');
+    if(!caps)return [];
+    const rank=c=>/AV1/i.test(c.mimeType)?(state.av1Efficient?0:9):/VP9/i.test(c.mimeType)?1:/H264/i.test(c.mimeType)?2:/VP8/i.test(c.mimeType)?3:5;
+    const media=caps.codecs.filter(c=>/^video\/(AV1|VP9|H264|VP8)$/i.test(c.mimeType));
+    const usable=media.filter(c=>!state.demotedCodecs.has(c.mimeType.toLowerCase())&&rank(c)<9);
+    const extras=caps.codecs.filter(c=>/^video\//i.test(c.mimeType)&&!media.includes(c));
+    return [...(usable.length?usable:media).sort((a,b)=>rank(a)-rank(b)),...extras];
+  }
+  function applyVideoCodecPreferences(transceiver){
+    if(!transceiver?.setCodecPreferences||transceiver.stopped)return;
+    const kind=transceiver.sender?.track?.kind||transceiver.receiver?.track?.kind;
+    if(kind!=='video')return;
+    const codecs=videoCodecOrder();
+    if(codecs.length)try{transceiver.setCodecPreferences(codecs);}catch{}
+  }
+  try{
+    const offer=RTCPeerConnection.prototype.createOffer;
+    if(!offer.marmaladeCodecs){
+      const wrapped=function(...args){
+        try{if(state.role==='host')for(const t of this.getTransceivers?.()||[])applyVideoCodecPreferences(t);}catch{}
+        return offer.apply(this,args);
+      };
+      wrapped.marmaladeCodecs=true;RTCPeerConnection.prototype.createOffer=wrapped;
+    }
+  }catch{}
+  // A slow-link guest gets a detail-first live picture: keep 1080p lines
+  // sharp at a lower frame quality. Everyone else keeps motion.
+  function applyContentHint(track){
+    if(!track||!('contentHint' in track))return;
+    const users=[...state.connections.values()].filter(e=>e.call&&e.conn?.open&&!e.localMirror&&e.call.peerConnection?.getSenders?.().some(x=>x.track===track));
+    const want=[...state.connections.values()].some(e=>e.slowLink&&e.call&&e.conn?.open)&&users.every(e=>e.slowLink||!e.call)?'detail':'motion';
+    if(track.contentHint!==want)try{track.contentHint=want;}catch{}
+  }
   // Change quality without renegotiating or restarting the movie whenever possible.
   // The guest's own signal applies only to their peer connection.
   async function tuneGuest(entry) {
@@ -5223,13 +5296,21 @@ html[data-reduce-transparency="true"] .guest-welcome-card{background:var(--surfa
     const bitrate = budgetForGuest(entry,Math.round(sending.bitrate *
       (current.height > STREAM_HEIGHT ?
         (entry.highBitrateFactor ?? 1)*(entry.highHeadroomFactor ?? 1) : 1)));
+    // Slow link: give the live bridge about 75% of the measured link (file +
+    // live), scaled down further while the encoder reports pressure.
+    let liveBitrate=bitrate;
+    if(entry.slowLink&&entry.fileLink?.linkBps>0){
+      liveBitrate=Math.min(bitrate,Math.max(900000,Math.round(entry.fileLink.linkBps*.75*(entry.slowFactor||1)/100000)*100000));
+    }
+    entry.liveTargetBps=liveBitrate;
+    applyContentHint(newTrack);
     const exactCapture=[...state.lowCompatCaptures.values()].find(c=>c.track===newTrack);
     const naturalHeight = newTrack.getSettings?.().height || exactCapture?.height || (wantsHigh ? sourceHeight() : STREAM_HEIGHT);
     const naturalWidth = newTrack.getSettings?.().width || exactCapture?.width || (wantsHigh ? media.videoWidth : STREAM_WIDTH);
     const scale = Math.max(1, naturalHeight / Math.max(1, sending.height),
       naturalWidth / Math.max(1, Math.round(sending.height * naturalWidth / Math.max(1, naturalHeight))));
     const relieve=(sending.height<current.height)||entry.motionRescue||entry.lastLimit==='bandwidth'||entry.blocky;
-    const signature = `${newTrack.id}/${bitrate}/${scale.toFixed(2)}/${current.fps}/${entry.motionRescue?'rescue':'detail'}/${entry.qualityStepsDown||0}`;
+    const signature = `${newTrack.id}/${liveBitrate}/${newTrack.contentHint||''}/${scale.toFixed(2)}/${current.fps}/${entry.motionRescue?'rescue':'detail'}/${entry.qualityStepsDown||0}`;
     if (signature === entry.applied) return;
     entry.tuning = true;
     try {
@@ -5246,7 +5327,7 @@ html[data-reduce-transparency="true"] .guest-welcome-card{background:var(--surfa
       }
       const params = sender.getParameters();
       if (!params.encodings?.length) return;
-      params.encodings[0].maxBitrate = bitrate;
+      params.encodings[0].maxBitrate = liveBitrate;
       // Manual capture carries the source cadence. Allow scheduler jitter
       // without a second 24 fps limiter silently dropping legitimate frames.
       const captureFpsCeiling=30;
@@ -5263,13 +5344,8 @@ html[data-reduce-transparency="true"] .guest-welcome-card{background:var(--surfa
       // resolution is hidden until the original file is ready.
       params.degradationPreference = 'maintain-resolution';
       try{
-        const caps=RTCRtpSender.getCapabilities?.('video');
         const transceiver=pc.getTransceivers?.().find(item=>item.sender===sender);
-        if(caps&&transceiver?.setCodecPreferences){
-          const rank=codec=>/H264/i.test(codec.mimeType)?0:/VP9/i.test(codec.mimeType)?1:2;
-          const codecs=caps.codecs.filter(codec=>/^video\//i.test(codec.mimeType)).sort((a,b)=>rank(a)-rank(b));
-          if(codecs.length)transceiver.setCodecPreferences(codecs);
-        }
+        if(transceiver)applyVideoCodecPreferences(transceiver);
       }catch{}
       let scalingSupported=true,applied=false;
       try {
@@ -5282,7 +5358,7 @@ html[data-reduce-transparency="true"] .guest-welcome-card{background:var(--surfa
           try {
             const compatible=sender.getParameters();
             if (!compatible.encodings?.length) throw error;
-            compatible.encodings[0].maxBitrate=bitrate;
+            compatible.encodings[0].maxBitrate=liveBitrate;
             compatible.encodings[0].maxFramerate=captureFpsCeiling;
             compatible.encodings[0].scaleResolutionDownBy=scale;
             compatible.degradationPreference='maintain-resolution';
@@ -9252,7 +9328,7 @@ html[data-reduce-transparency="true"] .guest-welcome-card{background:var(--surfa
     const pc=(state.role==='host'
       ?[...state.connections.values()].find(entry=>entry.call)?.call
       :state.guestCall)?.peerConnection;
-    let candidate='—',relay='direct',rtt='—',throughput='—';
+    let candidate='—',relay='direct',rtt='—',throughput='—',codec='—';
     if(pc?.getStats){
       try{
         const stats=await pc.getStats();
@@ -9274,6 +9350,11 @@ html[data-reduce-transparency="true"] .guest-welcome-card{background:var(--surfa
             state.observedRtt=Math.round(pair.currentRoundTripTime*1000);
             rtt=state.observedRtt+' ms';
           }
+          stats.forEach(item=>{
+            if((item.type==='inbound-rtp'||item.type==='outbound-rtp')&&!item.isRemote&&(item.kind==='video'||item.mediaType==='video')&&item.codecId){
+              const c=stats.get?.(item.codecId);if(c?.mimeType)codec=c.mimeType.replace(/^video\//i,'');
+            }
+          });
           const bytes=(pair.bytesReceived||0)+(pair.bytesSent||0);
           const now=performance.now();
           if(state.linkBytes&&now>state.linkBytes.at){
@@ -9306,6 +9387,7 @@ html[data-reduce-transparency="true"] .guest-welcome-card{background:var(--surfa
       'path '+path,
       'candidate '+candidate+(relay!=='direct'?' via '+relay:''),
       'rtt '+rtt,
+      'codec '+codec,
       'throughput '+throughput,
       ...(state.role==='guest'&&window.MarmaladeRollingBuffer?.getStatus?(()=>{
         const f=window.MarmaladeRollingBuffer.getStatus();
