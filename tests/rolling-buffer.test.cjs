@@ -292,7 +292,7 @@ test('parallel host lanes require an authorized primary and remain globally boun
  const aux=channel('guest',offer.id);aux.metadata.lane=1;api.hostChannel(aux);assert.equal(aux.open,false);
  const primary=channel('guest',offer.id);api.hostChannel(primary);
  const lanes=[1,7].map(lane=>{const c=channel('guest',offer.id);c.metadata.lane=lane;api.hostChannel(c);return c;});
- const invalid=channel('guest',offer.id);invalid.metadata.lane=8;api.hostChannel(invalid);assert.equal(invalid.open,false);
+ const invalid=channel('guest',offer.id);invalid.metadata.lane=24;api.hostChannel(invalid);assert.equal(invalid.open,false);
  await Promise.all([primary,...lanes].map((c,i)=>c.data({type:'read',id:1,offset:i*100,length:100})));
  for(const c of [primary,...lanes])assert.equal(c.sent.at(-1).type,'done');
  primary.close();for(const c of lanes)assert.equal(c.open,false);
@@ -344,7 +344,8 @@ test('initial source handoff requires a contiguous playable buffer, not disconne
  const {preflightPlayable}=require('../rolling-buffer.js');
  const ranges=(list)=>({length:list.length,start:i=>list[i][0],end:i=>list[i][1]});
  assert.equal(preflightPlayable(ranges([[0,0.1],[9,20]]),0,100),false);
- assert.equal(preflightPlayable(ranges([[0,3.2]]),0,100),false);
+ assert.equal(preflightPlayable(ranges([[0,2.2]]),0,100),false);
+ assert.equal(preflightPlayable(ranges([[0,3.2]]),0,100),true);
  assert.equal(preflightPlayable(ranges([[0,8.2]]),0,100),true);
  assert.equal(preflightPlayable(ranges([[0,3.2]]),2,100),false);
  assert.equal(preflightPlayable(ranges([[98,100]]),98.5,100),true);
@@ -361,4 +362,15 @@ test('live video pressure halves aggregate bulk budget, clean windows restore it
  now=8000;assert.equal(rate([sample(false,true)],true),1048576);
  now=10000;assert.equal(rate([{at:0,pressure:true}],true),1048576);
  assert.equal(rate([],false),33554432);
+});
+test('a straggling slice is re-requested on another lane and the first copy wins',async()=>{
+ const {readParallel}=require('../rolling-buffer.js');
+ const raw=Uint8Array.from({length:1100000},(_,i)=>(i*7)%253),hedged=[];
+ const started=Date.now();
+ const result=await readParallel(0,1048576,['a','b','c','d'],(at,len,lane)=>
+   lane==='d'?new Promise(()=>{}):Promise.resolve(raw.slice(at,at+len).buffer),
+ async()=>{throw Error('no recovery expected');},[],(p,slow)=>{hedged.push(slow);return Promise.resolve(raw.slice(p.offset,p.offset+p.length).buffer);});
+ assert.deepEqual(new Uint8Array(result),raw.slice(0,1048576));
+ assert.deepEqual(hedged,['d']);
+ assert(Date.now()-started<3000);
 });

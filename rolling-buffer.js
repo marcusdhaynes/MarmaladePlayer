@@ -9,9 +9,12 @@
  // One SCTP flow under loss and delay settles well below a 16 Mbit pipe.
  // Extra flows each carry their own window. A fast LAN never opens them.
  const delay=ms=>new Promise(resolve=>setTimeout(resolve,ms));
- const bridge=()=>root.MarmaladeAddonBridge;
+ const bridge=()=>root?.MarmaladeAddonBridge;
  const keys=new WeakMap(),hostChannels=new Set(),hostLaneInfo=new WeakMap();
- const MAX_LANES=8;
+ // A far path needs many more flows than a near one: Chrome's data channel
+ // moved about 17 KB per round trip per association in our tests, so 300 ms
+ // gives about 0.3-0.5 Mbps per lane. NEAR_LANES matches what main used.
+ const MAX_LANES=24,NEAR_LANES=8;
  let session=null,failedKey='',retryAt=0;
  function ahead(ranges,time){
    for(let i=0;i<(ranges?.length||0);i++)
@@ -25,7 +28,10 @@
    const end=ahead(ranges,from);
    return !end||!ahead(ranges,to)||Math.abs(from+end-to-ahead(ranges,to))>.08;
  }
- function goal(time,duration){return Math.max(0,Math.min(TARGET+5,duration-time));}
+ function goal(time,duration){
+   const paused=bridge()?.state?.hostPlaying===false;
+   return Math.max(0,Math.min((paused?TARGET*2:TARGET)+5,duration-time));
+ }
  function playable(ranges,time,duration){return ahead(ranges,time)>=Math.min(LOW,goal(time,duration))-.05;}
  function validRange(offset,length,total){
    return Number.isSafeInteger(offset)&&Number.isSafeInteger(length)&&offset>=0&&length>0&&length<=BLOCK&&offset<total&&length<=total-offset;
@@ -185,8 +191,25 @@
  const livePriorityBudget=createLivePriorityBudget({now:()=>root?.performance?.now?.()??Date.now()});
  function roomTransferRate(){
    const state=bridge()?.state;
-   const entries=[...(state?.connections?.values()||[])].filter(e=>e.conn?.open&&e.call&&!e.localMirror);
-   const rate=livePriorityBudget(entries.map(e=>e.liveTransferHealth),entries.length>0);
+   // A guest that is fetching the original file is switching away from its
+   // live picture. Loss on that picture is mostly its own file download, so it
+   // must not halve the file it is waiting for: on the far 300 ms link that
+   // feedback cut the whole transfer to about 1.8 Mbps and the guest never
+   // left the 540p live picture. Other guests' live pictures stay protected.
+   const fetching=new Set();
+   for(const c of hostChannels)if(c.open)fetching.add(hostLaneInfo.get(c)?.entry);
+   const entries=[...(state?.connections?.values()||[])].filter(e=>e.conn?.open&&e.call&&!e.localMirror&&!fetching.has(e));
+   let rate=livePriorityBudget(entries.map(e=>e.liveTransferHealth),entries.length>0);
+   // A guest whose link is slower than the movie watches the live bridge.
+   // While the movie plays, its file only gets what the live picture leaves
+   // (10% probe above the measured link so a faster link is discovered);
+   // while paused the file runs at full speed.
+   const playing=bridge()?.media?.paused===false;
+   if(playing)for(const e of state?.connections?.values()||[]){
+     if(!fetching.has(e)||!e.slowLink||!e.fileLink||Date.now()-e.fileLink.at>10000)continue;
+     const leftover=Math.max(256000,e.fileLink.linkBps*1.1-(e.liveTargetBps||e.fileLink.liveBps||0));
+     rate=Math.min(rate,Math.round(leftover/8));
+   }
    if(state)state.originalFileRateLimit=rate;
    return rate;
  }
@@ -212,14 +235,19 @@
    const lane=conn.metadata?.lane??0;
    if(!Number.isInteger(lane)||lane<0||lane>=MAX_LANES){conn.close();return true;}
    const primary=()=>[...hostChannels].find(c=>c.peer===conn.peer&&c.open&&hostLaneInfo.get(c)?.lane===0&&hostLaneInfo.get(c)?.entry===entry);
-   if(lane!==0&&!primary()){conn.close();return true;}
+   // On a long path the guest's extra lanes can reach the host through
+   // signaling before the host side of lane 0 has finished opening. Accept a
+   // lane while that lane 0 is still opening; every read still requires an
+   // open lane 0 through authorized().
+   const primaryRegistered=()=>[...hostChannels].some(c=>c.peer===conn.peer&&hostLaneInfo.get(c)?.lane===0&&hostLaneInfo.get(c)?.entry===entry);
+   if(lane!==0&&!primary()&&!primaryRegistered()){conn.close();return true;}
    for(const prior of [...hostChannels]){
      if(prior.peer===conn.peer&&(lane===0||hostLaneInfo.get(prior)?.lane===lane))prior.close();
    }
    // The aggregate channel limit is unchanged; additional lanes are optional.
    if(hostChannels.size>=MAX_BULK_GUESTS){conn.close();return true;}
    hostLaneInfo.set(conn,{lane,entry});hostChannels.add(conn);
-   let busy=false,invalid=0,lastId=0,queue=[];
+   let busy=false,invalid=0,lastId=0,queue=[],serving=0,abortId=0;
    const window=createTransferWindow();
    const authorized=()=>conn.open&&hostChannels.has(conn)&&a.state.connections.get(conn.peer)===entry&&entry.conn.open&&(lane===0||!!primary())&&hostSource(a.state)===file&&offer()?.id===o.id;
    const reply=m=>{if(authorized())conn.send(m);};
@@ -228,7 +256,9 @@
      // is never copied into one ArrayBuffer, and each slice is droppable
      // as soon as the data channel has accepted it.
      armChannelBackpressure(conn);
+     serving=m.id;
      for(let pos=0;pos<m.length;){
+       if(abortId===m.id||!authorized())return false;
        if(!await waitTransferCapacity(conn,window,authorized,{now:()=>root?.performance?.now?.()??Date.now()}))return false;
        const count=Math.min(PART,m.length-pos);
        const readAt=m.offset+pos;
@@ -254,6 +284,8 @@
      // waiting out a 30s range timeout, so the refill after a channel
      // replacement never built a three-minute window.
      if(busy){
+       const far=Math.abs(m.offset-(queue[0]?.offset??m.offset))>BLOCK;
+       if(far){abortId=serving;queue.length=0;queue.push(m);lastId=m.id;return;}
        if(queue.length>=2){if(++invalid>=8)conn.close();return;}
        queue.push(m);lastId=m.id;return;
      }
@@ -290,7 +322,7 @@
  function current(s){const a=bridge();return session===s&&!s.closed&&a?.state.role==='guest'&&a.state.guestConn===s.control&&!a.state.localVerified;}
  function send(s,m){if(s.control.open)try{s.control.send(m);}catch{}}
  function cancel(s){
-   s.closed=true;clearInterval(s.timer);clearTimeout(s.kickTimer);
+   s.closed=true;clearInterval(s.timer);clearInterval(s.laneTimer);clearTimeout(s.kickTimer);
    for(const req of s.requests.values()){clearTimeout(req.timer);req.reject(Error('Buffer session cancelled'));}
    s.requests.clear();s.cache.clear();
    void s.disk?.close();s.disk=null;
@@ -360,7 +392,7 @@
    if(!current(s)||!channel?.open||!validRange(offset,length,s.offer.size))return Promise.reject(Error('Invalid or disconnected range'));
    return new Promise((resolve,reject)=>{
      const now=()=>root?.performance?.now?.()??Date.now();
-     const id=++s.sequence,req={bytes:new Uint8Array(length),received:0,resolve,reject,timer:0,started:now(),channel};
+     const id=++s.sequence,req={bytes:new Uint8Array(length),received:0,resolve,reject,timer:0,started:now(),channel,offset};
      s.lastTransferAt=req.started;
      req.arm=()=>{
        clearTimeout(req.timer);
@@ -389,8 +421,12 @@
    if(m.type==='part'){
      const b=m.bytes instanceof ArrayBuffer?new Uint8Array(m.bytes):ArrayBuffer.isView(m.bytes)?new Uint8Array(m.bytes.buffer,m.bytes.byteOffset,m.bytes.byteLength):null;
      if(!b||!b.length||b.length>PART||m.offset!==req.received||req.received+b.length>req.bytes.length){finish(Error('Invalid movie range'));return;}
+     if(!req.received){
+       const wait=(root?.performance?.now?.()??Date.now())-req.started;
+       s.firstPartMs=s.firstPartMs==null?wait:Math.min(s.firstPartMs,wait);
+     }
      req.bytes.set(b,req.received);req.received+=b.length;
-     s.receivedBytes=(s.receivedBytes||0)+b.length;
+     s.receivedBytes=(s.receivedBytes||0)+b.length;noteReceived(s,b.length);
      s.lastTransferAt=root?.performance?.now?.()??Date.now();
      req.arm();
    }else if(m.type==='done'){finish(req.received===req.bytes.length?null:Error('Incomplete movie range'));}
@@ -410,7 +446,9 @@
  // Assign more bytes to a faster lane, while leaving a bounded probe on
  // each slower lane. Avoid a single slow transport holding an equal third.
  function splitRange(offset,length,lanes,rates=[]){
-   const min=128*1024,n=Math.max(1,Math.min(lanes,Math.max(1,Math.floor(length/min))));
+   // More than eight lanes only exist on a far path; give each a smaller
+   // piece so a 1 MB block spreads across all of them.
+   const min=lanes>8?32*1024:128*1024,n=Math.max(1,Math.min(lanes,Math.max(1,Math.floor(length/min))));
    const known=rates.slice(0,n).filter(x=>Number.isFinite(x)&&x>0);
    const baseline=known.length?Math.min(...known):1;
    const weights=Array.from({length:n},(_,i)=>Math.max(1,Math.min(4,(Number.isFinite(rates[i])&&rates[i]>0?rates[i]:baseline)/baseline)));
@@ -428,9 +466,38 @@
    const rate=length*8000/Math.max(1,elapsed);
    s.goodputBps=s.goodputBps==null?rate:s.goodputBps*.65+rate*.35;
  }
- async function readParallel(offset,length,lanes,request,recover,rates=[]){
+ // A block is only usable once its slowest piece lands. When half the pieces
+ // are in and a piece is still out after twice the median time (at least
+ // 750 ms), ask an idle lane for the same piece too and keep whichever copy
+ // arrives first, so one slow lane cannot hold up the in-order prefix.
+ async function readParallel(offset,length,lanes,request,recover,rates=[],hedge=null,clock=()=>root?.performance?.now?.()??Date.now()){
    const pieces=splitRange(offset,length,lanes.length,rates),out=new Uint8Array(length);
-   const results=await Promise.allSettled(pieces.map((p,i)=>request(p.offset,p.length,lanes[i])));
+   const t0=clock(),times=[];
+   const slots=pieces.map((p,i)=>{
+     const slot={resolved:false,hedged:false,pending:0};
+     slot.promise=new Promise((resolve,reject)=>{
+       slot.add=q=>{slot.pending++;Promise.resolve(q).then(v=>{if(!slot.resolved){slot.resolved=true;times.push(clock()-t0);slot.at=clock()-t0;resolve(v);}},e=>{if(--slot.pending===0&&!slot.resolved)reject(e);});};
+     });
+     slot.add(request(p.offset,p.length,lanes[i]));
+     return slot;
+   });
+   let timer=null;
+   if(typeof hedge==='function'&&pieces.length>=4){
+     timer=setInterval(()=>{
+       if(times.length<Math.ceil(pieces.length/2)||times.length===pieces.length)return;
+       const sorted=[...times].sort((a,b)=>a-b),median=sorted[sorted.length>>1];
+       if(clock()-t0<Math.max(750,2*median))return;
+       slots.forEach((slot,i)=>{
+         if(slot.resolved||slot.hedged)return;
+         let q=null;try{q=hedge(pieces[i],lanes[i]);}catch{}
+         if(q){slot.hedged=true;slot.add(q);}
+       });
+     },150);
+   }
+   let results;
+   try{results=await Promise.allSettled(slots.map(x=>x.promise));}finally{if(timer)clearInterval(timer);}
+   readParallel.lastSlowestMs=Math.max(0,...slots.map(x=>x.at||0));
+   readParallel.lastHedges=slots.filter(x=>x.hedged).length;
    for(let i=0;i<pieces.length;i++){
      const p=pieces[i],result=results[i];
      const bytes=new Uint8Array(result.status==='fulfilled'?result.value:await recover(p,result.reason,lanes[i]));
@@ -449,31 +516,151 @@
    const channels=[...(s.aux?.values()||[])];s.aux?.clear();
    for(const c of channels){rejectChannelRequests(s,c);try{c.close();}catch{}}
  }
- async function chooseLanes(s){
-   const now=Date.now();
-   if(!current(s)||s.reconnecting||!s.conn?.open)return [s.conn];
-   const cap=Math.min(MAX_LANES,Number(s.offer.parallelRanges)||1);
-   // Only use extra transport paths after measuring a slow primary path.
-   // Healthy LAN transfers retain the ordinary single-channel protocol.
-   if(cap>1&&s.receivedBytes>=256*1024&&s.goodputBps>0&&s.goodputBps<8e6&&now>=(s.nextLaneAttempt||0)){
-     s.nextLaneAttempt=now+4000;
-     // Setup must not block the primary range or accumulate duplicate opens.
-     if(!s.laneSetup){
-       const primary=s.conn;
-       s.laneSetup=(async()=>{
-         for(let lane=1;lane<cap;lane++){
-           if(!current(s)||s.reconnecting||s.conn!==primary)break;
-           if(s.aux?.get(lane)?.open)continue;
-           try{await openChannel(s,lane);}catch{
-             if(s.conn!==primary)break;
-             const c=s.aux?.get(lane);s.aux?.delete(lane);
-             if(c){rejectChannelRequests(s,c);try{c.close();}catch{}}
-           }
-         }
-       })().finally(()=>{s.laneSetup=null;});
-     }
+ // A short join timeline for the room readout and CI diagnostics.
+ function trace(s,ev){
+   if(!s)return;if(!s.timeline)s.timeline=[];
+   const t=Math.round((root?.performance?.now?.()??Date.now())-(s.t0||0));
+   s.timeline.push(t+' '+ev);if(s.timeline.length>60)s.timeline.splice(10,1);
+ }
+ // The file lanes' own selected candidate pair is the path that matters.
+ // Room-wide samples are a fallback, and are ignored when they are
+ // implausibly small next to the first reply the lanes actually waited for
+ // (CI reported 1 ms on a 300 ms path while lanes moved 0.25 Mbps each).
+ function linkRttMs(s){
+   if(Number.isFinite(s?.laneRttMs)&&s.laneRttMs>=1&&s.laneRttMs<30000)return s.laneRttMs;
+   const st=bridge()?.state,floor=Number.isFinite(s?.firstPartMs)?s.firstPartMs/4:0;
+   const samples=[st?.localClockBestRtt,st?.observedRtt].filter(n=>Number.isFinite(n)&&n>0&&n<30000&&n>=floor);
+   return samples.length?Math.min(...samples):null;
+ }
+ async function sampleLaneRtt(s){
+   const pc=s?.conn?.peerConnection;
+   if(!pc?.getStats||s.rttSampling)return;
+   s.rttSampling=true;
+   try{
+     const stats=await pc.getStats();let selected=null,pair=null;
+     stats.forEach(x=>{if(x.type==='transport'&&x.selectedCandidatePairId)selected=x.selectedCandidatePairId;});
+     stats.forEach(x=>{if(x.type==='candidate-pair'&&(selected?x.id===selected:x.state==='succeeded'&&x.nominated))pair=x;});
+     const rtt=Number(pair?.currentRoundTripTime)*1000;
+     if(Number.isFinite(rtt)&&rtt>0)s.laneRttMs=Math.round(rtt);
+   }catch{}finally{s.rttSampling=false;}
+ }
+ function movieBps(s){
+   const d=s.duration||bridge()?.state?.sharedDuration||0;
+   return d>0&&s.offer?.size>0?s.offer.size*8/d:0;
+ }
+ // Tell the host how fast the original file really arrives while the movie
+ // plays (only while ranges are moving), and whether this guest is on it.
+ function reportFileLink(s){
+   const a=bridge(),now=root?.performance?.now?.()??Date.now();
+   if(now-(s.t0||0)<3000)return;
+   if(a?.state?.hostPlaying!==false&&s.requests?.size){
+     const r=receiveMbps(s)*1e6;
+     if(r>0)s.playFileBps=s.playFileBps==null?r:s.playFileBps*.6+r*.4;
    }
-   return [s.conn,...(s.aux?.values()||[])].filter(c=>c?.open);
+   if(s.playFileBps==null)return;
+   const onFile=!!(s.ready&&s.attached&&!a.state.bufferShowingLive);
+   send(s,{type:'file-link',fileBps:Math.round(s.playFileBps),liveBps:Math.round(a.state.guestInboundBitrate||0),movieBps:Math.round(movieBps(s)),onFile});
+ }
+ // Honest receive rate: bytes that actually arrived in the last 4 s.
+ function noteReceived(s,bytes){
+   const t=root?.performance?.now?.()??Date.now();
+   if(!s.recv)s.recv=[];
+   s.recv.push([t,bytes]);
+   while(s.recv.length&&t-s.recv[0][0]>4000)s.recv.shift();
+ }
+ function receiveMbps(s){
+   const t=root?.performance?.now?.()??Date.now(),list=(s.recv||[]).filter(x=>t-x[0]<=4000);
+   if(!list.length)return 0;
+   const span=Math.max(1000,t-Math.min(list[0][0],t-1000));
+   return Math.round(list.reduce((n,x)=>n+x[1],0)*8/span/10)/100;
+ }
+ function parallelLaneCount(s){
+   // The first-byte wait of a range includes one round trip, so it stands in
+   // until the WebRTC stats report one.
+   const rtt=linkRttMs(s)??(s?.firstPartMs!=null?s.firstPartMs:null);
+   // Each SCTP association keeps its own loss-limited window, so N lanes carry
+   // roughly N times one lane on a lossy or distant path. A 200 ms+ path opens
+   // them at once. Any other path opens them only after a measured slow block,
+   // which includes the shaped 90 ms room test (one lane there moved about
+   // 1.3 Mbps, eight lanes about 5 Mbps). A fast LAN stays on one lane.
+   if(rtt!=null&&rtt>=180)return MAX_LANES;
+   if((s?.receivedBytes||0)>=256*1024&&s?.goodputBps>0&&s.goodputBps<8e6)return NEAR_LANES;
+   return 1;
+ }
+ async function ensureParallelLanes(s){
+   const now=Date.now();
+   if(!current(s)||s.reconnecting||!s.conn?.open)return;
+   const cap=Math.min(MAX_LANES,parallelLaneCount(s),Number(s.offer.parallelRanges)||1);
+   // Lanes that are already open stay open; closing them on a lower sample
+   // threw away the throughput they had just measured.
+   if(cap<2)return;
+   if(now<(s.nextLaneAttempt||0))return;
+   if(s.laneSetup)return;
+   s.nextLaneAttempt=now+4000;
+   const primary=s.conn;
+   // Open only the lanes that are missing. Re-opening every lane on each
+   // attempt replaced open, working lanes with new unopened ones, so a read
+   // never saw more than the first lane, and on a 300 ms path the new lanes
+   // were replaced again before their handshake finished.
+   const missing=[];
+   for(let lane=1;lane<cap;lane++){
+     const c=s.aux?.get(lane);
+     if(c?.open||c&&Date.now()-(c.marmaladeStartedAt||0)<10000)continue;
+     missing.push(lane);
+   }
+   if(!missing.length)return;
+   s.laneSetup=(async()=>{
+     await Promise.all(missing.map(lane=>openChannel(s,lane).catch(error=>{
+       s.laneFailures=(s.laneFailures||0)+1;s.laneError=String(error?.message||error).slice(0,80);
+       if(s.conn!==primary)return;
+       const c=s.aux?.get(lane);
+       s.aux?.delete(lane);
+       if(c){rejectChannelRequests(s,c);try{c.close();}catch{}}
+     })));
+   })().finally(()=>{s.laneSetup=null;});
+ }
+ async function chooseLanes(s,length=0){
+   if(!current(s)||s.reconnecting||!s.conn?.open)return [s.conn];
+   await ensureParallelLanes(s);
+   const open=()=>[s.conn,...(s.aux?.values()||[])].filter(c=>c?.open);
+   // A large read waits up to 3 s for lanes that are still opening. On a
+   // 300 ms path that is shorter than one 256 KB step on a single lane.
+   if(length>=256*1024&&s.laneSetup&&open().length<2&&parallelLaneCount(s)>1){
+     await Promise.race([s.laneSetup.catch(()=>{}),delay(3000)]);
+     if(!current(s)||s.reconnecting||!s.conn?.open)return [s.conn];
+   }
+   return open();
+ }
+ function mayBeFar(s){
+   const rtt=linkRttMs(s)??s?.firstPartMs??null;
+   return rtt==null||rtt>=50;
+ }
+ function parallelRange(s,offset,length,lanes){
+   return readParallel(offset,length,lanes,(at,count,c)=>request(s,at,count,c),async(p,error,c)=>{
+     if(!current(s)||!recoverableRangeFailure(error,c,c===s.conn?s.conn:(c.open?c:null),s.reconnecting))throw error;
+     if(c===s.conn&&error.code==='RANGE_TIMEOUT'){await reconnect(s);}
+     else if(c!==s.conn){try{c.close();}catch{}}
+     if(s.reconnectTask)await s.reconnectTask;
+     s.rangeRetries=(s.rangeRetries||0)+1;
+     const prefix=error.prefix instanceof Uint8Array?error.prefix:new Uint8Array(0);
+     const result=new Uint8Array(p.length),used=Math.min(prefix.length,p.length-1);
+     result.set(prefix.subarray(0,used));
+     result.set(new Uint8Array(await requestRecoverable(s,p.offset+used,p.length-used)),used);
+     return result.buffer;
+   },lanes.map(c=>s.laneRates?.get(c)),(p,slow)=>{
+     // Only a lane with nothing queued: the host treats a read more than
+     // 1 MB from its queue head as a seek and drops that queue.
+     const busy=new Map();
+     for(const req of s.requests.values())busy.set(req.channel,(busy.get(req.channel)||0)+1);
+     const idle=[s.conn,...(s.aux?.values()||[])].filter(c=>c?.open&&c!==slow&&(busy.get(c)||0)===0)
+       .sort((x,y)=>(s.laneRates?.get(y)||0)-(s.laneRates?.get(x)||0))[0];
+     if(!idle)return null;
+     s.hedges=(s.hedges||0)+1;
+     return request(s,p.offset,p.length,idle);
+   }).then(buf=>{
+     if(!s.ready)trace(s,'block '+Math.round(offset/1024)+'K slowest '+Math.round(readParallel.lastSlowestMs)+'ms hedged '+readParallel.lastHedges);
+     return buf;
+   });
  }
  function fetchBlock(s,offset,length){
    if(!s.inflight)s.inflight=new Map();
@@ -481,20 +668,49 @@
    if(pending)return pending;
    const job=(async()=>{
      if(s.reconnectTask)await s.reconnectTask;
-     const lanes=await chooseLanes(s),start=root?.performance?.now?.()??Date.now();
-     const result=lanes.length<2||length<256*1024?await requestRecoverable(s,offset,length):
-       await readParallel(offset,length,lanes,(at,count,c)=>request(s,at,count,c),async(p,error,c)=>{
-       if(!current(s)||!recoverableRangeFailure(error,c,c===s.conn?s.conn:(c.open?c:null),s.reconnecting))throw error;
-       if(c===s.conn&&error.code==='RANGE_TIMEOUT'){await reconnect(s);}
-       else if(c!==s.conn){try{c.close();}catch{}}
-       if(s.reconnectTask)await s.reconnectTask;
-       s.rangeRetries=(s.rangeRetries||0)+1;
-       const prefix=error.prefix instanceof Uint8Array?error.prefix:new Uint8Array(0);
-       const result=new Uint8Array(p.length),used=Math.min(prefix.length,p.length-1);
-       result.set(prefix.subarray(0,used));
-       result.set(new Uint8Array(await requestRecoverable(s,p.offset+used,p.length-used)),used);
-       return result.buffer;
-     },lanes.map(c=>s.laneRates?.get(c)));
+     const start=root?.performance?.now?.()??Date.now();
+     let lanes=await chooseLanes(s,length);
+     let result;
+     if(lanes.length<2&&length>=512*1024&&mayBeFar(s)){
+       // On a path that may be far, read a single-lane block in 256 KB steps
+       // and switch the rest to all lanes as soon as they open. One 1 MB read
+       // on one 300 ms lane took about 15 s and held the guest on the live
+       // picture through the whole join.
+       const out=new Uint8Array(length);let done=0;
+       while(done<length){
+         if(done&&length-done>=256*1024)lanes=await chooseLanes(s,length-done);
+         if(lanes.length>=2&&length-done>=256*1024){
+           const rest=parallelRange(s,offset+done,length-done,lanes);prefetchTail(s,offset);
+           out.set(new Uint8Array(await rest),done);done=length;break;
+         }
+         // The first step is small: lanes usually finish opening during it
+         // (CI: 0.9 s), and a 256 KB step on one 0.25 Mbps lane took 8 s.
+         const n=Math.min(done?256*1024:64*1024,length-done);
+         // If that step is slow once other lanes are open, fetch the whole
+         // remainder over them instead. CI (9feffc4): lane 0 began on a fast
+         // path, its first step then sat 19 s at 0.4 Mbps after the path
+         // changed, while 23 open lanes idled behind it.
+         let stepDone=false;
+         const step=requestRecoverable(s,offset+done,n).then(b=>({b}),e=>({e}));
+         const others=(async()=>{
+           const t=Date.now();
+           for(;;){
+             await delay(250);
+             if(stepDone||!current(s))return null;
+             const open=[...(s.aux?.values()||[])].filter(c=>c?.open);
+             if(open.length>=2&&Date.now()-t>Math.max(1500,3*(linkRttMs(s)||300)))return open;
+           }
+         })();
+         const first=await Promise.race([step,others]);stepDone=true;
+         if(first&&first.e)throw first.e;
+         if(first&&first.b){out.set(new Uint8Array(first.b),done);done+=n;continue;}
+         if(!first)throw Error('Buffer session cancelled');
+         s.stepSwitches=(s.stepSwitches||0)+1;trace(s,'step '+Math.round((offset+done)/1024)+'K slow, '+first.length+' lanes take over');
+         out.set(new Uint8Array(await parallelRange(s,offset+done,length-done,first)),done);done=length;
+       }
+       result=out.buffer;
+     }else if(lanes.length<2||length<256*1024)result=await requestRecoverable(s,offset,length);
+     else{const whole=parallelRange(s,offset,length,lanes);prefetchTail(s,offset);result=await whole;}
      recordBlockGoodput(s,length,(root?.performance?.now?.()??Date.now())-start);
      return result;
    })();
@@ -502,8 +718,37 @@
    job.finally(()=>{if(s.inflight?.get(offset)===job)s.inflight.delete(offset);}).catch(()=>{});
    return job;
  }
+ // Before the decoder starts it reads the header, then the index at the end
+ // of the file (WebM cues), and only then the playhead. Fetch the tail right
+ // after the header's slices are sent, so each lane holds one header slice
+ // and one tail slice (the host treats a far read behind a queued one as a
+ // seek and drops its queue, so nothing else is queued here).
+ function prefetchTail(s,offset){
+   if(offset!==0||s.ready||!(s.offer.size>2*BLOCK))return;
+   prefetchBlock(s,Math.floor((s.offer.size-1)/BLOCK)*BLOCK,0);
+ }
+ function prefetchBlock(s,at,keep){
+   if(!(at>=0)||at>=s.offer.size||s.cache.has(at)||s.inflight?.has(at))return;
+   void fetchBlock(s,at,Math.min(BLOCK,s.offer.size-at)).then(buf=>{
+     if(!current(s)||s.cache.has(at))return;
+     const next=new Uint8Array(buf);
+     s.cache.set(at,next);s.cacheBytes+=next.length;
+     while(s.cacheBytes>CACHE_LIMIT){
+       const key=s.cache.keys().next().value;
+       if(key===at||key===keep)break;
+       const evicted=s.cache.get(key);s.cacheBytes-=evicted.length;s.cache.delete(key);
+       if(s.disk)void s.disk.put(key,evicted);
+     }
+   }).catch(()=>{});
+ }
  async function read(s,offset,size){
    if(!Number.isSafeInteger(offset)||!Number.isSafeInteger(size)||offset<0||size<0||size>16*BLOCK)throw Error('Invalid decoder read');
+   if(!s.ready)trace(s,'read '+Math.round(offset/1024)+'K+'+Math.round(size/1024)+'K');
+   const out=await readRange(s,offset,size);
+   if(!s.ready)trace(s,'got '+Math.round(offset/1024)+'K');
+   return out;
+ }
+ async function readRange(s,offset,size){
    evictStaleCache(s);
    const length=Math.max(0,Math.min(size,s.offer.size-offset));
    const out=new Uint8Array(length);let written=0;
@@ -517,21 +762,12 @@
        block=await s.disk?.get(start);
        if(!block||block.length!==expected){
          if(!current(s))throw Error('Buffer session cancelled');
-         const follow=start+expected;
-         if(follow<s.offer.size&&!s.cache.has(follow)&&!s.inflight?.has(follow)){
-           const followLength=Math.min(BLOCK,s.offer.size-follow);
-           void fetchBlock(s,follow,followLength).then(buf=>{
-             if(!current(s)||s.cache.has(follow))return;
-             const next=new Uint8Array(buf);
-             s.cache.set(follow,next);s.cacheBytes+=next.length;
-             while(s.cacheBytes>CACHE_LIMIT){
-               const key=s.cache.keys().next().value;
-               if(key===follow||key===start)break;
-               const evicted=s.cache.get(key);s.cacheBytes-=evicted.length;s.cache.delete(key);
-               if(s.disk)void s.disk.put(key,evicted);
-             }
-           }).catch(()=>{});
-         }
+         // On a far path with one lane, a prefetched next block shares that
+         // lane and doubles the wait for the block the decoder needs now. CI
+         // join: the header block took 15 s while its follower used the lane.
+         const lanesOpen=[s.conn,...(s.aux?.values()||[])].filter(c=>c?.open).length;
+         // The header block fetches the file's tail instead (see fetchBlock).
+         if((lanesOpen>=2||!mayBeFar(s))&&!(start===0&&!s.ready))prefetchBlock(s,start+expected,start);
          const downloaded=await fetchBlock(s,start,expected);
          const warmed=s.cache.get(start);
          block=warmed instanceof Uint8Array&&warmed.length===expected?warmed:new Uint8Array(downloaded);
@@ -556,24 +792,77 @@
      try{fn();}catch(e){clear();reject(e);}
    });
  }
+ function timeByte(s,time){
+   const size=s.offer?.size||0,duration=s.duration||0;
+   if(!(size>0)||!(duration>0))return 0;
+   return Math.max(0,Math.min(size-1,Math.floor(Math.max(0,time)/duration*size)));
+ }
  function evictStaleCache(s){
    const duration=s.duration||0,size=s.offer?.size||0;
    if(!(duration>1)||!(size>0)||!s.cache?.size)return;
-   const playByte=Math.floor(Math.max(0,position(s))/duration*size);
-   const keepFrom=Math.max(0,playByte-Math.floor(30/duration*size));
+   const playByte=timeByte(s,position(s));
+   const keepFrom=Math.max(0,playByte-Math.floor(45/duration*size));
    for(const key of [...s.cache.keys()]){
      if(key+BLOCK<keepFrom){
        const evicted=s.cache.get(key);
        s.cacheBytes-=evicted?.length||0;
        s.cache.delete(key);
+       if(evicted&&s.disk)void s.disk.put(key,evicted);
      }
    }
+ }
+ function cancelFarReads(s,time){
+   const focus=timeByte(s,time);
+   for(const [id,req] of s.requests){
+     if(Math.abs((req.offset||0)-focus)<=2*BLOCK)continue;
+     clearTimeout(req.timer);s.requests.delete(id);
+     const error=Error('Seek superseded');error.code='SEEK';
+     req.reject(error);
+   }
+   if(s.inflight){
+     for(const key of [...s.inflight.keys()])if(Math.abs(key-focus)>2*BLOCK)s.inflight.delete(key);
+   }
+ }
+ async function warmIdle(s){
+   if(!current(s)||s.warming||!s.offer)return;
+   const playing=bridge()?.state?.hostPlaying!==false;
+   const time=position(s);
+   const cushion=ahead(s.buffer?.buffered,time);
+   if(playing&&cushion<20)return;
+   if(!playing&&cushion<6)return;
+   s.warming=true;
+   try{
+     const targets=[time-30,time-10,time+10,time+30];
+     if(!playing)targets.push(time+120,time+300,time+600);
+     const chapters=bridge()?.state?.chapterStarts;
+     if(Array.isArray(chapters)){
+       for(const start of chapters){
+         if(Math.abs(start-time)>8&&Math.abs(start-time)<900)targets.push(start);
+       }
+     }
+     for(const target of targets){
+       if(!current(s)||target<1||target>=s.duration-1)continue;
+       const start=Math.floor(timeByte(s,target)/BLOCK)*BLOCK;
+       if(s.cache.has(start)||s.inflight?.has(start))continue;
+       const expected=Math.min(BLOCK,s.offer.size-start);
+       const cached=await s.disk?.get(start);
+       if(cached?.length===expected)continue;
+       const bytes=new Uint8Array(await fetchBlock(s,start,expected));
+       if(!current(s))return;
+       if(s.disk)await s.disk.put(start,bytes);
+       else if(!s.cache.has(start)&&s.cacheBytes+bytes.length<=CACHE_LIMIT){
+         s.cache.set(start,bytes);s.cacheBytes+=bytes.length;
+       }
+     }
+   }catch{}
+   finally{s.warming=false;}
  }
  async function prune(s,time,aggressive=false){
    const ranges=s.buffer.buffered,remove=[];
    // Keep about 30s behind the playhead and one target window ahead.
    // A few extra seconds absorb a keyframe that starts just inside the window.
-   const back=Math.max(0,time-(aggressive?2:30)),end=time+TARGET+8;
+   const paused=bridge()?.state?.hostPlaying===false;
+   const back=Math.max(0,time-(aggressive?2:paused?90:45)),end=time+(paused?TARGET*2:TARGET)+8;
    for(let i=0;i<ranges.length;i++){
      const a=ranges.start(i),b=ranges.end(i);
      if(a<back-.5)remove.push([a,Math.min(b,back)]);
@@ -595,10 +884,13 @@
     if(s.capacity<TARGET+5&&Date.now()>=(s.quotaRetryAt||0)){
       s.capacity=Math.min(TARGET+5,Math.max(LOW,s.capacity+5));s.quotaRetryAt=Date.now()+QUOTA_RETRY_MS;
     }
+    if(a.state.hostPlaying===false)s.capacity=Math.max(s.capacity,Math.min(TARGET*2+5,goal(time,s.duration)));
     const wanted=Math.min(s.capacity,goal(time,s.duration));
-   if(available>=wanted-.15){kick(s,200);return;}
+   if(available>=wanted-.15){void warmIdle(s);kick(s,200);return;}
    s.running=true;
    try{
+     if(s.seenRevision!=null&&s.seenRevision!==a.state.hostSyncVersion)cancelFarReads(s,time);
+     s.seenRevision=a.state.hostSyncVersion;
      await prune(s,time);
      if(!current(s))return;
      // A seek outside the downloaded window starts at the new playhead;
@@ -630,8 +922,18 @@
        if(revision!==a.state.hostSyncVersion&&changedWindow(ranges,time,position(s))){
          s.cursor=null;kick(s);return;
        }
-       s.cursor=latest+ahead(ranges,latest);
-       if(!ahead(ranges,latest)&&ranges.length)s.cursor=ranges.end(ranges.length-1);
+       const covered=ahead(ranges,latest);
+       if(covered>0)s.cursor=latest+covered;
+       else {
+         // Keep reading forward from a keyframe just behind the playhead.
+         // Seeking again emits another one-second fragment and never closes the hole.
+         let follow=false;
+         for(let i=0;i<ranges.length;i++){
+           const end=ranges.end(i);
+           if(end<=latest+.25&&latest-end<20)follow=true;
+         }
+         s.cursor=follow?latest:null;
+       }
        s.emptyReads=0;
        if(!s.ready&&playable(ranges,latest,s.duration)){
          s.ready=true;send(s,{type:'buffered-file-active',id:s.offer.id,active:true});
@@ -644,11 +946,12 @@
      }
      if(chunk?.finished&&ahead(s.buffer.buffered,latest)<wanted-.5)s.cursor=null;
      kick(s,chunk?.data?.byteLength?0:300);
-   }catch(e){if(current(s)){if(s.reconnecting||!s.conn?.open){s.cursor=null;void reconnect(s);}else stop(true,e.message);}}
+   }catch(e){if(current(s)){if(e?.code==='SEEK'){s.cursor=null;kick(s);}else if(s.reconnecting||!s.conn?.open){s.cursor=null;void reconnect(s);}else stop(true,e.message);}}
    finally{s.running=false;}
  }
  async function openChannel(s,lane=0){
    const a=bridge(),conn=a.state.peer.connect(s.control.peer,{label:LABEL,reliable:true,metadata:{id:s.offer.id,lane}});
+   conn.marmaladeStartedAt=Date.now();
    if(lane===0)s.conn=conn;
    else{if(!s.aux)s.aux=new Map();s.aux.set(lane,conn);}
    const active=()=>lane===0?s.conn===conn:s.aux?.get(lane)===conn;
@@ -662,7 +965,7 @@
    conn.on('close',lost);conn.on('error',lost);
    await new Promise((resolve,reject)=>{
      const timer=setTimeout(()=>reject(Error('Media transfer connection timed out')),10000);
-     conn.on('open',()=>{clearTimeout(timer);resolve();});conn.on('error',e=>{clearTimeout(timer);reject(e);});conn.on('close',()=>{clearTimeout(timer);reject(Error('Media transfer closed'));});
+     conn.on('open',()=>{clearTimeout(timer);if(lane<2||lane%8===0)trace(s,'lane'+lane+' open');resolve();});conn.on('error',e=>{clearTimeout(timer);reject(e);});conn.on('close',()=>{clearTimeout(timer);reject(Error('Media transfer closed'));});
    });
  }
  function reconnect(s){
@@ -701,7 +1004,55 @@
  function preflightPlayable(ranges,time,duration){
    // More runway than the ordinary 3-second resume floor prevents
    // repeated source changes as soon as the first playable chunk arrives.
-   return ahead(ranges,time)>=Math.max(0,Math.min(8,duration-time)-.05);
+   return ahead(ranges,time)>=Math.max(0,Math.min(3,duration-time)-.05);
+ }
+ // When the file arrives slower than the movie plays (fraction f of real
+ // time), switching now would stall. Pick a later switch point T so that the
+ // bytes from T, fetched while the live bridge plays up to T, outlast the
+ // rest of the movie: f*(T-now) >= (1-f)*(D-T) + cushion, i.e.
+ // T = (1-f)*D + f*now + cushion. Fill from T into the disk cache (pauses
+ // fill at full speed), then switch when the playhead reaches T with enough
+ // covered. If that cannot fit in storage, stay on the sharp live bridge.
+ function slowLinkCushion(){
+   const v=Number(root?.localStorage?.getItem?.('marmalade:slow-link-cushion-seconds'));
+   return Number.isFinite(v)&&v>=0&&v<=600?v:10;
+ }
+ function coveredFrom(s,start){
+   let k=Math.floor(start/BLOCK)*BLOCK,bytes=0;
+   while(k<s.offer.size&&(s.filled?.has(k)||s.cache.has(k))){bytes+=Math.min(BLOCK,s.offer.size-k);k+=BLOCK;}
+   return {bytes,next:k};
+ }
+ async function slowLinkGate(s){
+   if(!s.filled)s.filled=new Set();
+   const settle=Date.now()+4000;
+   while(current(s)&&s.playFileBps==null&&Date.now()<settle)await delay(250);
+   let plan=null;
+   while(current(s)){
+     const movie=movieBps(s),f=movie>0&&s.playFileBps>0?Math.min(1,s.playFileBps/movie):1;
+     s.slowLink=f<0.98?{fraction:Math.round(f*100)/100}:null;
+     if(f>=0.98){trace(s,'file keeps up');return;}
+     const D=s.duration,now=position(s),c=slowLinkCushion();
+     if(!plan||now>plan.start+1||Math.abs(plan.f-f)>0.15){
+       const start=Math.min(D-1,(1-f)*D+f*now+c);
+       plan={f,start,startByte:Math.floor(timeByte(s,start)/BLOCK)*BLOCK};
+       trace(s,'slow link '+Math.round(f*100)+'%: switch at '+Math.round(start)+' s');
+     }
+     const need=((1-f)*(D-plan.start)+c)*movie/8;
+     const room=s.disk?200*BLOCK:CACHE_LIMIT-2*BLOCK;
+     Object.assign(s.slowLink,{switchAt:Math.round(plan.start),needMB:Math.round(need/1e5)/10});
+     const cov=coveredFrom(s,plan.startByte);
+     s.slowLink.coveredMB=Math.round(cov.bytes/1e5)/10;
+     if(cov.bytes>=need&&now>=plan.start-0.5){trace(s,'slow link cushion ready');return;}
+     if(need>room||cov.bytes>=need||cov.next>=s.offer.size){await delay(1000);continue;}
+     const len=Math.min(BLOCK,s.offer.size-cov.next);
+     try{
+       const bytes=new Uint8Array(await fetchBlock(s,cov.next,len));
+       if(!current(s))return;
+       if(s.disk){await s.disk.put(cov.next,bytes);s.filled.add(cov.next);}
+       else if(s.cacheBytes+bytes.length<=CACHE_LIMIT){s.cache.set(cov.next,bytes);s.cacheBytes+=bytes.length;}
+       else await delay(1000);
+     }catch{await delay(1000);}
+   }
  }
  async function prepareInitialBuffer(s,mime,header){
    const v=document.createElement('video');
@@ -746,13 +1097,19 @@
  async function start(o,control){
    const a=bridge();
    if(!a?.state.peer||!root.MediaSource||!root.MediaSource.isTypeSupported)return;
-   const s={offer:o,control,conn:null,requests:new Map(),sequence:0,cache:new Map(),cacheBytes:0,readTail:Promise.resolve(),closed:false,attached:false,ready:false,running:false,cursor:null,capacity:TARGET+5,emptyReads:0};
+   const s={offer:o,control,conn:null,requests:new Map(),sequence:0,cache:new Map(),cacheBytes:0,readTail:Promise.resolve(),closed:false,attached:false,ready:false,running:false,cursor:null,capacity:TARGET+5,emptyReads:0,t0:root?.performance?.now?.()??Date.now()};
    session=s;
    try{
      // Optional storage must never delay room playback or connection setup.
-     void openDiskCache(root).then(disk=>{if(current(s))s.disk=disk;else void disk?.close();}).catch(()=>{});
+     void openDiskCache(root,256*BLOCK).then(disk=>{if(current(s))s.disk=disk;else void disk?.close();}).catch(()=>{});
      await openChannel(s);
      if(!current(s))return;
+     // Extra channels join while the first bytes already move. Waiting for
+     // every handshake before the first read kept a far guest on the live picture.
+     if(parallelLaneCount(s)>1)void ensureParallelLanes(s);
+     // The round trip is often unknown when the first read starts. Check
+     // again while reads run, so a far path opens its lanes in time.
+     s.laneTimer=setInterval(()=>{if(!current(s))return;if(++s.laneTicks%4===1)void sampleLaneRtt(s);if(s.laneTicks%4===3)reportFileLink(s);if(parallelLaneCount(s)>1)void ensureParallelLanes(s);},500);s.laneTicks=0;
      const module=await import('./vendor/libav-wasm/index.js');
      const base=new URL('./vendor/libav-wasm/',document.baseURI).href;
      let header=null,lastError;
@@ -762,7 +1119,7 @@
          s.remuxer=await module.makeRemuxer({publicPath:base,workerUrl,workerOptions:{type:'module'},length:o.size,bufferSize:BLOCK,
            read:(offset,size)=>{const next=s.readTail.then(()=>read(s,offset,size));s.readTail=next.catch(()=>{});return next;}});
          if(!current(s)){await s.remuxer.destroy();return;}
-         header=await s.remuxer.init();if(!header?.info?.output)throw Error('No playable tracks');break;
+         header=await s.remuxer.init();trace(s,'init done');if(!header?.info?.output)throw Error('No playable tracks');break;
        }catch(e){lastError=e;try{await s.remuxer?.destroy?.();}catch{}s.remuxer=null;}
      }
      if(!current(s))return;
@@ -772,8 +1129,10 @@
      if(!audioMimeType||!root.MediaSource.isTypeSupported(mime))throw Error('Source codec unavailable in this browser');
      s.duration=Number(header.info.input?.duration)||a.state.sharedDuration;
      if(!Number.isFinite(s.duration)||s.duration<=0)throw Error('Unknown movie duration');
+     await slowLinkGate(s);
+     if(!current(s))return;
      s.preparing=true;
-     const initial=await prepareInitialBuffer(s,mime,header);
+     const initial=await prepareInitialBuffer(s,mime,header);trace(s,'initial ready');
      if(!current(s))return;
      const ms=new MediaSource();s.ms=ms;s.url=URL.createObjectURL(ms);
      const opened=new Promise((resolve,reject)=>{const timer=setTimeout(()=>reject(Error('MediaSource open timed out')),8000);ms.addEventListener('sourceopen',()=>{clearTimeout(timer);resolve();},{once:true});});
@@ -835,7 +1194,8 @@
    return {target,capacity:s.capacity,ready:s.ready,preparing:!!s.preparing,seconds:s.buffer?ahead(s.buffer.buffered,time):0,
      cacheBytes:s.cacheBytes||0,
      reconnecting:!!s.reconnecting,quotaLimited:s.capacity<Math.min(TARGET+5,remaining),
-     diskBytes:s.disk?.size||0,diskAvailable:!!s.disk,transferLanes:(s.conn?.open?1:0)+[...(s.aux?.values()||[])].filter(c=>c.open).length,...transferHealth(s,root?.performance?.now?.()??Date.now())};
+     diskBytes:s.disk?.size||0,diskAvailable:!!s.disk,transferLanes:(s.conn?.open?1:0)+[...(s.aux?.values()||[])].filter(c=>c.open).length,linkRttMs:linkRttMs(s),laneRttMs:s.laneRttMs??null,firstPartMs:s.firstPartMs??null,receiveMbps:receiveMbps(s),wantedLanes:parallelLaneCount(s),laneFailures:s.laneFailures||0,laneError:s.laneError||'',
+     hedges:s.hedges||0,stepSwitches:s.stepSwitches||0,slowLink:s.slowLink||null,playFileMbps:s.playFileBps!=null?Math.round(s.playFileBps/1e4)/100:null,laneMbps:[s.conn,...(s.aux?.values()||[])].filter(c=>c?.open).map(c=>Math.round((s.laneRates?.get(c)||0)/1e4)/100),timeline:(s.timeline||[]).slice(-40),...transferHealth(s,root?.performance?.now?.()??Date.now())};
  }
  if(typeof module!=='undefined'&&module.exports)module.exports={ahead,changedWindow,goal,playable,validRange,openDiskCache,bufferStatus,createTransferScheduler,createLivePriorityBudget,createTransferWindow,waitTransferCapacity,resumeRange,interruptedRange,transferHealth,splitRange,readParallel,recordBlockGoodput,rejectChannelRequests,retryBufferDelay,preflightPlayable,rangeDeadline,rangeTimeoutError,recoverableRangeFailure,TARGET};
  if(!root)return;

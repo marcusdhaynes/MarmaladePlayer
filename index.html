@@ -1608,8 +1608,16 @@ html[data-reduce-transparency="true"] .guest-welcome-card{background:var(--surfa
         // are returned to the browsers.
         const config=await fetch(new URL('relay-config.json',document.baseURI),{cache:'no-store',signal:AbortSignal.timeout(2200)});
         if(config.ok){
-          const {credentialEndpoint}=await config.json();
-          if(credentialEndpoint){
+          const {credentialEndpoint,iceServers:configured}=await config.json();
+          if(Array.isArray(configured)&&configured.length){
+            managedRelayServers=configured.flatMap(row=>{
+              const urls=(Array.isArray(row.urls)?row.urls:[row.urls]).filter(validTurnUrl);
+              return urls.length&&typeof row.username==='string'&&typeof row.credential==='string'&&row.username&&row.credential?[{urls,username:row.username,credential:row.credential}]:[];
+            });
+            managedLoaded=managedRelayServers.length>0;
+            if(managedLoaded)managedRelayExpires=Date.now()+10*60*1000;
+          }
+          if(!managedLoaded&&credentialEndpoint){
             const url=new URL(credentialEndpoint,document.baseURI);
             if(url.protocol==='https:'){
               const response=await fetch(url,{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({application:'marmaladeum'}),cache:'no-store',signal:AbortSignal.timeout(5000)});
@@ -2041,12 +2049,19 @@ html[data-reduce-transparency="true"] .guest-welcome-card{background:var(--surfa
     $('chapterList').replaceChildren();$('timelineChapterMarkers').replaceChildren();
     for(const id of ['chapterPrevious','chapterNext','chapterImport','chapterClear'])$(id).disabled=true;
   }
+  function resumeEnabled(){
+    return localPreference('resume-playback','true')!=='false';
+  }
+  function fileProgressKey(file){
+    return 'file:'+String(file.name||'').toLowerCase()+'|'+file.size+'|'+(file.lastModified||0);
+  }
   function progressKeys(){
     if(state.role==='host'&&state.source==='native'&&state.nativeMediaKey)
       return ['library:'+state.nativeMediaKey];
     if(state.role==='host'&&state.source==='file'&&state.file){
       const file=state.file;
-      return ['file:'+file.name.toLowerCase()+'|'+file.size,
+      return [fileProgressKey(file),
+        'file:'+file.name.toLowerCase()+'|'+file.size,
         state.localFingerprint?'hash:'+state.localFingerprint:null].filter(Boolean);
     }
     if(state.role==='guest'&&state.remoteFingerprint){
@@ -2087,7 +2102,13 @@ html[data-reduce-transparency="true"] .guest-welcome-card{background:var(--surfa
     if(source?.kind==='search'&&source.url)return 'search:'+source.url;
     return 'local:'+file.name.toLowerCase()+'|'+file.size+'|'+(file.lastModified||0);
   }
-  function subtitleMediaKey(){return progressKeys()[0]||'';}
+  function subtitleMediaKey(){
+    // Captions stay with the movie's name and size. The resume position also
+    // records lastModified, and using that as the subtitle key hid every
+    // previously saved track and missed a file whose clock changed.
+    const keys=progressKeys();
+    return keys.find(key=>/^file:[^|]+\|\d+$/.test(key))||keys[0]||'';
+  }
   // Keep successfully loaded search results for the current video, bounded
   // to avoid retaining an unbounded number of archives in memory.
   const loadedSearchSubtitles=new Map();
@@ -2233,9 +2254,9 @@ html[data-reduce-transparency="true"] .guest-welcome-card{background:var(--surfa
   }
   function restoreWatchPosition(){
     if(state.gameFrameMode)return;
+    if(!resumeEnabled()){state.resumeChecked=true;return;}
     if(state.role!=='host'||!['file','native','hosted'].includes(state.source)||
       state.resumeChecked||!Number.isFinite(stableMovieDuration())||stableMovieDuration()<=0)return;
-    if(media.currentTime>2||!media.paused){state.resumeChecked=true;return;}
     const record=progressKeys().map(key=>watchProgress[key])
       .filter(value=>value&&Number.isFinite(value.time)&&Number.isFinite(value.updated))
       .sort((a,b)=>b.updated-a.updated)[0];
@@ -2245,9 +2266,13 @@ html[data-reduce-transparency="true"] .guest-welcome-card{background:var(--surfa
     const duration=stableMovieDuration();
     if(Math.abs(record.duration-duration)>Math.max(3,duration*.005))return;
     const point=record.time;
-    if(point<5||point>=Math.max(duration-30,duration*.98))return;
+    if(point<1||point>=Math.max(duration-30,duration*.98))return;
+    // A room restore or an early play() can leave the element at 0. Put the
+    // saved position back, and keep it there if a later reset lands on 0.
     try{
       media.currentTime=Math.min(point,duration-3);
+      state.resumeHoldPoint=media.currentTime;
+      state.resumeHoldUntil=performance.now()+5000;
       notify('Resumed '+el.fileName.textContent+' at '+timeString(point)+'.');
       void restoreSavedSubtitle();
     }catch{}
@@ -2860,6 +2885,9 @@ html[data-reduce-transparency="true"] .guest-welcome-card{background:var(--surfa
       playbackRate: media.playbackRate||1, advancing: hostMediaAdvancing(),
       duration: ['file','native','hosted'].includes(state.source) && Number.isFinite(stableMovieDuration()) ? stableMovieDuration() : 0,
       live: state.broadcasting || state.source === 'hosted', sourceHeight: sourceHeight(), sourceWidth: media.videoWidth || 0,
+      hostOutgoingBitrate: state.hostLink?.outgoing||0, hostUploadBitrate: state.hostLink?.upload||0,
+      hostQualityLimit: state.hostLink?.limit||'',
+      chapterStarts: chapterRows.slice(0, 24).map(row => Number(row.start)).filter(n => Number.isFinite(n) && n > 1),
       revision: state.transportRevision, fingerprint: state.localFingerprint,
       sentAt: performance.now(), seq: ++state.localSnapshotSequence,
       mediaKind: state.source === 'native' ? 'file' : state.source === 'hosted' ? 'hosted' : state.source,
@@ -2870,7 +2898,7 @@ html[data-reduce-transparency="true"] .guest-welcome-card{background:var(--surfa
       ackPeer: state.lastTransportAck?.peer || '', ackId: state.lastTransportAck?.id || 0 };
   }
   function syncState() {
-    if(state.role!=='host'||!state.peer)return;
+    if(state.role!=='host'||!state.peer||state.hostScrubTimer)return;
     const now=performance.now();
     if(state.hostMonitorRequested)updateHostMonitor();
     let complete=null;
@@ -2933,10 +2961,32 @@ html[data-reduce-transparency="true"] .guest-welcome-card{background:var(--surfa
     if (action === 'play') void media.play().catch(() => notify('Playback blocked. Tap play again.'));
     if (action === 'pause') media.pause();
     if (action === 'seek' && Number.isFinite(Number(value))) {
-      media.currentTime = Math.min(stableMovieDuration() || 0, Math.max(0, Number(value)));
-      issueKeyframe();
+      const point=Math.min(stableMovieDuration() || 0, Math.max(0, Number(value)));
+      // A chosen chapter, timestamp, or scrub is the viewer's position.
+      // The short guard that restores a saved resume must not pull it back.
+      state.resumeHoldUntil=0;
+      state.resumeHoldPoint=0;
+      state.pendingScrub=point;
+      state.seeking=true;
+      clearTimeout(state.hostScrubTimer);
+      // Arm the hold before currentTime, so the seeking event does not publish
+      // an intermediate scrub. Guests fetch the resting position once.
+      state.hostScrubTimer=setTimeout(()=>{
+        state.hostScrubTimer=0;
+        state.seeking=false;
+        issueKeyframe();
+        state.transportRevision++;
+        state.lastTransportAck=commandPeer&&Number.isSafeInteger(commandId)?{peer:commandPeer,id:commandId}:null;
+        updateTransport();
+        syncState();
+      },320);
+      media.currentTime=point;
+      updateTransport();
+      return;
     }
     if (action === 'skip' && Number.isFinite(Number(value))) {
+      state.resumeHoldUntil=0;
+      state.resumeHoldPoint=0;
       media.currentTime = Math.min(stableMovieDuration() || 0, Math.max(0, media.currentTime + Math.max(-60, Math.min(60, Number(value)))));
       issueKeyframe();
     }
@@ -3526,8 +3576,49 @@ html[data-reduce-transparency="true"] .guest-welcome-card{background:var(--surfa
   // The file window can run out a few seconds after the switch on a relay.
   // Pausing there leaves a frozen frame while the host clock runs away.
   // Keep the MediaSource on the main element and play the live track on top.
+  function liveBridgeBlurry(){
+    const cover=state.liveCover;
+    const height=(cover?.videoHeight)||(state.source==='remote'?media.videoHeight:0)||0;
+    const bitrate=state.guestInboundBitrate||0;
+    if(height>=720&&(bitrate===0||bitrate>=900000))return false;
+    if(height>0&&height<720)return true;
+    if(bitrate>0&&bitrate<700000)return true;
+    return false;
+  }
+  function ensureSharpening(){
+    let node=document.getElementById('guestSharpening');
+    if(node)return node;
+    node=document.createElement('div');
+    node.id='guestSharpening';
+    node.hidden=true;
+    node.setAttribute('role','status');
+    node.textContent='Sharpening…';
+    node.style.cssText='position:absolute;left:50%;top:58%;transform:translate(-50%,-50%);z-index:8;padding:8px 14px;border-radius:999px;background:rgba(16,16,20,.78);color:var(--text,#f8f4ed);border:1px solid rgba(255,255,255,.16);font-size:13px;letter-spacing:.08em;text-transform:uppercase;pointer-events:none;';
+    el.stage.append(node);
+    return node;
+  }
+  function hideSharpening(){
+    const node=document.getElementById('guestSharpening');
+    if(node)node.hidden=true;
+    state.sharpening=false;
+  }
   function showLiveDuringBuffer(){
     if(!liveStandbyReady())return false;
+    if(liveBridgeBlurry()){
+      const hold=ensureSharpening();
+      hold.hidden=false;
+      const cover=state.liveCover;
+      if(cover){
+        if(cover.videoHeight>=720){cover.hidden=false;try{cover.pause();}catch{}}
+        else{try{cover.pause();}catch{}cover.hidden=true;}
+      }
+      if(!media.paused)media.pause();
+      state.bufferShowingLive=true;
+      state.waitingForBuffer=false;
+      state.sharpening=true;
+      return true;
+    }
+    hideSharpening();
     const cover=ensureLiveCover();
     if(cover.srcObject!==state.guestLiveStream)cover.srcObject=state.guestLiveStream;
     cover.hidden=false;
@@ -3551,6 +3642,7 @@ html[data-reduce-transparency="true"] .guest-welcome-card{background:var(--surfa
     const cover=state.liveCover;
     if(cover){cover.pause();cover.hidden=true;}
     state.bufferShowingLive=false;
+    hideSharpening();
   }
   function ensureAudioUnlock(){
     let button=document.getElementById('guestAudioUnlock');
@@ -3808,7 +3900,7 @@ html[data-reduce-transparency="true"] .guest-welcome-card{background:var(--surfa
       // file. A host relocate, including a real rewind, is several seconds
       // and has to land once that spot is playable.
       const relocate=gap>0.8||gap<-4;
-      if((relocate&&ahead>=3)||ahead>=12){
+      if(ahead>=3){
         hideLiveDuringBuffer();
         if(Number.isFinite(at)){
           if(relocate)seekWithoutSnapBack(media, at);
@@ -4322,7 +4414,10 @@ html[data-reduce-transparency="true"] .guest-welcome-card{background:var(--surfa
     if(state.lastOpenedHandle)void saveHostHandle(state.lastOpenedHandle);
     const saved=readHostSession();
     if(!(saved&&file.name===saved.name&&Number(file.size)===Number(saved.size)))state.hostSessionSeek=null;
-    else if(!Number.isFinite(state.hostSessionSeek))state.hostSessionSeek=Number(saved.currentTime)||0;
+    else if(!Number.isFinite(state.hostSessionSeek)){
+      const point=Number(saved.currentTime)||0;
+      state.hostSessionSeek=point>=1?point:null;
+    }
     chooseVideo(file);
     updateRoomPanel();
   }
@@ -4606,6 +4701,19 @@ html[data-reduce-transparency="true"] .guest-welcome-card{background:var(--surfa
             void tuneAllGuests();
           }
         }
+        // The guest reports its measured original-file rate. When that is below
+        // the movie's bitrate the file cannot keep up yet, so the live bridge
+        // to this guest holds 1080p (lower frame quality, never lower
+        // resolution) and the file only gets what is left over.
+        if (data.type === 'file-link' && Number.isFinite(data.fileBps) && Number.isFinite(data.movieBps)) {
+          const fileBps=Math.max(0,data.fileBps),liveBps=Math.max(0,Number(data.liveBps)||0);
+          const slow=data.movieBps>0&&fileBps<data.movieBps&&!data.onFile;
+          const was=!!entry.slowLink;
+          entry.fileLink={at:Date.now(),fileBps,liveBps,linkBps:fileBps+liveBps,movieBps:data.movieBps};
+          entry.slowLink=slow;
+          if(slow&&!was){entry.qualityStepsDown=0;entry.congestedWindows=0;}
+          if(slow||was){entry.applied='';void tuneGuest(entry);}
+        }
         if (data.type === 'hello' || data.type === 'requeststate') send(conn, hostStatus());
         if (data.type === 'local-verified' && typeof data.verified === 'boolean') {
           entry.localMirror=data.verified;
@@ -4742,6 +4850,7 @@ html[data-reduce-transparency="true"] .guest-welcome-card{background:var(--surfa
   // down. Lower resolution stays sharp; holding 1080p on a full link pixelates.
   function sendLevelForGuest(entry){
     const selected=levelForGuest(entry);
+    if(entry.slowLink)return selected;
     const steps=Math.max(0,entry.qualityStepsDown||0);
     if(!steps)return selected;
     const lower=LEVELS.filter(level=>level.height<selected.height);
@@ -4897,6 +5006,17 @@ html[data-reduce-transparency="true"] .guest-welcome-card{background:var(--surfa
       const loss=entry.lastLoss||0;
       const networkLimited=outbound.qualityLimitationReason==='bandwidth';
       entry.lastLimit=outbound.qualityLimitationReason||'none';
+      // A codec the host cannot encode in real time is demoted for the next
+      // negotiation (AV1 -> VP9 -> H.264 -> VP8).
+      entry.cpuWindows=outbound.qualityLimitationReason==='cpu'?(entry.cpuWindows||0)+1:0;
+      if(entry.cpuWindows>=3){
+        entry.cpuWindows=0;
+        let mime='';stats.forEach(x=>{if(x.id===outbound.codecId)mime=x.mimeType||'';});
+        if(mime&&!state.demotedCodecs.has(mime.toLowerCase())&&videoCodecOrder().length>1){
+          state.demotedCodecs.add(mime.toLowerCase());
+          console.info('Encoder CPU limited; demoting',mime);
+        }
+      }
       const undersized=outbound.frameHeight>0&&outbound.frameHeight<targetHeight*.95;
       // A static shot need not spend the maximum bitrate. Only a link that is
       // actually lossy or bandwidth-limited yields the original-file transfer.
@@ -4916,7 +5036,12 @@ html[data-reduce-transparency="true"] .guest-welcome-card{background:var(--surfa
         const transferPressure=loss>.03;
         entry.liveTransferHealth={at:now,pressure:transferPressure,healthy:!transferPressure,local:Number.isFinite(rtt)&&rtt<.05};
         const roomBelow=LEVELS.filter(level=>level.height<height).length;
-        if(pressure){
+        if(entry.slowLink){
+          entry.congestedWindows=0;
+          const prior=entry.slowFactor||1;
+          entry.slowFactor=pressure?Math.max(.45,prior*.85):loss<.01&&!networkLimited?Math.min(1,prior+.05):prior;
+          if(entry.slowFactor!==prior){entry.applied='';void tuneGuest(entry);}
+        }else if(pressure){
           entry.clearQualityWindows=0;
           entry.congestedWindows=(entry.congestedWindows||0)+1;
           if(entry.congestedWindows>=2&&(entry.qualityStepsDown||0)<roomBelow){
@@ -4997,6 +5122,10 @@ html[data-reduce-transparency="true"] .guest-welcome-card{background:var(--surfa
           void tuneGuest(entry);
         }
       }
+      const sent=outbound.bytesSent||0;
+      const upload=previous&&secs?Math.max(0,(sent-(entry.previousBytesSent||0))*8/secs):0;
+      entry.previousBytesSent=sent;
+      state.hostLink={outgoing:outgoingCapacity||0,upload,limit:outbound.qualityLimitationReason||'none'};
       const report={
         type:'encoder-diagnostics',fps:fps||outbound.framesPerSecond||0,
         width:outbound.frameWidth||0,height:outbound.frameHeight||0,
@@ -5005,6 +5134,7 @@ html[data-reduce-transparency="true"] .guest-welcome-card{background:var(--surfa
         encoder:String(outbound.encoderImplementation||'unknown').slice(0,72),
         headroomFactor:entry.highHeadroomFactor||1,
         outgoingCapacity,
+        upload,
         motionRescue:!!entry.motionRescue
       };
       send(entry.conn,report);
@@ -5101,6 +5231,49 @@ html[data-reduce-transparency="true"] .guest-welcome-card{background:var(--surfa
     catch(error){console.warn('Compatibility video capture unavailable',error);return null;}
     return track;
   }
+  // Live codec order: AV1 only when this machine can encode it
+  // power-efficiently, else VP9, then H.264, then VP8. A codec that becomes
+  // CPU limited is demoted. Applied to every outgoing offer as well, because
+  // codec preferences only take effect at negotiation.
+  state.demotedCodecs=new Set();state.av1Efficient=false;
+  try{
+    navigator.mediaCapabilities?.encodingInfo?.({type:'webrtc',video:{contentType:'video/AV1',width:1920,height:1080,bitrate:3000000,framerate:24}})
+      .then(info=>{state.av1Efficient=!!(info?.supported&&info?.powerEfficient);}).catch(()=>{});
+  }catch{}
+  function videoCodecOrder(){
+    const caps=RTCRtpSender.getCapabilities?.('video');
+    if(!caps)return [];
+    const rank=c=>/AV1/i.test(c.mimeType)?(state.av1Efficient?0:9):/VP9/i.test(c.mimeType)?1:/H264/i.test(c.mimeType)?2:/VP8/i.test(c.mimeType)?3:5;
+    const media=caps.codecs.filter(c=>/^video\/(AV1|VP9|H264|VP8)$/i.test(c.mimeType));
+    const usable=media.filter(c=>!state.demotedCodecs.has(c.mimeType.toLowerCase())&&rank(c)<9);
+    const extras=caps.codecs.filter(c=>/^video\//i.test(c.mimeType)&&!media.includes(c));
+    return [...(usable.length?usable:media).sort((a,b)=>rank(a)-rank(b)),...extras];
+  }
+  function applyVideoCodecPreferences(transceiver){
+    if(!transceiver?.setCodecPreferences||transceiver.stopped)return;
+    const kind=transceiver.sender?.track?.kind||transceiver.receiver?.track?.kind;
+    if(kind!=='video')return;
+    const codecs=videoCodecOrder();
+    if(codecs.length)try{transceiver.setCodecPreferences(codecs);}catch{}
+  }
+  try{
+    const offer=RTCPeerConnection.prototype.createOffer;
+    if(!offer.marmaladeCodecs){
+      const wrapped=function(...args){
+        try{if(state.role==='host')for(const t of this.getTransceivers?.()||[])applyVideoCodecPreferences(t);}catch{}
+        return offer.apply(this,args);
+      };
+      wrapped.marmaladeCodecs=true;RTCPeerConnection.prototype.createOffer=wrapped;
+    }
+  }catch{}
+  // A slow-link guest gets a detail-first live picture: keep 1080p lines
+  // sharp at a lower frame quality. Everyone else keeps motion.
+  function applyContentHint(track){
+    if(!track||!('contentHint' in track))return;
+    const users=[...state.connections.values()].filter(e=>e.call&&e.conn?.open&&!e.localMirror&&e.call.peerConnection?.getSenders?.().some(x=>x.track===track));
+    const want=[...state.connections.values()].some(e=>e.slowLink&&e.call&&e.conn?.open)&&users.every(e=>e.slowLink||!e.call)?'detail':'motion';
+    if(track.contentHint!==want)try{track.contentHint=want;}catch{}
+  }
   // Change quality without renegotiating or restarting the movie whenever possible.
   // The guest's own signal applies only to their peer connection.
   async function tuneGuest(entry) {
@@ -5123,13 +5296,21 @@ html[data-reduce-transparency="true"] .guest-welcome-card{background:var(--surfa
     const bitrate = budgetForGuest(entry,Math.round(sending.bitrate *
       (current.height > STREAM_HEIGHT ?
         (entry.highBitrateFactor ?? 1)*(entry.highHeadroomFactor ?? 1) : 1)));
+    // Slow link: give the live bridge about 75% of the measured link (file +
+    // live), scaled down further while the encoder reports pressure.
+    let liveBitrate=bitrate;
+    if(entry.slowLink&&entry.fileLink?.linkBps>0){
+      liveBitrate=Math.min(bitrate,Math.max(900000,Math.round(entry.fileLink.linkBps*.75*(entry.slowFactor||1)/100000)*100000));
+    }
+    entry.liveTargetBps=liveBitrate;
+    applyContentHint(newTrack);
     const exactCapture=[...state.lowCompatCaptures.values()].find(c=>c.track===newTrack);
     const naturalHeight = newTrack.getSettings?.().height || exactCapture?.height || (wantsHigh ? sourceHeight() : STREAM_HEIGHT);
     const naturalWidth = newTrack.getSettings?.().width || exactCapture?.width || (wantsHigh ? media.videoWidth : STREAM_WIDTH);
     const scale = Math.max(1, naturalHeight / Math.max(1, sending.height),
       naturalWidth / Math.max(1, Math.round(sending.height * naturalWidth / Math.max(1, naturalHeight))));
     const relieve=(sending.height<current.height)||entry.motionRescue||entry.lastLimit==='bandwidth'||entry.blocky;
-    const signature = `${newTrack.id}/${bitrate}/${scale.toFixed(2)}/${current.fps}/${entry.motionRescue?'rescue':'detail'}/${entry.qualityStepsDown||0}`;
+    const signature = `${newTrack.id}/${liveBitrate}/${newTrack.contentHint||''}/${scale.toFixed(2)}/${current.fps}/${entry.motionRescue?'rescue':'detail'}/${entry.qualityStepsDown||0}`;
     if (signature === entry.applied) return;
     entry.tuning = true;
     try {
@@ -5146,7 +5327,7 @@ html[data-reduce-transparency="true"] .guest-welcome-card{background:var(--surfa
       }
       const params = sender.getParameters();
       if (!params.encodings?.length) return;
-      params.encodings[0].maxBitrate = bitrate;
+      params.encodings[0].maxBitrate = liveBitrate;
       // Manual capture carries the source cadence. Allow scheduler jitter
       // without a second 24 fps limiter silently dropping legitimate frames.
       const captureFpsCeiling=30;
@@ -5159,7 +5340,13 @@ html[data-reduce-transparency="true"] .guest-welcome-card{background:var(--surfa
       // A healthy link keeps the selected resolution. A full link must drop
       // resolution and keep frames moving; holding 1080p there block-pixelates
       // and then freezes. motionRescue is the same choice after encoder stalls.
-      params.degradationPreference = relieve ? 'maintain-framerate' : 'maintain-resolution';
+      // Keep the live bridge sharp. A far link that cannot hold that
+      // resolution is hidden until the original file is ready.
+      params.degradationPreference = 'maintain-resolution';
+      try{
+        const transceiver=pc.getTransceivers?.().find(item=>item.sender===sender);
+        if(transceiver)applyVideoCodecPreferences(transceiver);
+      }catch{}
       let scalingSupported=true,applied=false;
       try {
         await sender.setParameters(params);applied=true;
@@ -5171,10 +5358,10 @@ html[data-reduce-transparency="true"] .guest-welcome-card{background:var(--surfa
           try {
             const compatible=sender.getParameters();
             if (!compatible.encodings?.length) throw error;
-            compatible.encodings[0].maxBitrate=bitrate;
+            compatible.encodings[0].maxBitrate=liveBitrate;
             compatible.encodings[0].maxFramerate=captureFpsCeiling;
             compatible.encodings[0].scaleResolutionDownBy=scale;
-            compatible.degradationPreference=relieve?'maintain-framerate':'maintain-resolution';
+            compatible.degradationPreference='maintain-resolution';
             await sender.setParameters(compatible);
             applied=true;
           } catch { /* Existing capture-size fallback below. */ }
@@ -5309,6 +5496,9 @@ html[data-reduce-transparency="true"] .guest-welcome-card{background:var(--surfa
   // fallback; H.264 often avoids the software VP8 1080p encoder bottleneck.
   function preferEfficientVideoCodec(sdp){
     if(typeof sdp!=='string')return sdp;
+    // Where codec preferences are supported, the offer already carries the
+    // AV1/VP9/H.264/VP8 order; rewriting it here put H.264 back in front.
+    if(typeof RTCRtpTransceiver!=='undefined'&&RTCRtpTransceiver.prototype?.setCodecPreferences&&videoCodecOrder().length)return sdp;
     try{
       const sections=sdp.split(/(?=^m=)/m);
       for(let i=0;i<sections.length;i++){
@@ -5799,6 +5989,9 @@ html[data-reduce-transparency="true"] .guest-welcome-card{background:var(--surfa
         state.lastAcceptedRevision = Math.max(state.lastAcceptedRevision,data.revision);
         if (data.revision > state.hostSyncVersion) state.hostSyncVersion = data.revision;
       }
+      if (Array.isArray(data.chapterStarts)) {
+        state.chapterStarts = data.chapterStarts.filter(n => typeof n === 'number' && n > 1 && n < 1e7).slice(0, 24);
+      }
       if (typeof data.playing === 'boolean') state.hostPlaying = data.playing;
       if (typeof data.advancing === 'boolean') state.hostClockAdvancing = data.advancing;
       if (Number.isFinite(data.playbackRate) && data.playbackRate >= 0 && data.playbackRate <= 4)
@@ -6083,8 +6276,10 @@ html[data-reduce-transparency="true"] .guest-welcome-card{background:var(--surfa
             limit:String(data.limit||'unknown').slice(0,36),
             encodeMs:Math.max(0,data.encodeMs||0),
             headroomFactor:Math.max(1,Math.min(2,data.headroomFactor||1)),
-            outgoingCapacity:Math.max(0,data.outgoingCapacity||0)
+            outgoingCapacity:Math.max(0,data.outgoingCapacity||0),
+            upload:Math.max(0,data.upload||0)
           };
+          state.hostLink=state.highEncoderStats;
           updateDiagnostics();
         }
         if(data.type==='picture-probe' && Number.isFinite(data.brightness) &&
@@ -6292,12 +6487,14 @@ html[data-reduce-transparency="true"] .guest-welcome-card{background:var(--surfa
   }
   function applyHostSessionPosition(){
     const point=state.hostSessionSeek;
-    if(!Number.isFinite(point)||state.role!=='host')return false;
+    state.hostSessionSeek=null;
+    if(!resumeEnabled()||!Number.isFinite(point)||point<1||state.role!=='host')return false;
     const duration=stableMovieDuration();
     if(!(duration>0))return false;
-    try{media.currentTime=Math.min(Math.max(0,point),Math.max(0,duration-0.25));}catch{return false;}
+    try{media.currentTime=Math.min(point,Math.max(0,duration-0.25));}catch{return false;}
     state.resumeChecked=true;
-    state.hostSessionSeek=null;
+    state.resumeHoldPoint=media.currentTime;
+    state.resumeHoldUntil=performance.now()+5000;
     if(state.roomWantsPlay&&media.paused)void media.play().catch(()=>{});
     return true;
   }
@@ -6390,6 +6587,7 @@ html[data-reduce-transparency="true"] .guest-welcome-card{background:var(--surfa
       const stall = sample.frames > 0 && received > 10 && decodeFps < 5 ? 1 : 0;
        const incomingBitrate = 8 * Math.max(0, sample.bytes - (prev.bytes || 0)) / elapsed;
        state.bitrateEstimate = incomingBitrate;
+       state.guestInboundBitrate = incomingBitrate;
        const poor = frozen > 0 || stall || (decodeFps < 20 && received > 10) ||
          lost / Math.max(1, lost + received) > 0.04;
       const jitterFrames = sample.jitterFrames - prev.jitterFrames;
@@ -7415,8 +7613,13 @@ html[data-reduce-transparency="true"] .guest-welcome-card{background:var(--surfa
   document.addEventListener('pointerdown',event=>{
     if(el.settingsPanel.hidden&&el.subtitlePanel.hidden)return;
     const path=event.composedPath?.()||[];
+    const target=event.target;
+    // Firefox can omit the panel from composedPath for a click on a summary.
+    // contains() still sees that the press landed inside the open settings.
     const inside=path.some(node=>node===el.settingsPanel||node===el.subtitlePanel||
-      node===el.settingsBtn||node===el.subtitleBtn);
+      node===el.settingsBtn||node===el.subtitleBtn)||
+      (target&&(el.settingsPanel.contains(target)||el.subtitlePanel.contains(target)||
+        target===el.settingsBtn||target===el.subtitleBtn));
     if(!inside&&!(!el.settingsPanel.hidden&&el.settingsPanel.classList.contains('player-docked'))&&!(!el.subtitlePanel.hidden&&el.subtitlePanel.classList.contains('player-docked')))dismissPalettes();
   },true);
   window.addEventListener('keydown',event=>{
@@ -9049,7 +9252,12 @@ html[data-reduce-transparency="true"] .guest-welcome-card{background:var(--surfa
     updateRoomPanel();
     notify('This browser cannot decode that format. Try “Share a video-player window”.');
   });
-  for (const event of ['play', 'pause', 'seeked', 'ended']) media.addEventListener(event, () => {
+  media.addEventListener('timeupdate',()=>{
+    if(!state.resumeHoldUntil||performance.now()>state.resumeHoldUntil)return;
+    if(!(state.resumeHoldPoint>=1)||media.currentTime>=1)return;
+    try{media.currentTime=state.resumeHoldPoint;}catch{}
+  });
+  for (const event of ['play', 'pause', 'seeking', 'seeked', 'ended']) media.addEventListener(event, () => {
     if(state.role==='host'){
       if(event==='play'){
         state.roomWantsPlay=true;
@@ -9060,7 +9268,7 @@ html[data-reduce-transparency="true"] .guest-welcome-card{background:var(--surfa
       }
       persistHostSession();
     }
-    if(event==='pause'||event==='seeked'||event==='ended')saveWatchPosition(true);
+    if(event==='pause'||event==='seeking'||event==='seeked'||event==='ended')saveWatchPosition(true);
     updateTransport();syncState();
     if(event==='play')autoStartIfPlaying();
     if(event==='play'||event==='pause'||event==='ended')revealControls();
@@ -9115,7 +9323,86 @@ html[data-reduce-transparency="true"] .guest-welcome-card{background:var(--surfa
       recoveryCheck();
       if(state.bufferedMode || state.localVerified)void syncSeekablePlayback();
     }
+    void refreshLinkReadout();
   },1200);
+  async function refreshLinkReadout(){
+    const view=document.getElementById('roomLinkReadout');
+    if(!view)return;
+    const pc=(state.role==='host'
+      ?[...state.connections.values()].find(entry=>entry.call)?.call
+      :state.guestCall)?.peerConnection;
+    let candidate='—',relay='direct',rtt='—',throughput='—',codec='—';
+    if(pc?.getStats){
+      try{
+        const stats=await pc.getStats();
+        let pair=null;
+        // Use the transport's selected pair. Another succeeded pair (for
+        // example an unshaped host-to-host one) reported 1 ms on a 300 ms path.
+        let selectedId=null;
+        stats.forEach(item=>{if(item.type==='transport'&&item.selectedCandidatePairId)selectedId=item.selectedCandidatePairId;});
+        stats.forEach(item=>{
+          if(item.type!=='candidate-pair')return;
+          if(selectedId?item.id===selectedId:item.state==='succeeded'&&(item.nominated||item.selected))pair=item;
+        });
+        if(pair){
+          let remote=null;
+          stats.forEach(item=>{if(item.id===pair.remoteCandidateId)remote=item;});
+          candidate=remote?.candidateType||'—';
+          relay=candidate==='relay'?(remote?.address||remote?.url||'relay'):'direct';
+          if(Number.isFinite(pair.currentRoundTripTime)){
+            state.observedRtt=Math.round(pair.currentRoundTripTime*1000);
+            rtt=state.observedRtt+' ms';
+          }
+          stats.forEach(item=>{
+            if((item.type==='inbound-rtp'||item.type==='outbound-rtp')&&!item.isRemote&&(item.kind==='video'||item.mediaType==='video')&&item.codecId){
+              const c=stats.get?.(item.codecId);if(c?.mimeType)codec=c.mimeType.replace(/^video\//i,'');
+            }
+          });
+          const bytes=(pair.bytesReceived||0)+(pair.bytesSent||0);
+          const now=performance.now();
+          if(state.linkBytes&&now>state.linkBytes.at){
+            throughput=(((bytes-state.linkBytes.bytes)*8000)/(now-state.linkBytes.at)/1e6).toFixed(2)+' Mbps';
+          }
+          state.linkBytes={at:now,bytes};
+          if(state.role==='guest'){
+            let inbound=null;
+            stats.forEach(item=>{
+              if(item.type==='inbound-rtp'&&!item.isRemote&&(item.kind==='video'||item.mediaType==='video'))inbound=item;
+            });
+            const prev=state.linkVideoBytes;
+            if(inbound&&prev&&now>prev.at)state.guestInboundBitrate=Math.max(0,(inbound.bytesReceived-prev.bytes)*8/((now-prev.at)/1000));
+            if(inbound)state.linkVideoBytes={at:now,bytes:inbound.bytesReceived||0};
+          }
+        }
+      }catch{}
+    }
+    const path=state.role==='guest'
+      ?(state.sharpening?'sharpening':state.source==='buffered-guest'&&!state.bufferShowingLive?'file stream':state.bufferShowingLive||state.source==='remote'?'live bridge':'waiting')
+      :(state.broadcasting?'hosting':'local');
+    const shown=state.bufferShowingLive&&state.liveCover&&!state.liveCover.hidden?state.liveCover:media;
+    const height=shown?.videoHeight||0;
+    const ahead=state.role==='guest'?window.MarmaladeRollingBuffer?.aheadOfHost?.()||0:0;
+    const outgoing=state.highEncoderStats?.outgoingCapacity||state.hostLink?.outgoing||0;
+    const upload=state.highEncoderStats?.upload||state.hostLink?.upload||0;
+    const limit=state.highEncoderStats?.limit||state.hostLink?.limit||'—';
+    const kbps=n=>n?Math.round(n/1000)+' kbps':'—';
+    view.textContent=[
+      'path '+path,
+      'candidate '+candidate+(relay!=='direct'?' via '+relay:''),
+      'rtt '+rtt,
+      'codec '+codec,
+      'throughput '+throughput,
+      ...(state.role==='guest'&&window.MarmaladeRollingBuffer?.getStatus?(()=>{
+        const f=window.MarmaladeRollingBuffer.getStatus();
+        return f?['file '+(f.receiveMbps??0).toFixed(2)+' Mbps over '+f.transferLanes+' lanes, rtt '+(f.linkRttMs!=null?Math.round(f.linkRttMs)+' ms':'—')]:[];
+      })():[]),
+      'buffer '+(ahead?ahead.toFixed(1)+' s':'—'),
+      'decoded '+(height?height+'p':'—'),
+      'host outgoing '+kbps(outgoing),
+      'limit '+limit,
+      'upload '+kbps(upload)
+    ].join('\n');
+  }
   document.addEventListener('visibilitychange',()=>{
     if(document.visibilityState==='visible')hostTabForeground();
     else persistHostSession();

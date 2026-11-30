@@ -19,6 +19,15 @@ setTarget(receiver,140);setTarget(receiver,140);
 assert.equal(modernWrites,1);assert.equal(legacyWrites,0);
 const legacy={set jitterBufferTarget(v){throw Error('Unsupported');},set playoutDelayHint(v){legacyWrites++;assert.equal(v,.14);}};
 setTarget(legacy,140);setTarget(legacy,140);assert.equal(legacyWrites,1);
+// The settings button sits just below the fold at 1366x768. When Playwright
+// scrolls it in, Firefox clamps the scroll to the page end (337px) but the click
+// point is taken from an 18px-further scroll, so the click lands on #seekArea and
+// the panel never opens. Bring it into view first so no scroll is needed.
+async function openSettings(page){
+  await page.locator('#settingsBtn').evaluate(el=>el.scrollIntoView({block:'nearest'}));
+  await page.evaluate(()=>new Promise(r=>requestAnimationFrame(()=>requestAnimationFrame(r))));
+  await page.locator('#settingsBtn').click({force:true});
+}
 const engine=process.argv[2]||'chromium',launcher={chromium,firefox,webkit}[engine];
 assert.ok(launcher,'Unknown browser');
 const browser=await launcher.launch({headless:true});
@@ -32,7 +41,7 @@ try{
   assert.equal(await page.locator('#player').count(),1);
   // Verify real file import, explicit apply, reload persistence and scoped reset.
   await page.evaluate(()=>{localStorage.setItem('marmalade:last-joined-room-code','PRIVATE-ROOM');localStorage.setItem('marmalade:window-theme','glass');});
-  await page.locator('#settingsBtn').click({force:true});
+  await openSettings(page);
   await page.locator('#settingsTabVideo').click();
   await page.locator('#preferredSubtitleLanguage').selectOption('ar');
   assert.equal(await page.locator('#subSearchLanguage').inputValue(),'ar');
@@ -93,7 +102,7 @@ try{
   assert.equal(await page.locator('#preferredSubtitleLanguage').inputValue(),'ar');
   assert.equal(await page.locator('#subSearchLanguage').inputValue(),'ar');
   assert.equal(await page.evaluate(()=>localStorage.getItem('marmalade:window-theme')),'glass');
-  await page.locator('#settingsBtn').click({force:true});
+  await openSettings(page);
   await page.locator('#settingsBackup > summary').click();
   await page.locator('#settingsResetCategory').selectOption('controls');
   await page.locator('#settingsReset').click();
@@ -114,7 +123,7 @@ try{
     localStorage.setItem('marmalade:audio-night-mode','true');
     localStorage.setItem('marmalade:subtitle-offsets:v2','{}');
   });
-  await page.locator('#settingsBtn').click({force:true});
+  await openSettings(page);
   await page.locator('#settingsBackup > summary').click();
   await upload(exported);
   await page.waitForFunction(()=>document.querySelector('#settingsBackupStatus').textContent.includes('Validated full restore'));
@@ -128,7 +137,7 @@ try{
   assert.equal(await page.locator('[data-sub-key="textColor"]').inputValue(),'#ffcc00');
   assert.equal(await page.evaluate(()=>localStorage.getItem('marmalade:subtitle-offsets:v2')),'{}');
   assert.equal(await page.evaluate(()=>localStorage.getItem('marmalade:last-joined-room-code')),'PRIVATE-ROOM');
-  await page.locator('#settingsBtn').click({force:true});
+  await openSettings(page);
   await page.locator('#settingsBackup > summary').click();
   await page.locator('#settingsResetCategory').selectOption('subtitles');
   await page.locator('#settingsReset').click();
@@ -143,7 +152,7 @@ try{
   await page.evaluate(()=>{localStorage.removeItem('marmalade:skip-interval-seconds');localStorage.removeItem('marmalade:last-joined-room-code');localStorage.removeItem('marmalade:window-theme');localStorage.removeItem('marmalade:volume-maximum');localStorage.removeItem('marmalade:preferred-subtitle-language');localStorage.removeItem('marmalade:mini-player-fade');localStorage.removeItem('marmalade:playback-diagnostics');localStorage.removeItem('marmalade:auto-update-checks');localStorage.removeItem('marmalade:remember-last-room');});
   await page.reload({waitUntil:'domcontentloaded'});
   await page.waitForFunction(()=>window.MarmaladeSettingsLayout&&window.MarmaladeRollingBuffer);
-  await page.locator('#settingsBtn').click({force:true});
+  await openSettings(page);
   await page.locator('#settingsSearch').fill('maximum volume');
   await page.locator('#settingsSearchResults button').filter({hasText:'Maximum Volume'}).click();
   assert.equal(await page.locator('#settingsTabControls').getAttribute('aria-selected'),'true');
