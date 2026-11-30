@@ -79,7 +79,11 @@ const picture = page => page.evaluate(() => {
   const media = document.querySelector('#player');
   const cover = document.querySelector('#guestLiveCover');
   const shown = s.bufferShowingLive && cover && !cover.hidden ? cover : media;
-  return {time: media.currentTime, paused: media.paused, height: shown.videoHeight,
+  // On the live picture the frame shown is the host's own; its movie time
+  // is the host's last shared position plus the time since it arrived.
+  const live = s.source === 'remote';
+  const shared = Number(s.sharedTime) + (s.hostPlaying && s.sharedAt ? (performance.now() - s.sharedAt) / 1000 : 0);
+  return {time: live ? shared : media.currentTime, live, paused: media.paused, height: shown.videoHeight,
     playing: !shown.paused && shown.readyState >= 2, source: s.source,
     open: !!s.guestConn?.open, joined: document.querySelector('#joinedCode')?.textContent || '',
     code: s.code, href: location.href};
