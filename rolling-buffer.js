@@ -15,6 +15,20 @@
  // moved about 17 KB per round trip per association in our tests, so 300 ms
  // gives about 0.3-0.5 Mbps per lane. NEAR_LANES matches what main used.
  const MAX_LANES=24,NEAR_LANES=8;
+ // Memory pressure: a small device, a JS heap past 60% of its limit, or a
+ // forced test switch opens fewer lanes, pauses the slow-link disk prefetch,
+ // and asks the host to drop the hidden live picture to a low standby.
+ const PRESSURE_LANES=6,DISK_PENDING_LIMIT=8*BLOCK;
+ function memoryTight(){
+   try{
+     if(root?.localStorage?.getItem('marmalade:memory-pressure')==='1')return true;
+     const dm=Number(root?.navigator?.deviceMemory);
+     if(dm>0&&dm<=4)return true;
+     const m=root?.performance?.memory;
+     if(m&&m.jsHeapSizeLimit>0&&m.usedJSHeapSize>.6*m.jsHeapSizeLimit)return true;
+   }catch{}
+   return false;
+ }
  let session=null,failedKey='',retryAt=0;
  function ahead(ranges,time){
    for(let i=0;i<(ranges?.length||0);i++)
@@ -53,11 +67,12 @@
      }
      cache=await env.caches.open(name);
    }catch{return null;}
-   const entries=new Map();let bytes=0,closed=false,tail=Promise.resolve();
+   const entries=new Map();let bytes=0,pending=0,closed=false,tail=Promise.resolve();
    const url=offset=>new env.URL('/__marmalade_temporary_range__/'+offset,env.location.origin).href;
    const queue=fn=>{const next=tail.then(fn);tail=next.catch(()=>{});return next;};
    return {
      get size(){return bytes;},
+     get pending(){return pending;},
      get:offset=>queue(async()=>{
        if(closed||!entries.has(offset))return null;
        try{
@@ -72,8 +87,13 @@
          await cache.delete(url(offset)).catch(()=>{});return null;
        }
      }),
-     put:(offset,data)=>queue(async()=>{
-       if(closed||entries.has(offset)||data.byteLength>limit)return false;
+     // Each queued write holds its block until it is encrypted. Never let
+     // fire-and-forget evictions pile up more than DISK_PENDING_LIMIT.
+     put:(offset,data)=>{
+       if(closed||entries.has(offset)||data.byteLength>limit)return Promise.resolve(false);
+       if(pending+data.byteLength>DISK_PENDING_LIMIT)return Promise.resolve(false);
+       pending+=data.byteLength;
+       return queue(async()=>{
        try{
          while(entries.size&&bytes+data.byteLength>limit){
            const k=entries.keys().next().value;
@@ -86,7 +106,9 @@
          await cache.put(url(offset),new env.Response(packed));
          entries.set(offset,data.byteLength);bytes+=data.byteLength;return true;
        }catch{return false;}
-     }),
+       finally{pending-=data.byteLength;}
+       });
+     },
      close:()=>{closed=true;return queue(async()=>{entries.clear();bytes=0;key=null;await env.caches.delete(name).catch(()=>{});});}
    };
  }
@@ -559,7 +581,7 @@
    }
    if(s.playFileBps==null)return;
    const onFile=!!(s.ready&&s.attached&&!a.state.bufferShowingLive);
-   send(s,{type:'file-link',fileBps:Math.round(s.playFileBps),liveBps:Math.round(a.state.guestInboundBitrate||0),movieBps:Math.round(movieBps(s)),onFile});
+   send(s,{type:'file-link',fileBps:Math.round(s.playFileBps),liveBps:Math.round(a.state.guestInboundBitrate||0),movieBps:Math.round(movieBps(s)),onFile,memoryTight:memoryTight()});
  }
  // Honest receive rate: bytes that actually arrived in the last 4 s.
  function noteReceived(s,bytes){
@@ -583,8 +605,9 @@
    // them at once. Any other path opens them only after a measured slow block,
    // which includes the shaped 90 ms room test (one lane there moved about
    // 1.3 Mbps, eight lanes about 5 Mbps). A fast LAN stays on one lane.
-   if(rtt!=null&&rtt>=180)return MAX_LANES;
-   if((s?.receivedBytes||0)>=256*1024&&s?.goodputBps>0&&s.goodputBps<8e6)return NEAR_LANES;
+   const tight=memoryTight();
+   if(rtt!=null&&rtt>=180)return tight?PRESSURE_LANES:MAX_LANES;
+   if((s?.receivedBytes||0)>=256*1024&&s?.goodputBps>0&&s.goodputBps<8e6)return tight?PRESSURE_LANES:NEAR_LANES;
    return 1;
  }
  async function ensureParallelLanes(s){
@@ -629,7 +652,8 @@
      await Promise.race([s.laneSetup.catch(()=>{}),delay(3000)]);
      if(!current(s)||s.reconnecting||!s.conn?.open)return [s.conn];
    }
-   return open();
+   // Under memory pressure fewer slices are in flight at once.
+   return memoryTight()?open().slice(0,PRESSURE_LANES):open();
  }
  function mayBeFar(s){
    const rtt=linkRttMs(s)??s?.firstPartMs??null;
@@ -650,6 +674,7 @@
    },lanes.map(c=>s.laneRates?.get(c)),(p,slow)=>{
      // Only a lane with nothing queued: the host treats a read more than
      // 1 MB from its queue head as a seek and drops that queue.
+     if(memoryTight())return null;
      const busy=new Map();
      for(const req of s.requests.values())busy.set(req.channel,(busy.get(req.channel)||0)+1);
      const idle=[s.conn,...(s.aux?.values()||[])].filter(c=>c?.open&&c!==slow&&(busy.get(c)||0)===0)
@@ -1043,6 +1068,8 @@
      const cov=coveredFrom(s,plan.startByte);
      s.slowLink.coveredMB=Math.round(cov.bytes/1e5)/10;
      if(cov.bytes>=need&&now>=plan.start-0.5){trace(s,'slow link cushion ready');return;}
+     if(memoryTight()){s.slowLink.pausedForMemory=true;await delay(2000);continue;}
+     s.slowLink.pausedForMemory=false;
      if(need>room||cov.bytes>=need||cov.next>=s.offer.size){await delay(1000);continue;}
      const len=Math.min(BLOCK,s.offer.size-cov.next);
      try{
@@ -1195,9 +1222,10 @@
      cacheBytes:s.cacheBytes||0,
      reconnecting:!!s.reconnecting,quotaLimited:s.capacity<Math.min(TARGET+5,remaining),
      diskBytes:s.disk?.size||0,diskAvailable:!!s.disk,transferLanes:(s.conn?.open?1:0)+[...(s.aux?.values()||[])].filter(c=>c.open).length,linkRttMs:linkRttMs(s),laneRttMs:s.laneRttMs??null,firstPartMs:s.firstPartMs??null,receiveMbps:receiveMbps(s),wantedLanes:parallelLaneCount(s),laneFailures:s.laneFailures||0,laneError:s.laneError||'',
+     memoryTight:memoryTight(),diskPending:s.disk?.pending||0,
      hedges:s.hedges||0,stepSwitches:s.stepSwitches||0,slowLink:s.slowLink||null,playFileMbps:s.playFileBps!=null?Math.round(s.playFileBps/1e4)/100:null,laneMbps:[s.conn,...(s.aux?.values()||[])].filter(c=>c?.open).map(c=>Math.round((s.laneRates?.get(c)||0)/1e4)/100),timeline:(s.timeline||[]).slice(-40),...transferHealth(s,root?.performance?.now?.()??Date.now())};
  }
- if(typeof module!=='undefined'&&module.exports)module.exports={ahead,changedWindow,goal,playable,validRange,openDiskCache,bufferStatus,createTransferScheduler,createLivePriorityBudget,createTransferWindow,waitTransferCapacity,resumeRange,interruptedRange,transferHealth,splitRange,readParallel,recordBlockGoodput,rejectChannelRequests,retryBufferDelay,preflightPlayable,rangeDeadline,rangeTimeoutError,recoverableRangeFailure,TARGET};
+ if(typeof module!=='undefined'&&module.exports)module.exports={memoryTight,ahead,changedWindow,goal,playable,validRange,openDiskCache,bufferStatus,createTransferScheduler,createLivePriorityBudget,createTransferWindow,waitTransferCapacity,resumeRange,interruptedRange,transferHealth,splitRange,readParallel,recordBlockGoodput,rejectChannelRequests,retryBufferDelay,preflightPlayable,rangeDeadline,rangeTimeoutError,recoverableRangeFailure,TARGET};
  if(!root)return;
  root.MarmaladeRollingBuffer={offer,hostChannel,closeHost,observe,stop,rebind,announce,kick:()=>{if(session)kick(session);},
    mediaUrl:()=>session&&!session.closed?session.url||'':'',
