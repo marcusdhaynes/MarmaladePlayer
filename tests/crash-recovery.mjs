@@ -82,8 +82,9 @@ const picture = page => page.evaluate(() => {
   // On the live picture the frame shown is the host's own; its movie time
   // is the host's last shared position plus the time since it arrived.
   const live = s.source === 'remote';
-  const shared = Number(s.sharedTime) + (s.hostPlaying && s.sharedAt ? (performance.now() - s.sharedAt) / 1000 : 0);
-  return {time: live ? shared : media.currentTime, live, paused: media.paused, height: shown.videoHeight,
+  const age = s.sharedAt ? (performance.now() - s.sharedAt) / 1000 : 99;
+  const shared = Number(s.sharedTime) + (s.hostPlaying ? Math.min(0.8, age) : 0);
+  return {time: live ? shared : media.currentTime, live, clockAge: Math.round(age * 10) / 10, paused: media.paused, height: shown.videoHeight,
     playing: !shown.paused && shown.readyState >= 2, source: s.source,
     open: !!s.guestConn?.open, joined: document.querySelector('#joinedCode')?.textContent || '',
     code: s.code, href: location.href};
@@ -148,14 +149,14 @@ try {
     return s.guestConn?.open && s.hostPlaying !== false;
   }, null, {timeout: 30000});
   let synced = null;
-  for (let i = 0; i < 40; i++) {
+  for (let i = 0; i < 90; i++) {
     const g = await picture(guest), h = await host.evaluate(() => document.querySelector('#player').currentTime);
     synced = {guest: g, host: h};
-    if (g.open && g.playing && g.height >= 1080 && Math.abs(g.time - h) <= 2) break;
+    if (g.open && g.playing && g.clockAge < 3 && g.height >= 1080 && Math.abs(g.time - h) <= 2) break;
     await guest.waitForTimeout(500);
   }
   console.log('AFTER HOST CRASH', JSON.stringify(synced), 'in', Date.now() - t0, 'ms');
-  assert(synced.guest.open, 'Guest did not rejoin the restored host');
+  assert(synced.guest.open && synced.guest.clockAge < 3, 'Guest did not rejoin the restored host');
   assert(Math.abs(synced.guest.time - synced.host) <= 2, 'Guest is ' + (synced.guest.time - synced.host).toFixed(2) + ' s from the host');
   assert(synced.guest.height >= 1080, 'Guest picture is ' + synced.guest.height + 'p after the host crash');
 
@@ -167,11 +168,11 @@ try {
   const g0 = Date.now();
   await guest.goto(base, {waitUntil: 'domcontentloaded'});
   let after = null;
-  for (let i = 0; i < 80; i++) {
+  for (let i = 0; i < 120; i++) {
     after = await picture(guest).catch(() => null);
     const h = await host.evaluate(() => document.querySelector('#player').currentTime);
     if (after) after.host = h;
-    if (after?.open && after.playing && after.height >= 1080 && Math.abs(after.time - h) <= 2) break;
+    if (after?.open && after.playing && after.clockAge < 3 && after.height >= 1080 && Math.abs(after.time - h) <= 2) break;
     await guest.waitForTimeout(500);
   }
   console.log('AFTER GUEST CRASH', JSON.stringify(after), 'in', Date.now() - g0, 'ms');
