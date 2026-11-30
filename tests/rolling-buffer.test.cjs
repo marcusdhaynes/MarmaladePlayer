@@ -123,6 +123,23 @@ test('temporary range cache encrypts bytes, enforces LRU bounds and deletes on c
  assert.equal(await disk.get(0),null);
  assert.equal(await disk.put(0,original),false);
 });
+test('queued disk writes never hold more than 8 MB of blocks in memory',async()=>{
+ const {webcrypto}=require('node:crypto');
+ let release;const gate=new Promise(r=>{release=r;});
+ const caches={keys:async()=>[],delete:async()=>true,
+   open:async()=>({match:async()=>null,put:async()=>{await gate;},delete:async()=>true})};
+ const env={caches,crypto:webcrypto,Response,URL,location:{origin:'https://example.test'}};
+ const disk=await openDiskCache(env,256*1024*1024);
+ const MB=1024*1024,writes=[];
+ for(let i=0;i<12;i++)writes.push(disk.put(i*MB,new Uint8Array(MB)));
+ assert.equal(disk.pending,8*MB);
+ release();
+ const results=await Promise.all(writes);
+ assert.equal(results.filter(Boolean).length,8);
+ assert.equal(disk.pending,0);
+ assert.equal(await disk.put(20*MB,new Uint8Array(MB)),true);
+ await disk.close();
+});
 test('optional disk cache degrades cleanly when unavailable',async()=>{
  assert.equal(await openDiskCache({}),null);
 });

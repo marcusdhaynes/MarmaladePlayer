@@ -4711,6 +4711,10 @@ html[data-reduce-transparency="true"] .guest-welcome-card{background:var(--surfa
           const was=!!entry.slowLink;
           entry.fileLink={at:Date.now(),fileBps,liveBps,linkBps:fileBps+liveBps,movieBps:data.movieBps};
           entry.slowLink=slow;
+          // A guest short on memory that is already watching the file does
+          // not need a hidden 1080p live decode as well: send a low standby.
+          const standby=!!(data.onFile&&data.memoryTight);
+          if(standby!==!!entry.standbyLow){entry.standbyLow=standby;entry.applied='';void tuneGuest(entry);}
           if(slow&&!was){entry.qualityStepsDown=0;entry.congestedWindows=0;}
           if(slow||was){entry.applied='';void tuneGuest(entry);}
         }
@@ -5302,6 +5306,7 @@ html[data-reduce-transparency="true"] .guest-welcome-card{background:var(--surfa
     if(entry.slowLink&&entry.fileLink?.linkBps>0){
       liveBitrate=Math.min(bitrate,Math.max(900000,Math.round(entry.fileLink.linkBps*.75*(entry.slowFactor||1)/100000)*100000));
     }
+    if(entry.standbyLow)liveBitrate=Math.min(liveBitrate,500000);
     entry.liveTargetBps=liveBitrate;
     applyContentHint(newTrack);
     const exactCapture=[...state.lowCompatCaptures.values()].find(c=>c.track===newTrack);
@@ -5309,8 +5314,9 @@ html[data-reduce-transparency="true"] .guest-welcome-card{background:var(--surfa
     const naturalWidth = newTrack.getSettings?.().width || exactCapture?.width || (wantsHigh ? media.videoWidth : STREAM_WIDTH);
     const scale = Math.max(1, naturalHeight / Math.max(1, sending.height),
       naturalWidth / Math.max(1, Math.round(sending.height * naturalWidth / Math.max(1, naturalHeight))));
+    const standbyScale=entry.standbyLow?Math.max(scale,naturalHeight/360):scale;
     const relieve=(sending.height<current.height)||entry.motionRescue||entry.lastLimit==='bandwidth'||entry.blocky;
-    const signature = `${newTrack.id}/${liveBitrate}/${newTrack.contentHint||''}/${scale.toFixed(2)}/${current.fps}/${entry.motionRescue?'rescue':'detail'}/${entry.qualityStepsDown||0}`;
+    const signature = `${newTrack.id}/${liveBitrate}/${newTrack.contentHint||''}/${standbyScale.toFixed(2)}/${current.fps}/${entry.motionRescue?'rescue':'detail'}/${entry.qualityStepsDown||0}`;
     if (signature === entry.applied) return;
     entry.tuning = true;
     try {
@@ -5332,7 +5338,7 @@ html[data-reduce-transparency="true"] .guest-welcome-card{background:var(--surfa
       // without a second 24 fps limiter silently dropping legitimate frames.
       const captureFpsCeiling=30;
       params.encodings[0].maxFramerate = captureFpsCeiling;
-      params.encodings[0].scaleResolutionDownBy = scale;
+      params.encodings[0].scaleResolutionDownBy = standbyScale;
       // Ask the browser to prioritize real-time movie packets. Optional
       // browser hints are removed in the existing compatibility retry.
       params.encodings[0].priority='high';
@@ -5360,7 +5366,7 @@ html[data-reduce-transparency="true"] .guest-welcome-card{background:var(--surfa
             if (!compatible.encodings?.length) throw error;
             compatible.encodings[0].maxBitrate=liveBitrate;
             compatible.encodings[0].maxFramerate=captureFpsCeiling;
-            compatible.encodings[0].scaleResolutionDownBy=scale;
+            compatible.encodings[0].scaleResolutionDownBy=standbyScale;
             compatible.degradationPreference='maintain-resolution';
             await sender.setParameters(compatible);
             applied=true;
