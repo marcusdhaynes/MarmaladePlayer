@@ -128,42 +128,69 @@ try {
   await routeApp(host); await routeApp(guest);
   const room = await startHost(host, movie);
 
-  // 1. Host in Settings → Party (it clicks the sidebar Host tab).
-  await joinAsGuest(guest, room);
-  await guest.evaluate(() => document.querySelector('#rapidRoleHost').click());
-  await staysOnStart(guest, 'Host in Settings');
+  const leaves = [
+    ['Leave room on the player', () => guest.evaluate(() => document.querySelector('#playerLeaveRoom').click())],
+    ['Leave room in Settings', () => guest.evaluate(() => document.querySelector('#rapidLeaveRoom').click())],
+    ['Host in Settings', () => guest.evaluate(() => document.querySelector('#rapidRoleHost').click())],
+    ['Hold to stop', async () => {
+      await guest.evaluate(() => document.querySelector('#playPause').dispatchEvent(
+        new PointerEvent('pointerdown', {bubbles: true, button: 0, isPrimary: true, pointerId: 7})));
+      await guest.waitForTimeout(900);
+      await guest.evaluate(() => document.querySelector('#playPause').dispatchEvent(
+        new PointerEvent('pointerup', {bubbles: true, button: 0, isPrimary: true, pointerId: 7})));
+    }],
+    ['Logo', () => Promise.all([guest.waitForEvent('load'), guest.evaluate(() => document.querySelector('a.identity').click())])],
+  ];
+  for (const [label, act] of leaves) {
+    await joinAsGuest(guest, room);
+    if (label.startsWith('Leave room on the player'))
+      assert(await guest.evaluate(() => !document.querySelector('#playerLeaveRoom').hidden), 'No Leave room button on the player');
+    await act();
+    await staysOnStart(guest, label);
+  }
 
-  // 2. Hold Play to Stop as a guest.
-  await joinAsGuest(guest, room);
-  await guest.evaluate(() => {
-    const play = document.querySelector('#playPause');
-    play.dispatchEvent(new PointerEvent('pointerdown', {bubbles: true, button: 0, isPrimary: true, pointerId: 7}));
-  });
-  await guest.waitForTimeout(900);
-  await guest.evaluate(() => document.querySelector('#playPause')
-    .dispatchEvent(new PointerEvent('pointerup', {bubbles: true, button: 0, isPrimary: true, pointerId: 7})));
-  await staysOnStart(guest, 'Hold to stop');
-
-  // 3. Logo.
-  await joinAsGuest(guest, room);
-  await Promise.all([guest.waitForEvent('load'), guest.evaluate(() => document.querySelector('a.identity').click())]);
-  await staysOnStart(guest, 'Logo');
-
-  // 4. Typing the bare address.
+  // Within the rejoin window a fresh visit rejoins a host that is still there.
   await joinAsGuest(guest, room);
   await guest.goto(base, {waitUntil: 'domcontentloaded'});
-  await staysOnStart(guest, 'Typed address');
+  await guest.waitForFunction(code => window.MarmaladeAddonBridge.state.guestConn?.open &&
+    document.querySelector('#joinedCode').textContent === code, room, {timeout: 30000});
+  console.log('PASS fresh visit inside the window rejoined', room);
 
-  // 5. The host closes the room; the guest is left with nothing to rejoin.
+  // Past the window (set to 3 s here) a fresh visit lands on the start page.
+  await guest.evaluate(() => localStorage.setItem('marmalade:guest-rejoin-minutes', '0.05'));
+  await guest.goto('about:blank');
+  await guest.waitForTimeout(4500);
+  await guest.goto(base, {waitUntil: 'domcontentloaded'});
+  await staysOnStart(guest, 'Fresh visit past a 3 s window');
+  await guest.evaluate(() => localStorage.removeItem('marmalade:guest-rejoin-minutes'));
+  await guest.reload({waitUntil: 'domcontentloaded'});
+  assert.equal(await guest.evaluate(() => document.querySelector('#rapidRejoinMinutes').value), '60', 'Default window is not 60 minutes');
+
+  // The host closes the room; a fresh visit inside the window finds nobody.
   await joinAsGuest(guest, room);
   await host.close();
-  const lostAt = Date.now();
+  let lostAt = Date.now();
+  await guest.goto(base, {waitUntil: 'domcontentloaded'});
   await guest.waitForFunction(() => {
     const s = window.MarmaladeAddonBridge.state;
     return s.role === 'host' && !s.guestConn && !s.connecting && !localStorage.getItem('marmalade:guest-room-session');
   }, null, {timeout: 60000});
-  console.log('Host gone: guest back on the start page after', Date.now() - lostAt, 'ms');
-  await staysOnStart(guest, 'Host left, live page');
+  console.log('Host gone, fresh visit: start page after', Date.now() - lostAt, 'ms');
+  await staysOnStart(guest, 'Host left, fresh visit');
+
+  // The host closes the room while the guest's page stays open.
+  const host2 = await hostContext.newPage();
+  await routeApp(host2);
+  const room2 = await startHost(host2, movie);
+  await joinAsGuest(guest, room2);
+  await host2.close();
+  lostAt = Date.now();
+  await guest.waitForFunction(() => {
+    const s = window.MarmaladeAddonBridge.state;
+    return s.role === 'host' && !s.guestConn && !s.connecting && !localStorage.getItem('marmalade:guest-room-session');
+  }, null, {timeout: 240000});
+  console.log('Host gone, open page: start page after', Date.now() - lostAt, 'ms');
+  await staysOnStart(guest, 'Host left, open page');
   await guest.reload({waitUntil: 'domcontentloaded'});
   await staysOnStart(guest, 'Host left, reload');
 
@@ -183,6 +210,20 @@ try {
   assert.equal(swapped.joined, newRoom);
   assert(swapped.height > 0, 'The old host got no picture in the new room');
   console.log('PASS role swap', room, '->', newRoom, JSON.stringify(swapped));
+  // The host's room code has no expiry: age every saved record by two days
+  // and reload; the same code comes back.
+  await guest.evaluate(() => {
+    const old = Date.now() - 2 * 24 * 60 * 60 * 1000;
+    for (const store of [localStorage, sessionStorage]) {
+      for (const key of ['marmalade:host-room-session', 'marmalade:host-room-id']) {
+        const raw = JSON.parse(store.getItem(key) || 'null');
+        if (raw) store.setItem(key, JSON.stringify({...raw, savedAt: old, seenAt: old}));
+      }
+    }
+  });
+  await guest.reload({waitUntil: 'domcontentloaded'});
+  await guest.waitForFunction(code => window.MarmaladeAddonBridge?.state.code === code, newRoom, {timeout: 20000});
+  console.log('PASS host code kept after records aged two days', newRoom);
   console.log('PASS guest leave');
 } catch (error) {
   console.error('GUEST LEAVE FAILED', error);
