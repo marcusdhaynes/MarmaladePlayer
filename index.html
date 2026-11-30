@@ -675,6 +675,7 @@ html[data-reduce-transparency="true"] .guest-welcome-card{background:var(--surfa
             <h1 id="stageTitle">Choose a movie.</h1>
             <p id="stageSubtitle">Click here or drop a video file to start your room.</p>
             <button type="button" id="stageRetryJoin" class="stage-retry-join" hidden>Retry Connection</button>
+            <button type="button" id="stageResumeMovie" class="stage-retry-join" hidden>Resume movie</button>
           </div>
           <div id="guestWelcome" class="guest-welcome" hidden>
             <div class="guest-welcome-card" role="dialog" aria-modal="true" aria-labelledby="guestWelcomeTitle">
@@ -1434,6 +1435,55 @@ html[data-reduce-transparency="true"] .guest-welcome-card{background:var(--surfa
   const HOST_ID_TTL=12*60*60*1000;
   const ROOM_LOG_KEY='marmalade:room-log';
   const HOST_HEARTBEAT_KEY='marmalade:host-heartbeat';
+  // A guest's room survives a page that the browser rebuilds from scratch.
+  // Only an explicit Leave forgets it.
+  const GUEST_SESSION_KEY='marmalade:guest-room-session';
+  const GUEST_SESSION_TTL=6*60*60*1000;
+  const CRASH_KEY='marmalade:crash-breadcrumb';
+  function readGuestSession(){
+    try{
+      const data=JSON.parse(localStorage.getItem(GUEST_SESSION_KEY)||'null');
+      if(data&&parseCode(data.code)&&Date.now()-(Number(data.at)||0)<GUEST_SESSION_TTL)return data;
+    }catch{}
+    return null;
+  }
+  function writeGuestSession(code,time,paused){
+    const id=parseCode(code);if(!id)return;
+    try{localStorage.setItem(GUEST_SESSION_KEY,JSON.stringify({code:id,at:Date.now(),
+      time:Number.isFinite(time)?time:0,paused:!!paused}));}catch{}
+  }
+  function clearGuestSession(){
+    try{localStorage.removeItem(GUEST_SESSION_KEY);}catch{}
+    try{const url=new URL(location.href);if(url.searchParams.has('room')){url.searchParams.delete('room');history.replaceState(null,'',url);}}catch{}
+  }
+  function publishGuestUrl(code){
+    try{
+      const url=new URL(location.href);
+      if(url.searchParams.get('room')===code)return;
+      url.searchParams.delete('host');url.searchParams.set('room',code);
+      history.replaceState({marmaladeRoom:code},'',url);
+    }catch{}
+  }
+  // Another open tab of this browser that already runs the same room
+  // answers; a crashed page cannot, so its room is restored here.
+  const roomChannel=typeof BroadcastChannel==='function'?new BroadcastChannel('marmalade-room'):null;
+  if(roomChannel)roomChannel.onmessage=event=>{
+    const q=event.data||{};
+    if(q.q!=='alive')return;
+    const mine=state.role==='host'?state.code:parseCode(el.joinedCode?.textContent);
+    if(mine&&mine===q.code&&(state.peer||state.guestConn))roomChannel.postMessage({a:'alive',code:mine,id:q.id});
+  };
+  function roomOpenElsewhere(code){
+    if(!roomChannel||!code)return Promise.resolve(false);
+    const id=Math.random().toString(36).slice(2);
+    return new Promise(resolve=>{
+      const listen=event=>{if(event.data?.a==='alive'&&event.data.id===id){done(true);}};
+      const done=value=>{roomChannel.removeEventListener('message',listen);clearTimeout(timer);resolve(value);};
+      const timer=setTimeout(()=>done(false),450);
+      roomChannel.addEventListener('message',listen);
+      roomChannel.postMessage({q:'alive',code,id});
+    });
+  }
   function rememberHostCode(code){
     try{
       if(code)sessionStorage.setItem(HOST_CODE_STORAGE,code);
@@ -4412,6 +4462,9 @@ html[data-reduce-transparency="true"] .guest-welcome-card{background:var(--surfa
     if (state.role !== 'host') selectRole('host');
     el.joinInput.value = '';
     if(state.lastOpenedHandle)void saveHostHandle(state.lastOpenedHandle);
+    try{localStorage.removeItem(GUEST_SESSION_KEY);}catch{}
+    const resumeButton=document.getElementById('stageResumeMovie');
+    if(resumeButton)resumeButton.hidden=true;
     const saved=readHostSession();
     if(!(saved&&file.name===saved.name&&Number(file.size)===Number(saved.size)))state.hostSessionSeek=null;
     else if(!Number.isFinite(state.hostSessionSeek)){
@@ -4563,7 +4616,7 @@ html[data-reduce-transparency="true"] .guest-welcome-card{background:var(--surfa
   }
   function selectRole(role) {
     if (role === state.role) return;
-    state.guestWelcomeConfirmed=false;
+    state.guestWelcomeConfirmed=role==='guest'&&!!state.guestRestored;
     hideGuestWelcome();
     clearTimeout(state.joinDebounce);
     closeConnections();
@@ -6216,6 +6269,10 @@ html[data-reduce-transparency="true"] .guest-welcome-card{background:var(--surfa
         el.joinedCode.textContent = code;
         // Remember confirmed guest rooms only, not failed attempts.
         try{if(localPreference('remember-last-room','true')==='true')localStorage.setItem('marmalade:last-joined-room-code',code);else localStorage.removeItem('marmalade:last-joined-room-code');}catch{}
+        writeGuestSession(code,media.currentTime,media.paused);
+        publishGuestUrl(code);
+        // Joining someone else's room ends this browser's own hosting record.
+        try{sessionStorage.removeItem(HOST_SESSION_KEY);localStorage.removeItem(HOST_SESSION_KEY);}catch{}
         window.dispatchEvent(new CustomEvent('marmalade:room-joined',{detail:{code}}));
         updateRoomPanel();
         el.joinRoom.disabled = true;
@@ -6430,15 +6487,35 @@ html[data-reduce-transparency="true"] .guest-welcome-card{background:var(--surfa
     if(state.connecting&&state.role==='guest'&&state.code===code)startGuestJoinAttempt(code,1);
   }
   const HOST_SESSION_KEY='marmalade:host-room-session';
+  // The session copy covers a reload in the same tab. A browser that
+  // rebuilds its page after a renderer crash starts with an empty
+  // sessionStorage, so the same record lives in localStorage too.
   function readHostSession(){
-    try{
-      const data=JSON.parse(sessionStorage.getItem(HOST_SESSION_KEY)||'null');
-      if(!data||!parseCode(data.roomId))return null;
-      return data;
-    }catch{return null;}
+    for(const store of [sessionStorage,localStorage]){
+      try{
+        const data=JSON.parse(store.getItem(HOST_SESSION_KEY)||'null');
+        if(!data||!parseCode(data.roomId))continue;
+        if(store===localStorage&&!(Date.now()-(Number(data.savedAt)||0)<HOST_ID_TTL))continue;
+        data.durable=store===localStorage;
+        return data;
+      }catch{}
+    }
+    return null;
   }
   function persistHostSession(){
     if(state.role!=='host'||!parseCode(state.code))return;
+    // While a restored room waits for its movie, keep the saved name and
+    // position instead of overwriting them with an empty player.
+    if(!state.file&&!state.nativeMediaName){
+      const saved=readHostSession();
+      if(saved&&saved.roomId===state.code&&saved.name){
+        delete saved.durable;saved.savedAt=Date.now();
+        try{sessionStorage.setItem(HOST_SESSION_KEY,JSON.stringify(saved));}catch{}
+        try{localStorage.setItem(HOST_SESSION_KEY,JSON.stringify(saved));}catch{}
+        writeDurableHostId(state.code,'heartbeat');
+        return;
+      }
+    }
     const record={
       roomId:state.code,
       name:state.file?.name||state.nativeMediaName||'',
@@ -6450,10 +6527,12 @@ html[data-reduce-transparency="true"] .guest-welcome-card{background:var(--surfa
       savedAt:Date.now()
     };
     try{sessionStorage.setItem(HOST_SESSION_KEY,JSON.stringify(record));}catch{}
+    try{localStorage.setItem(HOST_SESSION_KEY,JSON.stringify(record));}catch{}
     writeDurableHostId(state.code, 'heartbeat');
   }
   function clearHostSession(){
     try{sessionStorage.removeItem(HOST_SESSION_KEY);}catch{}
+    try{localStorage.removeItem(HOST_SESSION_KEY);}catch{}
     clearHostRoomId('end-room');
     state.hostSessionSeek=null;
     state.hostRestoreNotice='';
@@ -6543,14 +6622,46 @@ html[data-reduce-transparency="true"] .guest-welcome-card{background:var(--surfa
       selectHostFile(file);
       return;
     }
-    state.hostRestoreNotice='This room is still open. Choose the same movie again to continue from '+timeString(state.hostSessionSeek)+'.';
+    state.pendingResumeHandle=handle?.getFile?handle:null;
+    state.hostRestoreNotice='This room is still open. Resume the movie to continue from '+timeString(state.hostSessionSeek)+'.';
     notify(state.hostRestoreNotice);
-    setStage('Choose the same movie again.', state.hostRestoreNotice, 'ROOM STILL OPEN');
+    setStage('Resume movie', state.hostRestoreNotice, 'ROOM STILL OPEN');
+    const resume=document.getElementById('stageResumeMovie');
+    if(resume)resume.hidden=false;
     if(!state.peer&&!state.connecting)void createRoom();
+  }
+  // One click: re-grant the saved file handle, or pick the same file.
+  async function resumeHostMovie(){
+    const resume=document.getElementById('stageResumeMovie');
+    const handle=state.pendingResumeHandle;
+    let file=null;
+    if(handle){
+      try{
+        const perm=typeof handle.requestPermission==='function'?await handle.requestPermission({mode:'read'}):'granted';
+        if(perm==='granted')file=await handle.getFile();
+      }catch{file=null;}
+    }
+    if(file&&isVideoFile(file)){
+      if(resume)resume.hidden=true;
+      state.pendingResumeHandle=null;
+      state.lastOpenedHandle=handle;
+      selectHostFile(file);
+      return;
+    }
+    if(typeof window.showOpenFilePicker==='function'){
+      try{
+        const [picked]=await window.showOpenFilePicker({multiple:false,types:VIDEO_PICKER_TYPES,excludeAcceptAllOption:false});
+        const chosen=picked&&await picked.getFile();
+        if(chosen&&isVideoFile(chosen)){if(resume)resume.hidden=true;state.lastOpenedHandle=picked;selectHostFile(chosen);}
+        return;
+      }catch(error){if(error?.name==='AbortError')return;}
+    }
+    el.fileInput.click();
   }
   function leaveRoom() {
     clearTimeout(state.joinDebounce);
     if(state.role==='host')clearHostSession();
+    else clearGuestSession();
     closeConnections();
     removeMedia();
     if (state.role === 'guest') setStage('You’re invited.', 'Enter a room link and watch live with your host.', 'THE BEST SEAT IS YOURS');
@@ -8486,6 +8597,7 @@ html[data-reduce-transparency="true"] .guest-welcome-card{background:var(--surfa
   });
   el.endRoom.addEventListener('click',()=>{
     stopHostRecovery();
+    clearHostSession();
     clearHostRoomId('end-room');
     stopBroadcast();closeConnections();
     notify('Room ended. Your video is still on this device.');
@@ -8516,6 +8628,10 @@ html[data-reduce-transparency="true"] .guest-welcome-card{background:var(--surfa
   });
   el.joinInput.addEventListener('paste',()=>queueMicrotask(()=>primeGuestAudioFromGesture()));
   el.leave.addEventListener('click', leaveRoom);
+  document.getElementById('stageResumeMovie')?.addEventListener('click',event=>{
+    event.preventDefault();event.stopPropagation();
+    void resumeHostMovie();
+  });
   // Tap/click = Play/Pause. Hold for 550ms = FULL Stop and return to the
   // initial file-picker screen, on mouse, touchscreen, pen, or keyboard.
   // A hold must never also dispatch the synthetic click that toggles playback.
@@ -9489,7 +9605,53 @@ html[data-reduce-transparency="true"] .guest-welcome-card{background:var(--surfa
     };
     media.requestVideoFrameCallback(onHostFrame);
   }
-  const queryCode = parseCode(new URLSearchParams(window.location.search).get('room'));
+  // Every 2 s: the room, role, position, and a crash breadcrumb with the
+  // last readings. A normal unload marks it clean; a renderer crash cannot.
+  let previousCrumb=null;
+  try{previousCrumb=JSON.parse(localStorage.getItem(CRASH_KEY)||'null');}catch{}
+  function roomBreadcrumb(){
+    const hosting=state.role==='host'&&parseCode(state.code)&&state.peer;
+    const guestCode=state.role==='guest'&&state.guestConn?.open?parseCode(el.joinedCode?.textContent):'';
+    if(!hosting&&!guestCode)return null;
+    const rb=window.MarmaladeRollingBuffer?.getStatus?.()||null;
+    const shown=state.bufferShowingLive&&state.liveCover&&!state.liveCover.hidden?state.liveCover:media;
+    return {clean:false,at:Date.now(),role:state.role,code:hosting?state.code:guestCode,
+      time:Math.round((media.currentTime||0)*10)/10,paused:state.role==='host'?!state.roomWantsPlay:media.paused,
+      heapMB:performance.memory?Math.round(performance.memory.usedJSHeapSize/1048576):null,
+      lanes:rb?.transferLanes??null,rxMbps:rb?.receiveMbps??null,cacheMB:rb?Math.round((rb.cacheBytes||0)/1048576):null,
+      height:shown?.videoHeight||0,source:state.source||'',memoryTight:!!rb?.memoryTight};
+  }
+  setInterval(()=>{
+    const crumb=roomBreadcrumb();
+    if(!crumb)return;
+    try{localStorage.setItem(CRASH_KEY,JSON.stringify(crumb));}catch{}
+    if(crumb.role==='guest')writeGuestSession(crumb.code,media.currentTime,media.paused);
+    else persistHostSession();
+  },2000);
+  window.addEventListener('pagehide',()=>{
+    const crumb=roomBreadcrumb();
+    if(crumb&&crumb.role==='guest')writeGuestSession(crumb.code,media.currentTime,media.paused);
+    try{const last=crumb||JSON.parse(localStorage.getItem(CRASH_KEY)||'null');if(last)localStorage.setItem(CRASH_KEY,JSON.stringify({...last,clean:true,at:Date.now()}));}catch{}
+  });
+  if(previousCrumb&&previousCrumb.clean===false&&Date.now()-(Number(previousCrumb.at)||0)<30*60*1000){
+    const when=new Date(previousCrumb.at).toLocaleTimeString([], {hour:'numeric',minute:'2-digit',second:'2-digit'});
+    const c=previousCrumb;
+    const detail='Recovered from a browser crash at '+when+' · last: '+c.role+' '+c.code+' at '+c.time+' s'+
+      (c.paused?' paused':' playing')+' · heap '+(c.heapMB??'—')+' MB · lanes '+(c.lanes??'—')+
+      ' · '+(c.rxMbps??'—')+' Mbps · cache '+(c.cacheMB??'—')+' MB · picture '+(c.height||'—')+'p'+(c.memoryTight?' · memory tight':'');
+    state.crashRecovery=c;
+    noteRoomLog('recovered-from-crash',c.code,c.code,detail);
+    setTimeout(()=>notify('Recovered from a browser crash at '+when+'. Rejoining your room.'),400);
+  }
+  const urlRoomCode = parseCode(new URLSearchParams(window.location.search).get('room'));
+  const savedGuest = readGuestSession();
+  const restoringGuest = !urlRoomCode && !readHostSession() && savedGuest ? savedGuest.code : '';
+  const queryCode = urlRoomCode || restoringGuest;
+  if(queryCode&&savedGuest?.code===queryCode){
+    // This browser already joined this room: no welcome card again.
+    state.guestWelcomeConfirmed=true;
+    state.guestRestored=true;
+  }
   if (queryCode) {
     el.joinInput.value = queryCode;
     setStage('Joining your watch party…', 'Connecting to your host automatically.', 'YOUR INVITATION');
@@ -9521,7 +9683,12 @@ html[data-reduce-transparency="true"] .guest-welcome-card{background:var(--surfa
       }
       autoJoinCode();
     };
-    const whenPeerReady=()=>{
+    const whenPeerReady=async()=>{
+      if(restoringGuest){
+        if(await roomOpenElsewhere(restoringGuest))return;
+        publishGuestUrl(restoringGuest);
+        noteRoomLog('guest-restore',restoringGuest,restoringGuest,'fresh page rejoined the saved room');
+      }
       if(typeof window.Peer==='function')startInvitation();
       else window.addEventListener('load',startInvitation,{once:true});
     };
@@ -9530,7 +9697,17 @@ html[data-reduce-transparency="true"] .guest-welcome-card{background:var(--surfa
     else whenPeerReady();
   } else {
     const savedHost=readHostSession();
-    if(savedHost&&(document.wasDiscarded||savedHost.roomId))void restoreHostSession(savedHost);
+    if(savedHost&&(document.wasDiscarded||savedHost.roomId)){
+      if(savedHost.durable){
+        // Fresh page (no sessionStorage): restore unless another tab of
+        // this browser is still hosting the same room.
+        void roomOpenElsewhere(savedHost.roomId).then(open=>{
+          if(open)return;
+          noteRoomLog('host-restore',savedHost.roomId,savedHost.roomId,'fresh page restored the saved room at '+Math.round(Number(savedHost.currentTime)||0)+' s');
+          void restoreHostSession(savedHost);
+        });
+      }else void restoreHostSession(savedHost);
+    }
   }
   if (!navigator.mediaDevices?.getDisplayMedia) {
     el.screenShare.disabled = true;
