@@ -6293,8 +6293,26 @@ html[data-reduce-transparency="true"] .guest-welcome-card{background:var(--surfa
         else if(!state.localVerified&&!state.bufferedMode)requestMissingMedia('control-open');
         sendQualityPreference();
       });
+      // A host whose page crashed never closes this channel: its data
+      // stops and ICE drops to disconnected, but PeerJS keeps reporting
+      // open for up to a minute. Close it so the guest rejoins the
+      // restored room instead of waiting on a dead one.
+      let lastHostData=performance.now();
+      const hostSilence=setInterval(()=>{
+        if(state.guestConn!==conn||state.peer!==peer){clearInterval(hostSilence);return;}
+        if(!conn.open||state.connecting)return;
+        const ice=conn.peerConnection?.iceConnectionState||'';
+        const silent=performance.now()-lastHostData;
+        if(silent>6000&&['disconnected','failed','closed'].includes(ice)){
+          clearInterval(hostSilence);
+          noteRoomLog('host-silent',code,code,'no host data for '+Math.round(silent/1000)+' s, ICE '+ice+'; rejoining');
+          try{conn.close();}catch{}
+          setTimeout(()=>{if(state.guestConn===conn)recoverControl(conn);},300);
+        }
+      },2000);
       conn.on('data', (data) => {
         if(state.guestConn!==conn||state.peer!==peer||!data||typeof data!=='object')return;
+        lastHostData=performance.now();
         if(data.type==='playback-stopped'){
           // The host deliberately stopped, not merely paused: clear the guest
           // source and leave the old room rather than attempting auto-rejoin.
