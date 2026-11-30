@@ -1446,18 +1446,30 @@ html[data-reduce-transparency="true"] .guest-welcome-card{background:var(--surfa
   const PEER_PREFIX = 'marmalade-';
   const HOST_CODE_STORAGE='marmalade:active-host-room';
   const HOST_ID_KEY='marmalade:host-room-id';
-  const HOST_ID_TTL=12*60*60*1000;
   const ROOM_LOG_KEY='marmalade:room-log';
   const HOST_HEARTBEAT_KEY='marmalade:host-heartbeat';
   // A guest's room survives a page that the browser rebuilds from scratch.
   // Only an explicit Leave forgets it.
   const GUEST_SESSION_KEY='marmalade:guest-room-session';
-  const GUEST_SESSION_TTL=6*60*60*1000;
   const CRASH_KEY='marmalade:crash-breadcrumb';
+  // How long after last being in a room a reload, crash or fresh visit may
+  // rejoin it (Settings → Party). Default one hour; 0 never rejoins.
+  const GUEST_REJOIN_KEY='marmalade:guest-rejoin-minutes';
+  function guestRejoinMinutes(){
+    let value=NaN;
+    try{value=Number(localStorage.getItem(GUEST_REJOIN_KEY));}catch{}
+    let set=false;try{set=localStorage.getItem(GUEST_REJOIN_KEY)!==null;}catch{}
+    return set&&Number.isFinite(value)&&value>=0?value:60;
+  }
   function readGuestSession(){
     try{
       const data=JSON.parse(localStorage.getItem(GUEST_SESSION_KEY)||'null');
-      if(data&&parseCode(data.code)&&Date.now()-(Number(data.at)||0)<GUEST_SESSION_TTL)return data;
+      if(!data||!parseCode(data.code))return null;
+      if(Date.now()-(Number(data.at)||0)>=guestRejoinMinutes()*60000){
+        localStorage.removeItem(GUEST_SESSION_KEY);
+        return null;
+      }
+      return data;
     }catch{}
     return null;
   }
@@ -1466,9 +1478,26 @@ html[data-reduce-transparency="true"] .guest-welcome-card{background:var(--surfa
     try{localStorage.setItem(GUEST_SESSION_KEY,JSON.stringify({code:id,at:Date.now(),
       time:Number.isFinite(time)?time:0,paused:!!paused}));}catch{}
   }
-  function clearGuestSession(){
+  // Forget the guest room for good: the saved entry, the crash marker that
+  // would restore it, the ?room= address, and any pending rejoin.
+  function clearGuestSession(reason){
+    let had=null;
+    try{had=JSON.parse(localStorage.getItem(GUEST_SESSION_KEY)||'null');}catch{}
     try{localStorage.removeItem(GUEST_SESSION_KEY);}catch{}
+    try{
+      const crumb=JSON.parse(localStorage.getItem(CRASH_KEY)||'null');
+      if(crumb&&crumb.role==='guest')localStorage.setItem(CRASH_KEY,JSON.stringify({...crumb,clean:true,at:Date.now()}));
+    }catch{}
     try{const url=new URL(location.href);if(url.searchParams.has('room')){url.searchParams.delete('room');history.replaceState(null,'',url);}}catch{}
+    state.guestRestored=false;state.guestRejoining=false;state.guestRestoreJoin=false;
+    if(had&&reason)noteRoomLog('guest-forget',had.code||'','',String(reason));
+  }
+  // A deliberate leave as a guest: drop the room and show the host start page.
+  function leaveGuestRoomToStart(reason){
+    clearGuestSession(reason);
+    el.joinInput.value='';
+    if(state.role==='guest')selectRole('host');
+    else{closeConnections();removeMedia();}
   }
   function publishGuestUrl(code){
     try{
@@ -1509,7 +1538,7 @@ html[data-reduce-transparency="true"] .guest-welcome-card{background:var(--surfa
     for(const store of [sessionStorage, localStorage]){
       try{
         const raw=JSON.parse(store.getItem(HOST_ID_KEY)||'null');
-        if(raw&&parseCode(raw.id)&&now-(Number(raw.seenAt)||0)<HOST_ID_TTL)return parseCode(raw.id);
+        if(raw&&parseCode(raw.id))return parseCode(raw.id);
       }catch{}
     }
     try{return parseCode(sessionStorage.getItem(HOST_CODE_STORAGE))||parseCode(new URLSearchParams(location.search).get('host'));}
@@ -4453,6 +4482,7 @@ html[data-reduce-transparency="true"] .guest-welcome-card{background:var(--surfa
   }
   function updateRoomPanel() {
     updateRoomActions();
+    document.getElementById('playerLeaveRoom')?.toggleAttribute('hidden',!(state.role==='guest'&&(state.guestConn||state.connecting||state.source||state.joinFailure)));
     el.joinSection.hidden = true;
     el.joinProgress.hidden = !state.connecting || state.role !== 'guest';
     el.retryJoin.hidden = !state.joinFailure || state.connecting;
@@ -4476,7 +4506,7 @@ html[data-reduce-transparency="true"] .guest-welcome-card{background:var(--surfa
     if (state.role !== 'host') selectRole('host');
     el.joinInput.value = '';
     if(state.lastOpenedHandle)void saveHostHandle(state.lastOpenedHandle);
-    try{localStorage.removeItem(GUEST_SESSION_KEY);}catch{}
+    clearGuestSession('hosting a file');
     const resumeButton=document.getElementById('stageResumeMovie');
     if(resumeButton)resumeButton.hidden=true;
     const saved=readHostSession();
@@ -4630,6 +4660,7 @@ html[data-reduce-transparency="true"] .guest-welcome-card{background:var(--surfa
   }
   function selectRole(role) {
     if (role === state.role) return;
+    if (state.role==='guest' && role==='host') clearGuestSession('switched to host');
     state.guestWelcomeConfirmed=role==='guest'&&!!state.guestRestored;
     hideGuestWelcome();
     clearTimeout(state.joinDebounce);
@@ -6158,6 +6189,15 @@ html[data-reduce-transparency="true"] .guest-welcome-card{background:var(--surfa
     }
     const retryCode=state.code;
     const details=describeJoinRoute();
+    if(state.guestRejoining){
+      // Rejoining a room we were in (after a crash or a lost host) and the
+      // host never answered: the host left. Forget it and show the start.
+      state.guestRejoining=false;
+      leaveGuestRoomToStart('host left: rejoin got no answer');
+      setStage('The host left the room.','Choose a movie to host your own room.','ROOM ENDED');
+      notify('The host left the room.');
+      return;
+    }
     closeConnections();
     state.role='guest';
     state.code=retryCode;el.joinInput.value=retryCode;
@@ -6270,7 +6310,7 @@ html[data-reduce-transparency="true"] .guest-welcome-card{background:var(--surfa
       conn.on('open', () => {
         if (state.guestConn !== conn || state.peer !== peer) return;
         diag.signaling='room connected';diag.ice=conn.peerConnection?.iceConnectionState||'connected';snapshot();
-        clearTimeout(reconnectTimeout);controlRetries=0;controlRecoveryStarted=null;
+        clearTimeout(reconnectTimeout);controlRetries=0;controlRecoveryStarted=null;state.guestRejoining=false;state.guestRestoreJoin=false;
         clearTimeout(state.joinTimeout);
         clearTimeout(state.joinRetryTimer);
         state.joinTimeout = state.joinRetryTimer = null;
@@ -6330,6 +6370,7 @@ html[data-reduce-transparency="true"] .guest-welcome-card{background:var(--surfa
         if(data.type==='playback-stopped'){
           // The host deliberately stopped, not merely paused: clear the guest
           // source and leave the old room rather than attempting auto-rejoin.
+          clearGuestSession('host stopped the room');
           closeConnections();
           removeMedia();
           state.hostPlaying=false;
@@ -6418,6 +6459,7 @@ html[data-reduce-transparency="true"] .guest-welcome-card{background:var(--surfa
     }
     function fallbackRejoin(){
       const oldCode=state.code;el.joinInput.value=oldCode;
+      state.guestRejoining=true;
       closeConnections();state.role='guest';
       setTimeout(()=>{if(state.role==='guest'&&!state.peer&&parseCode(el.joinInput.value)===oldCode)void joinRoom();},1500);
     }
@@ -6459,6 +6501,11 @@ html[data-reduce-transparency="true"] .guest-welcome-card{background:var(--surfa
       console.error('Join signaling error',error);
       if (state.connecting) {
         const missing = error?.type === 'peer-unavailable';
+        if(missing&&state.guestRestoreJoin){
+          state.guestRestoreJoin=false;
+          joinFailed('Host room did not answer the invitation.',true,peer);
+          return;
+        }
         diag.signaling=missing?'offer expired':String(error?.type||'signaling error');snapshot();
         // PeerJS reports expired offers too, not just an absent registration.
         joinFailed(missing ? 'Host room did not answer the invitation. Check that the host shows "Room online" and has shared the latest link.'
@@ -6527,7 +6574,6 @@ html[data-reduce-transparency="true"] .guest-welcome-card{background:var(--surfa
       try{
         const data=JSON.parse(store.getItem(HOST_SESSION_KEY)||'null');
         if(!data||!parseCode(data.roomId))continue;
-        if(store===localStorage&&!(Date.now()-(Number(data.savedAt)||0)<HOST_ID_TTL))continue;
         data.durable=store===localStorage;
         return data;
       }catch{}
@@ -6692,8 +6738,9 @@ html[data-reduce-transparency="true"] .guest-welcome-card{background:var(--surfa
   }
   function leaveRoom() {
     clearTimeout(state.joinDebounce);
+    if(state.role==='guest'&&!state.connecting){leaveGuestRoomToStart('Leave room');notify('You left the room.');return;}
     if(state.role==='host')clearHostSession();
-    else clearGuestSession();
+    else clearGuestSession('leave');
     closeConnections();
     removeMedia();
     if (state.role === 'guest') setStage('You’re invited.', 'Enter a room link and watch live with your host.', 'THE BEST SEAT IS YOURS');
@@ -8628,6 +8675,7 @@ html[data-reduce-transparency="true"] .guest-welcome-card{background:var(--surfa
     }else{state.autoBufferSuppressed=false;void startBroadcast().finally(updateBroadcastIndicator);}
   });
   el.endRoom.addEventListener('click',()=>{
+    broadcast({type:'playback-stopped'});
     stopHostRecovery();
     clearHostSession();
     clearHostRoomId('end-room');
@@ -8660,6 +8708,18 @@ html[data-reduce-transparency="true"] .guest-welcome-card{background:var(--surfa
   });
   el.joinInput.addEventListener('paste',()=>queueMicrotask(()=>primeGuestAudioFromGesture()));
   el.leave.addEventListener('click', leaveRoom);
+  // A guest always has a visible way out on the player itself.
+  const playerLeave=document.createElement('button');
+  playerLeave.id='playerLeaveRoom';playerLeave.type='button';playerLeave.hidden=true;
+  playerLeave.textContent='Leave room';playerLeave.setAttribute('data-no-video-toggle','true');
+  playerLeave.style.cssText='position:absolute;top:14px;right:14px;z-index:9;pointer-events:auto;background:#121216d0;color:#ffe6cb;border:1px solid #ffffff40;border-radius:999px;padding:7px 13px;font-size:12px;font-weight:700;';
+  for(const type of ['pointerdown','click'])playerLeave.addEventListener(type,event=>{event.stopPropagation();if(type==='click'){event.preventDefault();leaveRoom();}});
+  el.stage.append(playerLeave);
+  const reflectPlayerLeave=()=>{playerLeave.hidden=!(state.role==='guest'&&(state.guestConn||state.connecting||state.source||state.joinFailure));};
+  setInterval(reflectPlayerLeave,500);
+  document.querySelector('a.identity')?.addEventListener('click',()=>{
+    if(state.role==='guest')clearGuestSession('logo');
+  });
   document.getElementById('stageResumeMovie')?.addEventListener('click',event=>{
     event.preventDefault();event.stopPropagation();
     void resumeHostMovie();
@@ -8671,6 +8731,17 @@ html[data-reduce-transparency="true"] .guest-welcome-card{background:var(--surfa
   let activePlayPointer=null, stoppedPlayPointer=null;
   const cancelPlayHold=()=>{clearTimeout(playHoldTimer);playHoldTimer=0;};
   const beginPlayHold=()=>{
+    if(state.role==='guest'&&(state.guestConn||state.source||state.connecting)){
+      // A guest's Stop leaves the room and returns to the start page.
+      cancelPlayHold();
+      playHoldTimer=setTimeout(()=>{
+        playHoldTimer=0;stoppedPlayPointer=activePlayPointer;
+        suppressPlayClickUntil=performance.now()+1000;
+        leaveGuestRoomToStart('hold to stop');
+        notify('You left the room. Choose a movie to host your own.');
+      },550);
+      return;
+    }
     if(state.role!=='host' || !state.source || el.play.disabled)return;
     cancelPlayHold();
     playHoldTimer=setTimeout(()=>{
@@ -9665,7 +9736,7 @@ html[data-reduce-transparency="true"] .guest-welcome-card{background:var(--surfa
     if(crumb&&crumb.role==='guest')writeGuestSession(crumb.code,media.currentTime,media.paused);
     try{const last=crumb||JSON.parse(localStorage.getItem(CRASH_KEY)||'null');if(last)localStorage.setItem(CRASH_KEY,JSON.stringify({...last,clean:true,at:Date.now()}));}catch{}
   });
-  if(previousCrumb&&previousCrumb.clean===false&&Date.now()-(Number(previousCrumb.at)||0)<30*60*1000){
+  if(previousCrumb&&previousCrumb.clean===false){
     const when=new Date(previousCrumb.at).toLocaleTimeString([], {hour:'numeric',minute:'2-digit',second:'2-digit'});
     const c=previousCrumb;
     const detail='Recovered from a browser crash at '+when+' · last: '+c.role+' '+c.code+' at '+c.time+' s'+
@@ -9677,6 +9748,8 @@ html[data-reduce-transparency="true"] .guest-welcome-card{background:var(--surfa
   }
   const urlRoomCode = parseCode(new URLSearchParams(window.location.search).get('room'));
   const savedGuest = readGuestSession();
+  // Within the rejoin window (readGuestSession drops older entries) a
+  // reload, crash or fresh visit rejoins, but only if the host answers.
   const restoringGuest = !urlRoomCode && !readHostSession() && savedGuest ? savedGuest.code : '';
   const queryCode = urlRoomCode || restoringGuest;
   if(queryCode&&savedGuest?.code===queryCode){
@@ -9720,6 +9793,7 @@ html[data-reduce-transparency="true"] .guest-welcome-card{background:var(--surfa
         if(await roomOpenElsewhere(restoringGuest))return;
         publishGuestUrl(restoringGuest);
         noteRoomLog('guest-restore',restoringGuest,restoringGuest,'fresh page rejoined the saved room');
+        state.guestRejoining=true;state.guestRestoreJoin=true;
       }
       if(typeof window.Peer==='function')startInvitation();
       else window.addEventListener('load',startInvitation,{once:true});

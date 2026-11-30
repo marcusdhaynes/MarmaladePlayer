@@ -14,7 +14,9 @@
   '<button id="rapidCreateRoom" type="button" class="rapid-create-room" hidden>Generate Room Code</button>'+
   '<p class="rapid-room-hint">Send the code or share your invitation link. Your room is active while the host remains connected.</p></div>'+
   '<div id="rapidGuestCode" hidden><div class="rapid-join-row"><input id="rapidJoinCode" aria-label="Enter host code or link" maxlength="2048" autocomplete="off" spellcheck="false" placeholder="Room code or invitation link"><button id="rapidJoinNow" type="button">Join</button></div>'+
-  '<p class="rapid-room-hint">Paste a room code or invitation. Joining works like the shared link.</p></div>';
+  '<p class="rapid-room-hint">Paste a room code or invitation. Joining works like the shared link.</p>'+
+  '<button id="rapidLeaveRoom" type="button" class="rapid-create-room" hidden>Leave room</button></div>'+
+  '<label class="rapid-room-hint" for="rapidRejoinMinutes" style="display:flex;align-items:center;gap:8px;flex-wrap:wrap">Rejoin my last room after a reload or crash for <input id="rapidRejoinMinutes" type="number" min="0" step="1" inputmode="numeric" style="width:64px" aria-label="Rejoin window in minutes"> minutes (0 = never)</label>';
  party.insertBefore(card,stack);
  const roleHost=$('rapidRoleHost'),roleGuest=$('rapidRoleGuest');
  const joinEntry=$('rapidJoinCode'),copy=$('rapidCopyCode'),codeOutput=$('rapidCode'),create=$('rapidCreateRoom'),join=$('rapidJoinNow');
@@ -31,7 +33,18 @@
    copy.disabled=!state.code||!connected;
    create.hidden=!!state.code||state.connecting;
    join.disabled=state.connecting;
+   $('rapidLeaveRoom').hidden=host||!(state.guestConn||state.connecting||state.source||state.joinFailure);
  }
+ // Leaving as a guest goes back to the start page, free to host.
+ $('rapidLeaveRoom').addEventListener('click',()=>{el.leave.click();update();});
+ const rejoinMinutes=$('rapidRejoinMinutes');
+ const readRejoin=()=>{try{const v=localStorage.getItem('marmalade:guest-rejoin-minutes');return v===null||!(Number(v)>=0)?60:Number(v);}catch{return 60;}};
+ rejoinMinutes.value=String(readRejoin());
+ rejoinMinutes.addEventListener('change',()=>{
+   const v=Number(rejoinMinutes.value);
+   if(!(v>=0)){rejoinMinutes.value=String(readRejoin());return;}
+   try{localStorage.setItem('marmalade:guest-rejoin-minutes',String(v));}catch{}
+ });
  roleHost.addEventListener('click',()=>{
    if(state.role==='host')return;
    el.hostTab.click();requestAnimationFrame(()=>{
