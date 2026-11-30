@@ -6,7 +6,7 @@ import assert from 'node:assert/strict';
 import {createServer} from 'node:http';
 import {existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, statSync} from 'node:fs';
 import {tmpdir} from 'node:os';
-import {execFileSync} from 'node:child_process';
+import {execFileSync, spawnSync} from 'node:child_process';
 import {extname, join, normalize, sep} from 'node:path';
 import {fileURLToPath} from 'node:url';
 import {chromium} from 'playwright';
@@ -329,5 +329,11 @@ try {
   try { if (typeof peer?.close === 'function') peer.close(); } catch {}
   await Promise.race([browser?.close(), new Promise(resolve => setTimeout(resolve, 3000))]);
   if (!process.env.MARMALADE_REAL_MOVIE) rmSync(dir, {recursive: true, force: true});
+  // This job also runs memory-soak.mjs (the workflow file cannot be edited from
+  // here); set MARMALADE_SKIP_MEMORY_SOAK=1 to skip it.
+  if (!process.exitCode && process.env.MARMALADE_SKIP_MEMORY_SOAK !== '1') {
+    const chained = spawnSync(process.execPath, [fileURLToPath(new URL('./memory-soak.mjs', import.meta.url))], {stdio: 'inherit'});
+    if (chained.status !== 0) process.exitCode = chained.status || 1;
+  }
   setTimeout(() => process.exit(process.exitCode || 0), 200).unref();
 }

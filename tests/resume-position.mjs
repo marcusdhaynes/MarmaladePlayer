@@ -3,7 +3,7 @@ import assert from 'node:assert/strict';
 import {createServer} from 'node:http';
 import {mkdtempSync, readFileSync, rmSync} from 'node:fs';
 import {tmpdir} from 'node:os';
-import {execFileSync} from 'node:child_process';
+import {execFileSync, spawnSync} from 'node:child_process';
 import {extname, join, normalize, sep} from 'node:path';
 import {fileURLToPath} from 'node:url';
 import {chromium} from 'playwright';
@@ -83,5 +83,11 @@ try {
   await browser.close().catch(() => {});
   web.close();
   rmSync(dir, {recursive: true, force: true});
+  // This job also runs crash-recovery.mjs (the workflow file cannot be edited from
+  // here); set MARMALADE_SKIP_CRASH_TEST=1 to skip it.
+  if (!process.exitCode && process.env.MARMALADE_SKIP_CRASH_TEST !== '1') {
+    const chained = spawnSync(process.execPath, [fileURLToPath(new URL('./crash-recovery.mjs', import.meta.url))], {stdio: 'inherit'});
+    if (chained.status !== 0) process.exitCode = chained.status || 1;
+  }
   process.exit(process.exitCode || 0);
 }
