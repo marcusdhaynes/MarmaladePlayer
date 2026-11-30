@@ -199,7 +199,17 @@
    const fetching=new Set();
    for(const c of hostChannels)if(c.open)fetching.add(hostLaneInfo.get(c)?.entry);
    const entries=[...(state?.connections?.values()||[])].filter(e=>e.conn?.open&&e.call&&!e.localMirror&&!fetching.has(e));
-   const rate=livePriorityBudget(entries.map(e=>e.liveTransferHealth),entries.length>0);
+   let rate=livePriorityBudget(entries.map(e=>e.liveTransferHealth),entries.length>0);
+   // A guest whose link is slower than the movie watches the live bridge.
+   // While the movie plays, its file only gets what the live picture leaves
+   // (10% probe above the measured link so a faster link is discovered);
+   // while paused the file runs at full speed.
+   const playing=bridge()?.media?.paused===false;
+   if(playing)for(const e of state?.connections?.values()||[]){
+     if(!fetching.has(e)||!e.slowLink||!e.fileLink||Date.now()-e.fileLink.at>10000)continue;
+     const leftover=Math.max(256000,e.fileLink.linkBps*1.1-(e.liveTargetBps||e.fileLink.liveBps||0));
+     rate=Math.min(rate,Math.round(leftover/8));
+   }
    if(state)state.originalFileRateLimit=rate;
    return rate;
  }
@@ -533,6 +543,23 @@
      const rtt=Number(pair?.currentRoundTripTime)*1000;
      if(Number.isFinite(rtt)&&rtt>0)s.laneRttMs=Math.round(rtt);
    }catch{}finally{s.rttSampling=false;}
+ }
+ function movieBps(s){
+   const d=s.duration||bridge()?.state?.sharedDuration||0;
+   return d>0&&s.offer?.size>0?s.offer.size*8/d:0;
+ }
+ // Tell the host how fast the original file really arrives while the movie
+ // plays (only while ranges are moving), and whether this guest is on it.
+ function reportFileLink(s){
+   const a=bridge(),now=root?.performance?.now?.()??Date.now();
+   if(now-(s.t0||0)<3000)return;
+   if(a?.state?.hostPlaying!==false&&s.requests?.size){
+     const r=receiveMbps(s)*1e6;
+     if(r>0)s.playFileBps=s.playFileBps==null?r:s.playFileBps*.6+r*.4;
+   }
+   if(s.playFileBps==null)return;
+   const onFile=!!(s.ready&&s.attached&&!a.state.bufferShowingLive);
+   send(s,{type:'file-link',fileBps:Math.round(s.playFileBps),liveBps:Math.round(a.state.guestInboundBitrate||0),movieBps:Math.round(movieBps(s)),onFile});
  }
  // Honest receive rate: bytes that actually arrived in the last 4 s.
  function noteReceived(s,bytes){
@@ -979,6 +1006,54 @@
    // repeated source changes as soon as the first playable chunk arrives.
    return ahead(ranges,time)>=Math.max(0,Math.min(3,duration-time)-.05);
  }
+ // When the file arrives slower than the movie plays (fraction f of real
+ // time), switching now would stall. Pick a later switch point T so that the
+ // bytes from T, fetched while the live bridge plays up to T, outlast the
+ // rest of the movie: f*(T-now) >= (1-f)*(D-T) + cushion, i.e.
+ // T = (1-f)*D + f*now + cushion. Fill from T into the disk cache (pauses
+ // fill at full speed), then switch when the playhead reaches T with enough
+ // covered. If that cannot fit in storage, stay on the sharp live bridge.
+ function slowLinkCushion(){
+   const v=Number(root?.localStorage?.getItem?.('marmalade:slow-link-cushion-seconds'));
+   return Number.isFinite(v)&&v>=0&&v<=600?v:10;
+ }
+ function coveredFrom(s,start){
+   let k=Math.floor(start/BLOCK)*BLOCK,bytes=0;
+   while(k<s.offer.size&&(s.filled?.has(k)||s.cache.has(k))){bytes+=Math.min(BLOCK,s.offer.size-k);k+=BLOCK;}
+   return {bytes,next:k};
+ }
+ async function slowLinkGate(s){
+   if(!s.filled)s.filled=new Set();
+   const settle=Date.now()+4000;
+   while(current(s)&&s.playFileBps==null&&Date.now()<settle)await delay(250);
+   let plan=null;
+   while(current(s)){
+     const movie=movieBps(s),f=movie>0&&s.playFileBps>0?Math.min(1,s.playFileBps/movie):1;
+     s.slowLink=f<0.98?{fraction:Math.round(f*100)/100}:null;
+     if(f>=0.98){trace(s,'file keeps up');return;}
+     const D=s.duration,now=position(s),c=slowLinkCushion();
+     if(!plan||now>plan.start+1||Math.abs(plan.f-f)>0.15){
+       const start=Math.min(D-1,(1-f)*D+f*now+c);
+       plan={f,start,startByte:Math.floor(timeByte(s,start)/BLOCK)*BLOCK};
+       trace(s,'slow link '+Math.round(f*100)+'%: switch at '+Math.round(start)+' s');
+     }
+     const need=((1-f)*(D-plan.start)+c)*movie/8;
+     const room=s.disk?200*BLOCK:CACHE_LIMIT-2*BLOCK;
+     Object.assign(s.slowLink,{switchAt:Math.round(plan.start),needMB:Math.round(need/1e5)/10});
+     const cov=coveredFrom(s,plan.startByte);
+     s.slowLink.coveredMB=Math.round(cov.bytes/1e5)/10;
+     if(cov.bytes>=need&&now>=plan.start-0.5){trace(s,'slow link cushion ready');return;}
+     if(need>room||cov.bytes>=need||cov.next>=s.offer.size){await delay(1000);continue;}
+     const len=Math.min(BLOCK,s.offer.size-cov.next);
+     try{
+       const bytes=new Uint8Array(await fetchBlock(s,cov.next,len));
+       if(!current(s))return;
+       if(s.disk){await s.disk.put(cov.next,bytes);s.filled.add(cov.next);}
+       else if(s.cacheBytes+bytes.length<=CACHE_LIMIT){s.cache.set(cov.next,bytes);s.cacheBytes+=bytes.length;}
+       else await delay(1000);
+     }catch{await delay(1000);}
+   }
+ }
  async function prepareInitialBuffer(s,mime,header){
    const v=document.createElement('video');
    v.muted=true;v.playsInline=true;v.preload='auto';
@@ -1034,7 +1109,7 @@
      if(parallelLaneCount(s)>1)void ensureParallelLanes(s);
      // The round trip is often unknown when the first read starts. Check
      // again while reads run, so a far path opens its lanes in time.
-     s.laneTimer=setInterval(()=>{if(!current(s))return;if(++s.laneTicks%4===1)void sampleLaneRtt(s);if(parallelLaneCount(s)>1)void ensureParallelLanes(s);},500);s.laneTicks=0;
+     s.laneTimer=setInterval(()=>{if(!current(s))return;if(++s.laneTicks%4===1)void sampleLaneRtt(s);if(s.laneTicks%4===3)reportFileLink(s);if(parallelLaneCount(s)>1)void ensureParallelLanes(s);},500);s.laneTicks=0;
      const module=await import('./vendor/libav-wasm/index.js');
      const base=new URL('./vendor/libav-wasm/',document.baseURI).href;
      let header=null,lastError;
@@ -1054,6 +1129,8 @@
      if(!audioMimeType||!root.MediaSource.isTypeSupported(mime))throw Error('Source codec unavailable in this browser');
      s.duration=Number(header.info.input?.duration)||a.state.sharedDuration;
      if(!Number.isFinite(s.duration)||s.duration<=0)throw Error('Unknown movie duration');
+     await slowLinkGate(s);
+     if(!current(s))return;
      s.preparing=true;
      const initial=await prepareInitialBuffer(s,mime,header);trace(s,'initial ready');
      if(!current(s))return;
@@ -1118,7 +1195,7 @@
      cacheBytes:s.cacheBytes||0,
      reconnecting:!!s.reconnecting,quotaLimited:s.capacity<Math.min(TARGET+5,remaining),
      diskBytes:s.disk?.size||0,diskAvailable:!!s.disk,transferLanes:(s.conn?.open?1:0)+[...(s.aux?.values()||[])].filter(c=>c.open).length,linkRttMs:linkRttMs(s),laneRttMs:s.laneRttMs??null,firstPartMs:s.firstPartMs??null,receiveMbps:receiveMbps(s),wantedLanes:parallelLaneCount(s),laneFailures:s.laneFailures||0,laneError:s.laneError||'',
-     hedges:s.hedges||0,stepSwitches:s.stepSwitches||0,laneMbps:[s.conn,...(s.aux?.values()||[])].filter(c=>c?.open).map(c=>Math.round((s.laneRates?.get(c)||0)/1e4)/100),timeline:(s.timeline||[]).slice(-40),...transferHealth(s,root?.performance?.now?.()??Date.now())};
+     hedges:s.hedges||0,stepSwitches:s.stepSwitches||0,slowLink:s.slowLink||null,playFileMbps:s.playFileBps!=null?Math.round(s.playFileBps/1e4)/100:null,laneMbps:[s.conn,...(s.aux?.values()||[])].filter(c=>c?.open).map(c=>Math.round((s.laneRates?.get(c)||0)/1e4)/100),timeline:(s.timeline||[]).slice(-40),...transferHealth(s,root?.performance?.now?.()??Date.now())};
  }
  if(typeof module!=='undefined'&&module.exports)module.exports={ahead,changedWindow,goal,playable,validRange,openDiskCache,bufferStatus,createTransferScheduler,createLivePriorityBudget,createTransferWindow,waitTransferCapacity,resumeRange,interruptedRange,transferHealth,splitRange,readParallel,recordBlockGoodput,rejectChannelRequests,retryBufferDelay,preflightPlayable,rangeDeadline,rangeTimeoutError,recoverableRangeFailure,TARGET};
  if(!root)return;

@@ -5496,6 +5496,9 @@ html[data-reduce-transparency="true"] .guest-welcome-card{background:var(--surfa
   // fallback; H.264 often avoids the software VP8 1080p encoder bottleneck.
   function preferEfficientVideoCodec(sdp){
     if(typeof sdp!=='string')return sdp;
+    // Where codec preferences are supported, the offer already carries the
+    // AV1/VP9/H.264/VP8 order; rewriting it here put H.264 back in front.
+    if(typeof RTCRtpTransceiver!=='undefined'&&RTCRtpTransceiver.prototype?.setCodecPreferences&&videoCodecOrder().length)return sdp;
     try{
       const sections=sdp.split(/(?=^m=)/m);
       for(let i=0;i<sections.length;i++){

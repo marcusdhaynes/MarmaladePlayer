@@ -141,17 +141,34 @@ async function openPair(browser, forceRelay) {
   return {context, host, guest};
 }
 
+// What the guest actually sees: the original file, or the live bridge when
+// the link is slower than the movie. Either must be a decoded 1080p picture.
+// The live bridge has no movie clock of its own, so its time is the synced
+// host time. File buffer state is reported separately.
+const PICTURE = () => {
+  const b = window.MarmaladeAddonBridge, s = b.state, v = document.querySelector('#player');
+  const file = s.source === 'buffered-guest' && !s.bufferShowingLive;
+  const live = !file && (s.source === 'remote' || !!s.bufferShowingLive);
+  const shown = s.bufferShowingLive && s.liveCover && !s.liveCover.hidden ? s.liveCover : v;
+  const height = shown?.videoHeight || 0;
+  const time = file ? v.currentTime : b.expectedHostTime?.() ?? v.currentTime;
+  const moving = file ? !v.paused : !shown?.paused;
+  return {path: file ? 'file' : live ? 'live' : 'none', height, time, moving,
+    ok: (file || live) && height >= 1080 && moving && !(file && s.sharpening)};
+};
 async function sharp(page) {
-  return page.evaluate(() => {
-    const v = document.querySelector('#player');
+  return page.evaluate(picture => {
     const s = window.MarmaladeAddonBridge.state;
+    const p = (0, eval)('(' + picture + ')')();
+    const status = window.MarmaladeRollingBuffer?.getStatus?.();
     return {
-      source: s.source, height: v.videoHeight, paused: v.paused, time: v.currentTime,
-      live: !!s.bufferShowingLive, sharpening: !!s.sharpening,
+      ...p, source: s.source, live: !!s.bufferShowingLive, sharpening: !!s.sharpening,
       ahead: window.MarmaladeRollingBuffer?.aheadOfHost?.() || 0,
+      file: status ? {ready: status.ready, seconds: status.seconds, receiveMbps: status.receiveMbps,
+        playFileMbps: status.playFileMbps, slowLink: status.slowLink} : null,
       readout: document.querySelector('#roomLinkReadout')?.textContent || ''
     };
-  });
+  }, PICTURE.toString());
 }
 
 // After a seek, the guest must also be showing the new spot. Without the
@@ -159,12 +176,11 @@ async function sharp(page) {
 async function untilSharp(page, timeout, target = null) {
   const start = Date.now();
   try {
-    await page.waitForFunction(({target, limit}) => {
-      const v = document.querySelector('#player');
-      const s = window.MarmaladeAddonBridge.state;
-      if (target != null && (v.currentTime < target - 1 || v.currentTime > target + limit)) return false;
-      return s.source === 'buffered-guest' && v.videoHeight >= 1080 && !s.bufferShowingLive && !s.sharpening && !v.paused;
-    }, {target, limit: timeout / 1000 + 2}, {timeout});
+    await page.waitForFunction(({target, limit, picture}) => {
+      const p = (0, eval)('(' + picture + ')')();
+      if (target != null && (p.time < target - 1 || p.time > target + limit)) return false;
+      return p.ok;
+    }, {target, limit: timeout / 1000 + 2, picture: PICTURE.toString()}, {timeout, polling: 100});
   } catch (error) {
     console.log('SHARP STATE', await page.evaluate(() => {
       const v = document.querySelector('#player');
@@ -191,8 +207,11 @@ async function watchShare(guest, ms) {
     samples.push(await sharp(guest));
     await guest.waitForTimeout(500);
   }
-  const good = samples.filter(s => s.height >= 1080 && s.source === 'buffered-guest' && !s.live && !s.sharpening).length;
-  return {samples: samples.length, percent: samples.length ? (100 * good / samples.length) : 0};
+  const good = samples.filter(s => s.ok).length;
+  const paths = {};
+  for (const s of samples) paths[s.path + '@' + s.height] = (paths[s.path + '@' + s.height] || 0) + 1;
+  return {samples: samples.length, percent: samples.length ? (100 * good / samples.length) : 0, paths,
+    file: samples.at(-1)?.file || null};
 }
 
 async function shot(page, name) {
@@ -211,7 +230,18 @@ try {
   browser = await launch();
 
   const room = await openPair(browser, false);
+  // Decoded resolution over the first 20 s, sampled every second.
+  const timeline = [];
+  const sampler = (async () => {
+    for (let i = 0; i < 22; i++) {
+      try { const p = await sharp(room.guest); timeline.push(i + 's ' + p.path + ' ' + p.height + 'p'); } catch {}
+      await new Promise(r => setTimeout(r, 1000));
+    }
+  })();
   metrics.join1080Ms = await untilSharp(room.guest, 20000);
+  await sampler;
+  metrics.joinTimeline = timeline;
+  metrics.joinFile = (await sharp(room.guest)).file;
   await shot(room.guest, 'far-guest-1080.png');
   await room.guest.evaluate(() => {
     document.querySelector('#settingsBtn')?.click();
@@ -258,7 +288,7 @@ try {
   metrics.afterPauseMs = await untilSharp(room.guest, 8000);
   const drift = Math.abs(
     await room.host.evaluate(() => document.querySelector('#player').currentTime) -
-    await room.guest.evaluate(() => document.querySelector('#player').currentTime));
+    (await sharp(room.guest)).time);
   metrics.drift = drift;
   await room.context.close();
 
@@ -278,7 +308,7 @@ try {
   await relay.context.close();
 
   console.log('FAR METRICS', JSON.stringify(metrics));
-  assert.ok(metrics.join1080Ms <= 20000, 'original 1080p after join ' + metrics.join1080Ms);
+  assert.ok(metrics.join1080Ms <= 20000, 'decoded 1080p after join ' + metrics.join1080Ms);
   assert.ok(metrics.after15s.percent > 98, '1080p share ' + metrics.after15s.percent);
   assert.ok(metrics.rewind10Ms <= 5000, '10s rewind ' + metrics.rewind10Ms);
   assert.ok(metrics.forward30Ms <= 5000, '30s forward ' + metrics.forward30Ms);
