@@ -69,6 +69,8 @@
      hide();timer=win.setTimeout(()=>{if(target(doc.activeElement)===node||!target(doc.activeElement))show(node,true);},350);
    });
    doc.addEventListener('pointerout',event=>{
+     // A pointer leaving something does not end a keyboard focus tooltip.
+     if(active&&!active.pointer&&doc.activeElement===active.node)return;
      const node=active?.node||target(event.target);
      if(node&&!node.contains(event.relatedTarget))hide();
    });
