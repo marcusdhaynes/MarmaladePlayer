@@ -611,24 +611,32 @@ html[data-window-theme="glass"] #dropZone .theater-volume-group .volume-track:ho
 html[data-reduce-transparency="true"] #dropZone .theater-volume-group .volume-track{background:var(--surface);backdrop-filter:none;box-shadow:none}
 @media(max-width:450px){#dropZone .theater-volume-group .volume-track{height:24px;padding:0 7px}}
 @media(pointer:coarse){#dropZone .theater-volume-group .volume-track{height:29px}}
-#guestWelcome{position:absolute;inset:0;z-index:12;display:grid;place-items:center;padding:22px;background:rgba(8,8,12,.28)}
+/* Guest admission: independent compact layout, bounded by the theater itself. */
+#guestWelcome{position:absolute;inset:0;z-index:40;display:grid;place-items:center;grid-template-columns:minmax(0,1fr);grid-template-rows:minmax(0,1fr);padding:clamp(6px,2vw,18px);background:rgba(8,8,12,.48);container:guest-welcome / size;cursor:default;isolation:isolate}
 #guestWelcome[hidden]{display:none!important}
 #dropZone.guest-welcome-open #player,#dropZone.guest-welcome-open #guestLiveCover{filter:blur(16px)}
-.guest-welcome-card{width:min(440px,100%);padding:18px 18px 16px;border-radius:16px;background:rgba(18,18,24,.78);border:1px solid rgba(255,255,255,.16);box-shadow:0 18px 50px rgba(0,0,0,.38);color:var(--text);backdrop-filter:blur(16px)}
+#dropZone.guest-welcome-open .theater-top,#dropZone.guest-welcome-open .theater-controls,#dropZone.guest-welcome-open .theater-popover,#dropZone.guest-welcome-open .stage-overlay-play,#dropZone.guest-welcome-open .exit-theater,#dropZone.guest-welcome-open #guestAudioUnlock{visibility:hidden!important;pointer-events:none!important}
+.guest-welcome-card{width:min(620px,100%);min-width:0;min-height:0;max-height:100%;overflow:auto;overscroll-behavior:contain;padding:16px;border-radius:16px;background:rgba(18,18,24,.92);border:1px solid rgba(255,255,255,.16);box-shadow:0 18px 50px rgba(0,0,0,.38);color:var(--text);backdrop-filter:blur(16px);display:grid;gap:12px;align-content:start;cursor:default}
 html[data-window-theme="glass"] .guest-welcome-card{background:var(--glass-control);border-color:var(--glass-control-edge);box-shadow:var(--glass-control-shine)}
 html[data-reduce-transparency="true"] .guest-welcome-card{background:var(--surface);backdrop-filter:none}
-.guest-welcome-kicker{margin:0 0 4px;font-size:11px;letter-spacing:.14em;text-transform:uppercase;color:var(--orange)}
-.guest-welcome-card h2{margin:0 0 12px;font-size:22px;font-weight:650}
-.guest-welcome-stage{position:relative;aspect-ratio:16/9;border-radius:12px;overflow:hidden;background:#000;margin-bottom:12px}
-.stage video#guestWelcomePreview,.stage.has-video video#guestWelcomePreview{position:relative!important;inset:auto!important;width:100%!important;height:100%!important;visibility:visible!important;z-index:0;pointer-events:none;object-fit:contain}
-#guestWelcomeJoin{position:relative;z-index:1;width:100%;height:42px;border:0;border-radius:999px;background:var(--orange);color:#24160c;font-weight:750;font-size:15px}
-.guest-welcome-facts{display:grid;grid-template-columns:1fr 1fr;gap:8px 14px;margin:0 0 12px}
-.guest-welcome-facts div{min-width:0}
-.guest-welcome-facts dt{font-size:10px;letter-spacing:.08em;text-transform:uppercase;color:var(--muted)}
-.guest-welcome-facts dd{margin:2px 0 0;font-size:13px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
-.guest-welcome-progress{height:3px;border-radius:99px;background:rgba(255,255,255,.16);overflow:hidden;margin-bottom:14px}
+.guest-welcome-summary{display:grid;grid-template-columns:minmax(0,34%) minmax(0,1fr);gap:14px;align-items:center;min-width:0}
+.guest-welcome-heading{min-width:0}
+.guest-welcome-kicker{margin:0 0 3px;font-size:10px;letter-spacing:.14em;text-transform:uppercase;color:var(--orange)}
+.guest-welcome-card h2{margin:0 0 8px;font-size:20px;line-height:1.15;font-weight:650}
+.guest-welcome-stage{position:relative;aspect-ratio:16/9;width:100%;min-width:0;border-radius:9px;overflow:hidden;background:#000}
+#dropZone #guestWelcomePreview{position:absolute!important;inset:0!important;width:100%!important;height:100%!important;max-width:100%!important;max-height:100%!important;visibility:visible!important;display:block!important;transform:none!important;z-index:0;pointer-events:none;object-fit:contain}
+.guest-welcome-movie,.guest-welcome-facts{margin:0;min-width:0}
+.guest-welcome-facts{display:grid;grid-template-columns:minmax(0,1.35fr) minmax(0,.65fr) minmax(0,.65fr) minmax(0,1.2fr);gap:8px 12px;padding-top:10px;border-top:1px solid rgba(255,255,255,.10)}
+.guest-welcome-facts div,.guest-welcome-movie div{min-width:0}
+.guest-welcome-card dt{font-size:10px;letter-spacing:.06em;text-transform:uppercase;color:var(--muted);line-height:1.2}
+.guest-welcome-card dd{margin:3px 0 0;font-size:13px;line-height:1.25;overflow-wrap:anywhere;font-variant-numeric:tabular-nums}
+#guestWelcomeName{font-size:15px;font-weight:650;display:-webkit-box;-webkit-line-clamp:2;-webkit-box-orient:vertical;overflow:hidden}
+.guest-welcome-progress{height:3px;border-radius:99px;background:rgba(255,255,255,.16);overflow:hidden}
 #guestWelcomeFill{display:block;height:100%;width:0;background:var(--orange)}
-@media(max-width:450px){.guest-welcome-card{padding:14px}.guest-welcome-card h2{font-size:20px}.guest-welcome-facts{grid-template-columns:1fr 1fr}}
+#guestWelcomeJoin{position:relative;z-index:1;width:100%;min-height:38px;padding:6px 12px;border:0;border-radius:999px;background:var(--orange);color:#24160c;font-weight:750;font-size:15px;line-height:1.2}
+#guestWelcomeJoin:focus-visible{outline:2px solid #fff;outline-offset:2px}
+@container guest-welcome (max-width:430px){.guest-welcome-card{padding:10px;gap:7px;border-radius:12px}.guest-welcome-summary{grid-template-columns:minmax(0,32%) minmax(0,1fr);gap:9px}.guest-welcome-card h2{font-size:16px;margin-bottom:4px}.guest-welcome-kicker,.guest-welcome-card dt{font-size:9px}.guest-welcome-card dd{font-size:11px;margin-top:2px}#guestWelcomeName{font-size:12px}.guest-welcome-facts{grid-template-columns:minmax(0,1fr) minmax(0,1fr);gap:4px 10px;padding-top:5px}#guestWelcomeJoin{min-height:34px;font-size:13px}}
+@container guest-welcome (max-height:235px){.guest-welcome-card{padding:7px 9px;gap:5px}.guest-welcome-summary{grid-template-columns:minmax(0,26%) minmax(0,1fr);gap:8px}.guest-welcome-stage{max-height:68px}.guest-welcome-kicker,.guest-welcome-card dt{font-size:9px}.guest-welcome-card h2{font-size:15px;margin:0 0 3px}.guest-welcome-card dd{font-size:11px;margin:1px 0 0}#guestWelcomeName{font-size:12px;-webkit-line-clamp:1}.guest-welcome-facts{padding-top:4px;gap:3px 8px}#guestWelcomeJoin{min-height:29px;padding:4px 8px;font-size:12px}}
 #dropZone .theater-volume-group #volumeTicks{position:absolute;inset:0 5px;pointer-events:none;z-index:2}
 #dropZone .theater-volume-group #volumeTicks[hidden]{display:none}
 #volumeTicks i{position:absolute;top:50%;width:1px;height:9px;transform:translate(-50%,-50%);background:currentColor;opacity:.42}
@@ -678,13 +686,19 @@ html[data-reduce-transparency="true"] .guest-welcome-card{background:var(--surfa
           </div>
           <div id="guestWelcome" class="guest-welcome" hidden>
             <div class="guest-welcome-card" role="dialog" aria-modal="true" aria-labelledby="guestWelcomeTitle">
-              <p class="guest-welcome-kicker">Watch party</p>
-              <h2 id="guestWelcomeTitle">Join this room?</h2>
-              <div class="guest-welcome-stage">
-                <video id="guestWelcomePreview" muted playsinline preload="none"></video>
+              <div class="guest-welcome-summary">
+                <div class="guest-welcome-stage">
+                  <video id="guestWelcomePreview" muted playsinline preload="none" aria-label="Live room preview"></video>
+                </div>
+                <div class="guest-welcome-heading">
+                  <p class="guest-welcome-kicker">Watch party</p>
+                  <h2 id="guestWelcomeTitle">Join this room?</h2>
+                  <dl class="guest-welcome-movie">
+                    <div><dt>Movie</dt><dd id="guestWelcomeName">Waiting for the host</dd></div>
+                  </dl>
+                </div>
               </div>
               <dl class="guest-welcome-facts">
-                <div><dt>Movie</dt><dd id="guestWelcomeName">Waiting for the host</dd></div>
                 <div><dt>Position</dt><dd id="guestWelcomeTime">00:00</dd></div>
                 <div><dt>Picture</dt><dd id="guestWelcomeQuality">—</dd></div>
                 <div><dt>Watching</dt><dd id="guestWelcomeViewers">1</dd></div>
@@ -3831,7 +3845,7 @@ html[data-reduce-transparency="true"] .guest-welcome-card{background:var(--surfa
     card.hidden=false;
     el.stage.classList.add('guest-welcome-open');
     refreshGuestWelcome();
-    document.getElementById('guestWelcomeJoin')?.focus();
+    document.getElementById('guestWelcomeJoin')?.focus({preventScroll:true});
   }
   function confirmGuestWelcome(){
     unlockGuestOutput();
@@ -7235,7 +7249,7 @@ html[data-reduce-transparency="true"] .guest-welcome-card{background:var(--surfa
     '[role="menuitem"]','[role="dialog"]','[contenteditable="true"]',
     '.theater-controls','.theater-top','.theater-popover',
     '.mini-player-overlay','.stage-quick-actions',
-    '.exit-theater','#guestAudioUnlock','#hostVideoDiagnostic',
+    '.exit-theater','#guestAudioUnlock','#hostVideoDiagnostic','#guestWelcome',
     '[data-no-video-toggle]'
   ].join(',');
   function isVideoControlTarget(target){
