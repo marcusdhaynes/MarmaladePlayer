@@ -394,3 +394,12 @@
  #subtitlePanel .timing-value #subtitleTiming{width:32px}
  #subtitlePanel #subTimingReset{padding:0 3px!important}
 }
+
+/* Keep the sole leave action beside Host and Guest, not on the video. */
+.settings-popover .rapid-role-switch button{min-width:0;white-space:nowrap}
+.settings-popover .rapid-role-switch .rapid-room-exit{flex:0 0 auto;padding-inline:8px;border-color:#d4837655;background:#44252b;color:#ffc1b6}
+.settings-popover .rapid-role-switch .rapid-room-exit:not(:disabled):hover{background:#63313a;border-color:#d48376}
+.settings-popover .rapid-role-switch .rapid-room-exit:disabled{opacity:.35;cursor:not-allowed}
+/* One complete recovery sentence, scaled to the available stage width. */
+#dropZone.host-resume-pending #stageEmpty{width:100%;max-width:100%;container-type:inline-size}
+#dropZone.host-resume-pending #stageSubtitle{max-width:none!important;white-space:nowrap!important;font-size:clamp(6px,2.45cqw,13px)!important;letter-spacing:-.02em;line-height:1.25!important}

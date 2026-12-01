@@ -9,13 +9,12 @@
  const card=document.createElement('section');
  card.className='rapid-room-card';card.id='rapidRoomCard';card.setAttribute('aria-label','Watch party');
  card.innerHTML='<div class="rapid-room-head"><strong>Watch Party</strong><span class="rapid-room-status" id="rapidRoomStatus">Ready</span></div>'+
-  '<div class="rapid-role-switch" aria-label="My role"><button id="rapidRoleHost" type="button" aria-pressed="true">Host</button><button id="rapidRoleGuest" type="button" aria-pressed="false">Guest</button></div>'+
+  '<div class="rapid-role-switch" aria-label="My role"><button id="rapidRoleHost" type="button" aria-pressed="true">Host</button><button id="rapidRoleGuest" type="button" aria-pressed="false">Guest</button><button id="rapidLeaveRoom" type="button" class="rapid-room-exit" disabled>Leave room</button></div>'+
   '<div id="rapidHostCode"><div class="rapid-room-code"><output id="rapidCode" aria-label="Your host room code">Not generated</output><button id="rapidCopyCode" type="button" title="Copy room code">Copy</button></div>'+
   '<button id="rapidCreateRoom" type="button" class="rapid-create-room" hidden>Generate Room Code</button>'+
   '<p class="rapid-room-hint">Send the code or share your invitation link. Your room is active while the host remains connected.</p></div>'+
   '<div id="rapidGuestCode" hidden><div class="rapid-join-row"><input id="rapidJoinCode" aria-label="Enter host code or link" maxlength="2048" autocomplete="off" spellcheck="false" placeholder="Room code or invitation link"><button id="rapidJoinNow" type="button">Join</button></div>'+
-  '<p class="rapid-room-hint">Paste a room code or invitation. Joining works like the shared link.</p>'+
-  '<button id="rapidLeaveRoom" type="button" class="rapid-create-room" hidden>Leave room</button></div>'+
+  '<p class="rapid-room-hint">Paste a room code or invitation. Joining works like the shared link.</p></div>'+
   '<label class="rapid-room-hint" for="rapidRejoinMinutes" style="display:flex;align-items:center;gap:8px;flex-wrap:wrap">Rejoin my last room after a reload or crash for <input id="rapidRejoinMinutes" type="number" min="0" step="1" inputmode="numeric" style="width:64px" aria-label="Rejoin window in minutes"> minutes (0 = never)</label>';
  party.insertBefore(card,stack);
  const roleHost=$('rapidRoleHost'),roleGuest=$('rapidRoleGuest');
@@ -33,10 +32,15 @@
    copy.disabled=!state.code||!connected;
    create.hidden=!!state.code||state.connecting;
    join.disabled=state.connecting;
-   $('rapidLeaveRoom').hidden=host||!(state.guestConn||state.connecting||state.source||state.joinFailure);
+   const leave=$('rapidLeaveRoom');
+   leave.disabled=host?!(state.code||state.peer||state.connecting||state.hostActive):!(state.guestConn||state.connecting||state.source||state.joinFailure);
+   leave.title=host?'End this room for everyone':'Leave this room';
  }
- // Leaving as a guest goes back to the start page, free to host.
- $('rapidLeaveRoom').addEventListener('click',()=>{el.leave.click();update();});
+ // Reuse the authoritative room teardown for each role.
+ $('rapidLeaveRoom').addEventListener('click',()=>{
+   if(state.role==='host')el.endRoom.click();else el.leave.click();
+   update();
+ });
  const rejoinMinutes=$('rapidRejoinMinutes');
  const readRejoin=()=>{try{const v=localStorage.getItem('marmalade:guest-rejoin-minutes');return v===null||!(Number(v)>=0)?60:Number(v);}catch{return 60;}};
  rejoinMinutes.value=String(readRejoin());
@@ -304,8 +308,9 @@
    });}finally{db.close();}
  }
  function reflectRecent(){
-   recentButton.hidden=!last||state.role!=='host';
-   if(!last)return;
+   const pending=!!state.hostRestoreNotice;
+   recentButton.hidden=state.role!=='host'||(!last&&!pending);
+   if(!last){recentButton.querySelector('span').textContent='Resume movie';recentButton.title='Restore the movie for the open room';return;}
    recentButton.querySelector('span').textContent='Resume '+last.name.slice(0,37)+(last.name.length>37?'…':'');
    recentButton.title=last.cacheId?'Resume from the private on-device saved copy':last.source==='native'?
      'Reopen this video directly from its saved Minternet Media Library folder':
@@ -413,7 +418,8 @@
  });
  recentButton.addEventListener('click',async event=>{
    event.stopPropagation();event.preventDefault();
-   if(!last||state.role!=='host'||recentButton.disabled)return;
+   if(state.role!=='host'||recentButton.disabled)return;
+   if(!last){if(state.hostRestoreNotice)await bridge.resumeHostMovie?.();return;}
    recentButton.disabled=true;locateButton.hidden=true;missing.hidden=true;
    try{
      if(last.source==='native'){

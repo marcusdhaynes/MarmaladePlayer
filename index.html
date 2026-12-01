@@ -551,7 +551,7 @@ body.native-pip-active.floating-overlay-active .stage.pip-interactive .subtitle-
   <script src="https://unpkg.com/mediainfo.js@0.3.8" defer></script>
 
 <link rel="stylesheet" href="./settings-layout.css?v=20261127-search-v1">
-<link rel="stylesheet" href="./rapid-controls.css?v=20261126-docked-local-resume-v1">
+<link rel="stylesheet" href="./rapid-controls.css?v=20261201-room-controls-v1">
 <link rel="stylesheet" href="./updates-ui.css?v=20261120-u2">
 <link rel="stylesheet" href="./games.css?v=20261126-audit-v3">
 
@@ -683,7 +683,6 @@ html[data-reduce-transparency="true"] .guest-welcome-card{background:var(--surfa
             <h1 id="stageTitle">Choose a movie.</h1>
             <p id="stageSubtitle">Click here or drop a video file to start your room.</p>
             <button type="button" id="stageRetryJoin" class="stage-retry-join" hidden>Retry Connection</button>
-            <button type="button" id="stageResumeMovie" class="stage-retry-join" hidden>Resume movie</button>
           </div>
           <div id="guestWelcome" class="guest-welcome" hidden>
             <div class="guest-welcome-card" role="dialog" aria-modal="true" aria-labelledby="guestWelcomeTitle">
@@ -2948,6 +2947,7 @@ html[data-reduce-transparency="true"] .guest-welcome-card{background:var(--surfa
   function setStage(title, subtitle, eyebrow) {
     el.stageTitle.textContent = title;
     el.stageSubtitle.textContent = subtitle;
+    el.stage.classList.toggle('host-resume-pending',eyebrow==='ROOM STILL OPEN');
     el.stageEyebrow.textContent = eyebrow;
     showStage(false);
   }
@@ -4496,7 +4496,6 @@ html[data-reduce-transparency="true"] .guest-welcome-card{background:var(--surfa
   }
   function updateRoomPanel() {
     updateRoomActions();
-    document.getElementById('playerLeaveRoom')?.toggleAttribute('hidden',!(state.role==='guest'&&(state.guestConn||state.connecting||state.source||state.joinFailure)));
     el.joinSection.hidden = true;
     el.joinProgress.hidden = !state.connecting || state.role !== 'guest';
     el.retryJoin.hidden = !state.joinFailure || state.connecting;
@@ -4521,8 +4520,9 @@ html[data-reduce-transparency="true"] .guest-welcome-card{background:var(--surfa
     el.joinInput.value = '';
     if(state.lastOpenedHandle)void saveHostHandle(state.lastOpenedHandle);
     clearGuestSession('hosting a file');
-    const resumeButton=document.getElementById('stageResumeMovie');
-    if(resumeButton)resumeButton.hidden=true;
+    state.hostRestoreNotice='';
+    state.pendingResumeHandle=null;
+    el.stage.classList.remove('host-resume-pending');
     const saved=readHostSession();
     if(!(saved&&file.name===saved.name&&Number(file.size)===Number(saved.size)))state.hostSessionSeek=null;
     else if(!Number.isFinite(state.hostSessionSeek)){
@@ -6672,6 +6672,9 @@ html[data-reduce-transparency="true"] .guest-welcome-card{background:var(--surfa
     clearHostRoomId('end-room');
     state.hostSessionSeek=null;
     state.hostRestoreNotice='';
+    state.pendingResumeHandle=null;
+    el.stage.classList.remove('host-resume-pending');
+    window.MarmaladeRapidControls?.reflectRecent();
   }
   function hostHandleDb(){
     return new Promise((resolve,reject)=>{
@@ -6762,13 +6765,12 @@ html[data-reduce-transparency="true"] .guest-welcome-card{background:var(--surfa
     state.hostRestoreNotice='This room is still open. Resume the movie to continue from '+timeString(state.hostSessionSeek)+'.';
     notify(state.hostRestoreNotice);
     setStage('Resume movie', state.hostRestoreNotice, 'ROOM STILL OPEN');
-    const resume=document.getElementById('stageResumeMovie');
-    if(resume)resume.hidden=false;
+    el.stage.classList.add('host-resume-pending');
+    window.MarmaladeRapidControls?.reflectRecent();
     if(!state.peer&&!state.connecting)void createRoom();
   }
   // One click: re-grant the saved file handle, or pick the same file.
   async function resumeHostMovie(){
-    const resume=document.getElementById('stageResumeMovie');
     const handle=state.pendingResumeHandle;
     let file=null;
     if(handle){
@@ -6778,7 +6780,6 @@ html[data-reduce-transparency="true"] .guest-welcome-card{background:var(--surfa
       }catch{file=null;}
     }
     if(file&&isVideoFile(file)){
-      if(resume)resume.hidden=true;
       state.pendingResumeHandle=null;
       state.lastOpenedHandle=handle;
       selectHostFile(file);
@@ -6788,7 +6789,7 @@ html[data-reduce-transparency="true"] .guest-welcome-card{background:var(--surfa
       try{
         const [picked]=await window.showOpenFilePicker({multiple:false,types:VIDEO_PICKER_TYPES,excludeAcceptAllOption:false});
         const chosen=picked&&await picked.getFile();
-        if(chosen&&isVideoFile(chosen)){if(resume)resume.hidden=true;state.lastOpenedHandle=picked;selectHostFile(chosen);}
+        if(chosen&&isVideoFile(chosen)){state.lastOpenedHandle=picked;selectHostFile(chosen);}
         return;
       }catch(error){if(error?.name==='AbortError')return;}
     }
@@ -8766,21 +8767,8 @@ html[data-reduce-transparency="true"] .guest-welcome-card{background:var(--surfa
   });
   el.joinInput.addEventListener('paste',()=>queueMicrotask(()=>primeGuestAudioFromGesture()));
   el.leave.addEventListener('click', leaveRoom);
-  // A guest always has a visible way out on the player itself.
-  const playerLeave=document.createElement('button');
-  playerLeave.id='playerLeaveRoom';playerLeave.type='button';playerLeave.hidden=true;
-  playerLeave.textContent='Leave room';playerLeave.setAttribute('data-no-video-toggle','true');
-  playerLeave.style.cssText='position:absolute;top:14px;right:14px;z-index:9;pointer-events:auto;background:#121216d0;color:#ffe6cb;border:1px solid #ffffff40;border-radius:999px;padding:7px 13px;font-size:12px;font-weight:700;';
-  for(const type of ['pointerdown','click'])playerLeave.addEventListener(type,event=>{event.stopPropagation();if(type==='click'){event.preventDefault();leaveRoom();}});
-  el.stage.append(playerLeave);
-  const reflectPlayerLeave=()=>{playerLeave.hidden=!(state.role==='guest'&&(state.guestConn||state.connecting||state.source||state.joinFailure));};
-  setInterval(reflectPlayerLeave,500);
   document.querySelector('a.identity')?.addEventListener('click',()=>{
     if(state.role==='guest')clearGuestSession('logo');
-  });
-  document.getElementById('stageResumeMovie')?.addEventListener('click',event=>{
-    event.preventDefault();event.stopPropagation();
-    void resumeHostMovie();
   });
   // Tap/click = Play/Pause. Hold for 550ms = FULL Stop and return to the
   // initial file-picker screen, on mouse, touchscreen, pen, or keyboard.
@@ -9946,7 +9934,7 @@ html[data-reduce-transparency="true"] .guest-welcome-card{background:var(--surfa
   window.MarmaladeAddonBridge={state,media,el,ensureAudioPlayback,
     liveCodecOrder:device=>videoCodecOrder(device?{device}:null).map(c=>c.mimeType.replace(/^video\//i,'')).filter((v,i,a)=>a.indexOf(v)===i),
     expectedHostTime,applyVolume,showStage,badge,syncSeekablePlayback,updateBufferDisplay,recoveryCheck,stopGuestAudioRelay,updateQualityHint,holdGuestPicture,armGuestPictureRelease,resumeGuestPlayback,armGuestElements:unlockGuestOutput,showLiveDuringBuffer,seekWithoutSnapBack,
-    chooseVideo:selectHostFile,chooseNativeStream,openMoviePicker,notify,
+    chooseVideo:selectHostFile,chooseNativeStream,openMoviePicker,resumeHostMovie,notify,
     pauseAndSeekGameFrame,stopGameVideo,setGameFrameMode,seekToTime:time=>{previousSeek={at:0,time:-1};commitSeek(time);}};
   window.addEventListener('error',event=>{
     const detail=(event.message||'')+'\n'+(event.error?.stack||'');
@@ -9992,11 +9980,11 @@ html[data-reduce-transparency="true"] .guest-welcome-card{background:var(--surfa
 <script src="./subtitle-codec.js?v=20261126-natural-subtitles-v1"></script>
 <script src="./subtitle-archive.js?v=20261112-subdl-zip-v2"></script>
 <script src="./watch-sync-subtitles.js?v=20261127-stable-timing-press-v4"></script>
-<script src="./settings-layout.js?v=20261127-category-acceptance-v8"></script>
+<script src="./settings-layout.js?v=20261201-touch-tooltip-v1"></script>
 <script src="./updates.js?v=20261127-build-identity-v4"></script>
 <script src="./subtitle-match.js?v=20261112-matching-v1"></script>
 <script src="./subtitle-search.js?v=20261127-language-preference-v3"></script>
-<script src="./rapid-controls.js?v=20261127-private-room-v2"></script>
+<script src="./rapid-controls.js?v=20261201-room-controls-v1"></script>
 <script src="./subtitle-compact.js?v=20261126-audit-v3"></script>
 <script src="./seek-preview.js?v=20261127-timeline-acceptance-v4"></script>
 <script src="./adaptive-brightness.js?v=20261116-flashlight-lucide-v1"></script>

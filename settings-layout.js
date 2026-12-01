@@ -9,7 +9,8 @@
  function installTooltips(doc){
    if(!doc||tooltipDocuments.has(doc))return;
    tooltipDocuments.add(doc);
-   const win=doc.defaultView;let active=null,tip=null,timer=0,positioning=false;
+   const win=doc.defaultView;let active=null,tip=null,timer=0,positioning=false,touchFocus=false;
+   const touchOnly=()=>win.matchMedia?.('(hover: none) and (pointer: coarse)').matches===true;
    const selector='button[title],a[title],[role="button"][title]';
    const target=node=>node?.closest?.(selector);
    function hide(){
@@ -60,7 +61,7 @@
      place(active.node);
    }
    doc.addEventListener('pointerover',event=>{
-     if(event.pointerType==='touch')return;
+     if(event.pointerType==='touch'||touchFocus||touchOnly())return;
      const node=target(event.target);if(!node||node.contains(event.relatedTarget))return;
      // A keyboard tooltip owns the tip. A pointer that slides under it
      // while focus moves must not replace the focused control's label.
@@ -74,10 +75,15 @@
      const node=active?.node||target(event.target);
      if(node&&!node.contains(event.relatedTarget))hide();
    });
-   doc.addEventListener('focusin',event=>{const node=target(event.target);if(node)show(node);else hide();});
+   doc.addEventListener('focusin',event=>{const node=target(event.target);if(node&&!touchFocus)show(node);else hide();});
    doc.addEventListener('focusout',hide);
-   doc.addEventListener('pointerdown',hide,true);
-   win.addEventListener('keydown',event=>{if(event.key==='Escape')hide();},true);
+   doc.addEventListener('pointerdown',event=>{touchFocus=event.pointerType==='touch'||(event.pointerType!=='mouse'&&touchOnly());hide();},true);
+   const dismissTouch=event=>{if(touchFocus||event.pointerType==='touch')hide();};
+   doc.addEventListener('pointerup',dismissTouch,true);
+   doc.addEventListener('pointercancel',dismissTouch,true);
+   doc.addEventListener('click',dismissTouch,true);
+   doc.addEventListener('touchstart',()=>{touchFocus=true;hide();},{capture:true,passive:true});
+   win.addEventListener('keydown',event=>{if(event.key==='Escape')hide();else if(!event.metaKey&&!event.ctrlKey&&!event.altKey)touchFocus=false;},true);
    win.addEventListener('resize',followLayout);
    doc.addEventListener('scroll',followLayout,true);
    doc.addEventListener('fullscreenchange',hide);
