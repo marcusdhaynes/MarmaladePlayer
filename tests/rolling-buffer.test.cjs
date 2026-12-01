@@ -391,3 +391,17 @@ test('a straggling slice is re-requested on another lane and the first copy wins
  assert.deepEqual(hedged,['d']);
  assert(Date.now()-started<3000);
 });
+test('a phone reporting deviceMemory 4 is not memory tight; a desktop is (unchanged)', () => {
+ const run = (ua, dm, heap) => {
+  const root = {navigator: {userAgent: ua, deviceMemory: dm}, matchMedia: () => ({matches: false}),
+   performance: heap ? {memory: heap} : {}, localStorage: {getItem: () => null}, addEventListener() {}};
+  const module = {exports: {}};
+  vm.runInNewContext(source, {window: root, module, document: {addEventListener() {}}, crypto: {randomUUID: () => 'x'}, Uint8Array, ArrayBuffer, Map, Set, WeakMap, Date, Math, Number, Promise, setTimeout, clearTimeout, setInterval, clearInterval, console});
+  return module.exports;
+ };
+ const tight = (ua, dm, heap) => run(ua, dm, heap).memoryTight();
+ assert.equal(tight('Mozilla/5.0 (Windows NT 10.0; Win64; x64) Chrome/130', 4), true);
+ assert.equal(tight('Mozilla/5.0 (Windows NT 10.0; Win64; x64) Chrome/130', 8), false);
+ assert.equal(tight('Mozilla/5.0 (Linux; Android 14; Pixel 7) Mobile Chrome/130', 4), false);
+ assert.equal(tight('Mozilla/5.0 (Linux; Android 14; Pixel 7) Mobile Chrome/130', 4, {jsHeapSizeLimit: 100, usedJSHeapSize: 70}), true);
+});
