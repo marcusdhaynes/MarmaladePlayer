@@ -1620,6 +1620,20 @@ html[data-reduce-transparency="true"] .guest-welcome-card{background:var(--surfa
   $('tapVideoPlaybackRow').hidden=!isMobile;
   document.documentElement.classList.toggle('touch-device', isMobile);
   document.documentElement.classList.toggle('apple-touch', isAppleTouch);
+  // A phone guest tells the host what it is: whether it can play the
+  // original file at all (iPhone Safari has no MediaSource) and which live
+  // codecs it decodes smoothly in hardware. Desktop guests send nothing,
+  // so the host treats them exactly as before.
+  const guestDevice={mobile:isMobile,liveOnly:!(window.MediaSource&&typeof MediaSource.isTypeSupported==='function'),decode:null};
+  if(isMobile)try{
+    const probe=codec=>navigator.mediaCapabilities.decodingInfo({type:'webrtc',
+      video:{contentType:'video/'+codec,width:1920,height:1080,bitrate:6000000,framerate:24}})
+      .then(r=>[codec,{supported:!!r.supported,smooth:!!r.smooth,powerEfficient:!!r.powerEfficient}])
+      .catch(()=>[codec,null]);
+    if(navigator.mediaCapabilities?.decodingInfo)Promise.all(['AV1','VP9','H264','VP8'].map(probe))
+      .then(list=>{const decode={};for(const [c,v] of list)if(v)decode[c]=v;
+        if(Object.keys(decode).length)guestDevice.decode=decode;}).catch(()=>{});
+  }catch{}
   // WebRTC is a secure-context feature. GitHub Pages HTTPS meets this requirement.
   const supportsCalls = !!(window.RTCPeerConnection && window.MediaStream && navigator.mediaDevices);
   let wakeLock = null;
@@ -4772,6 +4786,25 @@ html[data-reduce-transparency="true"] .guest-welcome-card{background:var(--surfa
           const receivedAt=performance.now();
           send(conn,{type:'pong',at:data.at,hostReceivedAt:receivedAt,hostSentAt:performance.now()});
         }
+        // A phone guest: hold the live picture at its selected resolution
+        // (no resolution step-downs; frame quality absorbs congestion), and
+        // order live codecs by what the phone decodes in hardware.
+        if(data.type==='guest-device'&&data.mobile===true){
+          const decode={};
+          if(data.decode&&typeof data.decode==='object')for(const c of ['AV1','VP9','H264','VP8']){
+            const v=data.decode[c];
+            if(v&&typeof v==='object')decode[c]={supported:v.supported===true,smooth:v.smooth===true,powerEfficient:v.powerEfficient===true};
+          }
+          entry.device={mobile:true,liveOnly:data.liveOnly===true,decode:Object.keys(decode).length?decode:null};
+          entry.holdLive=true;entry.qualityStepsDown=0;entry.congestedWindows=0;entry.applied='';
+          const order=videoCodecOrder(entry).filter(c=>/^video\/(AV1|VP9|H264|VP8)$/i.test(c.mimeType))
+            .map(c=>c.mimeType.replace(/^video\//i,'')).filter((v,i,a)=>a.indexOf(v)===i);
+          entry.codecOrder=order;
+          noteRoomLog('phone-guest',conn.peer,conn.peer,'Phone guest · '+(entry.device.liveOnly?'live picture only (no MediaSource)':'file + live')+
+            ' · decode '+(entry.device.decode?Object.entries(entry.device.decode).map(([c,v])=>c+(v.powerEfficient?' hw':v.smooth?' smooth':v.supported?' sw':' no')).join(', '):'not reported')+
+            ' · live codec order '+order.join(' > '));
+          void tuneGuest(entry);
+        }
         if (data.type === 'presentation-delay' && Number.isFinite(data.ms) &&
             data.ms >= 35 && data.ms <= 8000) {
           entry.hostPresentationDelayMs=data.ms;
@@ -4952,7 +4985,7 @@ html[data-reduce-transparency="true"] .guest-welcome-card{background:var(--surfa
   // down. Lower resolution stays sharp; holding 1080p on a full link pixelates.
   function sendLevelForGuest(entry){
     const selected=levelForGuest(entry);
-    if(entry.slowLink)return selected;
+    if(entry.slowLink||entry.holdLive)return selected;
     const steps=Math.max(0,entry.qualityStepsDown||0);
     if(!steps)return selected;
     const lower=LEVELS.filter(level=>level.height<selected.height);
@@ -5138,7 +5171,15 @@ html[data-reduce-transparency="true"] .guest-welcome-card{background:var(--surfa
         const transferPressure=loss>.03;
         entry.liveTransferHealth={at:now,pressure:transferPressure,healthy:!transferPressure,local:Number.isFinite(rtt)&&rtt<.05};
         const roomBelow=LEVELS.filter(level=>level.height<height).length;
-        if(entry.slowLink){
+        if(entry.holdLive&&!entry.slowLink){
+          // Phone guest: keep 1080p and trim bitrate only on real loss or a
+          // full link. Encoder blockiness is not answered with fewer bits.
+          entry.congestedWindows=0;
+          const linkPressure=!starting&&(loss>.015||networkLimited)||starting&&loss>.08;
+          const prior=entry.slowFactor||1;
+          entry.slowFactor=linkPressure?Math.max(.45,prior*.85):loss<.01&&!networkLimited?Math.min(1,prior+.05):prior;
+          if(entry.slowFactor!==prior){entry.applied='';void tuneGuest(entry);}
+        }else if(entry.slowLink){
           entry.congestedWindows=0;
           const prior=entry.slowFactor||1;
           entry.slowFactor=pressure?Math.max(.45,prior*.85):loss<.01&&!networkLimited?Math.min(1,prior+.05):prior;
@@ -5342,27 +5383,38 @@ html[data-reduce-transparency="true"] .guest-welcome-card{background:var(--surfa
     navigator.mediaCapabilities?.encodingInfo?.({type:'webrtc',video:{contentType:'video/AV1',width:1920,height:1080,bitrate:3000000,framerate:24}})
       .then(info=>{state.av1Efficient=!!(info?.supported&&info?.powerEfficient);}).catch(()=>{});
   }catch{}
-  function videoCodecOrder(){
+  // A phone guest that reported its decoders gets the codecs it decodes in
+  // hardware first (then smoothly, then the rest), each group in the order
+  // above. Desktop guests report nothing and keep the order unchanged.
+  function videoCodecOrder(entry){
     const caps=RTCRtpSender.getCapabilities?.('video');
     if(!caps)return [];
     const rank=c=>/AV1/i.test(c.mimeType)?(state.av1Efficient?0:9):/VP9/i.test(c.mimeType)?1:/H264/i.test(c.mimeType)?2:/VP8/i.test(c.mimeType)?3:5;
     const media=caps.codecs.filter(c=>/^video\/(AV1|VP9|H264|VP8)$/i.test(c.mimeType));
     const usable=media.filter(c=>!state.demotedCodecs.has(c.mimeType.toLowerCase())&&rank(c)<9);
     const extras=caps.codecs.filter(c=>/^video\//i.test(c.mimeType)&&!media.includes(c));
-    return [...(usable.length?usable:media).sort((a,b)=>rank(a)-rank(b)),...extras];
+    const decode=entry?.device?.mobile?entry.device.decode:null;
+    if(!decode)return [...(usable.length?usable:media).sort((a,b)=>rank(a)-rank(b)),...extras];
+    const fit=c=>{const v=decode[c.mimeType.replace(/^video\//i,'').toUpperCase()];
+      return !v?2:!v.supported?4:v.powerEfficient?0:v.smooth?1:3;};
+    return [...(usable.length?usable:media).sort((a,b)=>fit(a)-fit(b)||rank(a)-rank(b)),...extras];
   }
-  function applyVideoCodecPreferences(transceiver){
+  function guestEntryForConnection(pc){
+    for(const e of state.connections.values())if(e.call?.peerConnection===pc)return e;
+    return state.offeringGuest||null;
+  }
+  function applyVideoCodecPreferences(transceiver,entry){
     if(!transceiver?.setCodecPreferences||transceiver.stopped)return;
     const kind=transceiver.sender?.track?.kind||transceiver.receiver?.track?.kind;
     if(kind!=='video')return;
-    const codecs=videoCodecOrder();
+    const codecs=videoCodecOrder(entry);
     if(codecs.length)try{transceiver.setCodecPreferences(codecs);}catch{}
   }
   try{
     const offer=RTCPeerConnection.prototype.createOffer;
     if(!offer.marmaladeCodecs){
       const wrapped=function(...args){
-        try{if(state.role==='host')for(const t of this.getTransceivers?.()||[])applyVideoCodecPreferences(t);}catch{}
+        try{if(state.role==='host'){const e=guestEntryForConnection(this);for(const t of this.getTransceivers?.()||[])applyVideoCodecPreferences(t,e);}}catch{}
         return offer.apply(this,args);
       };
       wrapped.marmaladeCodecs=true;RTCPeerConnection.prototype.createOffer=wrapped;
@@ -5373,7 +5425,7 @@ html[data-reduce-transparency="true"] .guest-welcome-card{background:var(--surfa
   function applyContentHint(track){
     if(!track||!('contentHint' in track))return;
     const users=[...state.connections.values()].filter(e=>e.call&&e.conn?.open&&!e.localMirror&&e.call.peerConnection?.getSenders?.().some(x=>x.track===track));
-    const want=[...state.connections.values()].some(e=>e.slowLink&&e.call&&e.conn?.open)&&users.every(e=>e.slowLink||!e.call)?'detail':'motion';
+    const want=[...state.connections.values()].some(e=>(e.slowLink||e.holdLive)&&e.call&&e.conn?.open)&&users.every(e=>e.slowLink||e.holdLive||!e.call)?'detail':'motion';
     if(track.contentHint!==want)try{track.contentHint=want;}catch{}
   }
   // Change quality without renegotiating or restarting the movie whenever possible.
@@ -5403,6 +5455,8 @@ html[data-reduce-transparency="true"] .guest-welcome-card{background:var(--surfa
     let liveBitrate=bitrate;
     if(entry.slowLink&&entry.fileLink?.linkBps>0){
       liveBitrate=Math.min(bitrate,Math.max(900000,Math.round(entry.fileLink.linkBps*.75*(entry.slowFactor||1)/100000)*100000));
+    }else if(entry.holdLive){
+      liveBitrate=Math.min(bitrate,Math.max(900000,Math.round(bitrate*(entry.slowFactor||1)/100000)*100000));
     }
     if(entry.standbyLow)liveBitrate=Math.min(liveBitrate,500000);
     entry.liveTargetBps=liveBitrate;
@@ -5449,7 +5503,7 @@ html[data-reduce-transparency="true"] .guest-welcome-card{background:var(--surfa
       params.degradationPreference = 'maintain-resolution';
       try{
         const transceiver=pc.getTransceivers?.().find(item=>item.sender===sender);
-        if(transceiver)applyVideoCodecPreferences(transceiver);
+        if(transceiver)applyVideoCodecPreferences(transceiver,entry);
       }catch{}
       let scalingSupported=true,applied=false;
       try {
@@ -5671,7 +5725,10 @@ html[data-reduce-transparency="true"] .guest-welcome-card{background:var(--surfa
       // The requested resolution remains unchanged; only SDP preference changes.
       const options={metadata:{mediaId}};
       if(!entry.mediaFailureCount&&!entry.offerFailureCount)options.sdpTransform=preferEfficientVideoCodec;
-      const call=state.peer.call(peerId,firstStream,options);
+      // PeerJS makes the offer inside call(); let it see which guest it is.
+      state.offeringGuest=entry;
+      let call;
+      try{call=state.peer.call(peerId,firstStream,options);}finally{state.offeringGuest=null;}
       if(!call)throw Error('PeerJS did not create a media call');
       entry.offerFailureCount=0;
       entry.call = call;
@@ -6338,6 +6395,7 @@ html[data-reduce-transparency="true"] .guest-welcome-card{background:var(--surfa
           setStage('Waiting for the host…','They’ll start the movie when they’re ready.','ROOM CONNECTED');
         el.localCopyPanel.hidden = true;
         updateRoomActions();
+        if(guestDevice.mobile)send(conn,{type:'guest-device',mobile:true,liveOnly:guestDevice.liveOnly,decode:guestDevice.decode});
         send(conn,{type:'hello'});
         if(recovering)window.MarmaladeRollingBuffer?.announce();
         // If the media connection raced ahead of the data channel, the
@@ -9597,6 +9655,16 @@ html[data-reduce-transparency="true"] .guest-welcome-card{background:var(--surfa
             const prev=state.linkVideoBytes;
             if(inbound&&prev&&now>prev.at)state.guestInboundBitrate=Math.max(0,(inbound.bytesReceived-prev.bytes)*8/((now-prev.at)/1000));
             if(inbound)state.linkVideoBytes={at:now,bytes:inbound.bytesReceived||0};
+            // A phone guest's Room log names the live codec it decodes.
+            if(isMobile&&inbound?.codecId){
+              const mime=stats.get?.(inbound.codecId)?.mimeType||'';
+              if(mime&&mime!==state.loggedLiveCodec){
+                state.loggedLiveCodec=mime;
+                noteRoomLog('live-codec',state.code||'',state.code||'','Phone guest decoding '+mime.replace(/^video\//i,'')+' · '+(inbound.frameHeight||'?')+'p'+
+                  (guestDevice.decode?' · decode '+Object.entries(guestDevice.decode).map(([c,v])=>c+(v.powerEfficient?' hw':v.smooth?' smooth':v.supported?' sw':' no')).join(', '):'')+
+                  (guestDevice.liveOnly?' · live only (no MediaSource)':''));
+              }
+            }
           }
         }
       }catch{}
@@ -9876,6 +9944,7 @@ html[data-reduce-transparency="true"] .guest-welcome-card{background:var(--surfa
     });
   }
   window.MarmaladeAddonBridge={state,media,el,ensureAudioPlayback,
+    liveCodecOrder:device=>videoCodecOrder(device?{device}:null).map(c=>c.mimeType.replace(/^video\//i,'')).filter((v,i,a)=>a.indexOf(v)===i),
     expectedHostTime,applyVolume,showStage,badge,syncSeekablePlayback,updateBufferDisplay,recoveryCheck,stopGuestAudioRelay,updateQualityHint,holdGuestPicture,armGuestPictureRelease,resumeGuestPlayback,armGuestElements:unlockGuestOutput,showLiveDuringBuffer,seekWithoutSnapBack,
     chooseVideo:selectHostFile,chooseNativeStream,openMoviePicker,notify,
     pauseAndSeekGameFrame,stopGameVideo,setGameFrameMode,seekToTime:time=>{previousSeek={at:0,time:-1};commitSeek(time);}};

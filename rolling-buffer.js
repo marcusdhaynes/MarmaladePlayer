@@ -19,16 +19,30 @@
  // forced test switch opens fewer lanes, pauses the slow-link disk prefetch,
  // and asks the host to drop the hidden live picture to a low standby.
  const PRESSURE_LANES=6,DISK_PENDING_LIMIT=8*BLOCK;
+ // Phones: Chrome on Android reports deviceMemory 4 for most 6-8 GB phones,
+ // so on a phone only a measured heap (or the test switch) counts as
+ // pressure. A small phone still opens fewer lanes (smallDevice below).
+ function mobileDevice(){
+   try{
+     const n=root?.navigator;
+     if(n?.userAgentData&&typeof n.userAgentData.mobile==='boolean'&&n.userAgentData.mobile)return true;
+     return /Android|iPhone|iPad|iPod/i.test(n?.userAgent||'')||!!root?.matchMedia?.('(pointer: coarse)').matches;
+   }catch{return false;}
+ }
+ function smallDevice(){
+   try{const dm=Number(root?.navigator?.deviceMemory);return dm>0&&dm<=4;}catch{return false;}
+ }
  function memoryTight(){
    try{
      if(root?.localStorage?.getItem('marmalade:memory-pressure')==='1')return true;
-     const dm=Number(root?.navigator?.deviceMemory);
-     if(dm>0&&dm<=4)return true;
+     if(smallDevice()&&!mobileDevice())return true;
      const m=root?.performance?.memory;
      if(m&&m.jsHeapSizeLimit>0&&m.usedJSHeapSize>.6*m.jsHeapSizeLimit)return true;
    }catch{}
    return false;
  }
+ // Lane count: memory pressure, or a small phone (same cap as before).
+ function laneTight(){return memoryTight()||smallDevice()&&mobileDevice();}
  let session=null,failedKey='',retryAt=0;
  function ahead(ranges,time){
    for(let i=0;i<(ranges?.length||0);i++)
@@ -605,7 +619,7 @@
    // them at once. Any other path opens them only after a measured slow block,
    // which includes the shaped 90 ms room test (one lane there moved about
    // 1.3 Mbps, eight lanes about 5 Mbps). A fast LAN stays on one lane.
-   const tight=memoryTight();
+   const tight=laneTight();
    if(rtt!=null&&rtt>=180)return tight?PRESSURE_LANES:MAX_LANES;
    if((s?.receivedBytes||0)>=256*1024&&s?.goodputBps>0&&s.goodputBps<8e6)return tight?PRESSURE_LANES:NEAR_LANES;
    return 1;
@@ -653,7 +667,7 @@
      if(!current(s)||s.reconnecting||!s.conn?.open)return [s.conn];
    }
    // Under memory pressure fewer slices are in flight at once.
-   return memoryTight()?open().slice(0,PRESSURE_LANES):open();
+   return laneTight()?open().slice(0,PRESSURE_LANES):open();
  }
  function mayBeFar(s){
    const rtt=linkRttMs(s)??s?.firstPartMs??null;
