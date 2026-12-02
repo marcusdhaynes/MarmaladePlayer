@@ -1607,6 +1607,9 @@ html[data-reduce-transparency="true"] .guest-welcome-card{background:var(--surfa
     try{localStorage.removeItem(HOST_ID_KEY);}catch{}
     try{localStorage.setItem(HOST_HEARTBEAT_KEY, JSON.stringify({clean:true, at:Date.now(), code:state.code||''}));}catch{}
     rememberHostCode('');
+    // End Room must also retire the address-bar recovery hint. An old
+    // bookmark may still load the app, but cannot revive a deliberately ended room.
+    try{const url=new URL(location.href);if(url.searchParams.has('host')){url.searchParams.delete('host');history.replaceState(history.state,'',url);}}catch{}
   }
   function noteHostTeardown(reason){
     const stack=new Error(reason).stack||reason;
@@ -6299,6 +6302,11 @@ html[data-reduce-transparency="true"] .guest-welcome-card{background:var(--surfa
       return;
     }
     closeConnections();
+    // Do not restore an unanswered invitation forever on subsequent page loads.
+    // Keep the code in the join field so the guest can explicitly retry.
+    clearGuestSession('room unavailable');
+    hideGuestWelcome();
+    hideAudioUnlock();
     state.role='guest';
     state.code=retryCode;el.joinInput.value=retryCode;
     state.joinFailure=true;
@@ -6306,7 +6314,7 @@ html[data-reduce-transparency="true"] .guest-welcome-card{background:var(--surfa
       {detail:{code:retryCode,reason:message}}));
     connection(fatal?'Room unavailable':'Unable to connect','error');
     if(!el.stage.classList.contains('has-video')){
-      setStage(message.includes('Host room did not answer')?'Host not reachable':'Room connection failed',message+details,'CONNECTION TROUBLE');
+      setStage(message.includes('Host room did not answer')?'Room Unavailable':'Room Connection Failed',message.includes('Host room did not answer')?'This room may have expired, or its host may be offline. Ask the host for a current invitation, retry, or start your own room.':message+details,'CONNECTION TROUBLE');
       el.stage.classList.add('join-failed');
       const retryButton=document.getElementById('stageRetryJoin');
       retryButton.hidden=false;

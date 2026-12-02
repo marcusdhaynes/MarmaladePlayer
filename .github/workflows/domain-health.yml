@@ -1,0 +1,29 @@
+name: Marmaladeum HTTPS and room-link health
+
+on:
+  push:
+    branches: [main]
+    paths:
+      - '.github/workflows/domain-health.yml'
+      - 'scripts/check-domain-health.sh'
+  schedule:
+    - cron: '17,47 * * * *'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+  pages: read
+
+jobs:
+  public-domain:
+    runs-on: ubuntu-latest
+    timeout-minutes: 8
+    steps:
+      - uses: actions/checkout@v4
+      - name: Report GitHub Pages configuration
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          gh api "repos/$GITHUB_REPOSITORY/pages" --jq '{html_url,cname,https_enforced,https_certificate,status}' || echo 'Pages settings unavailable to workflow token'
+      - name: Check public DNS, verified TLS and Chromium navigation
+        run: bash scripts/check-domain-health.sh
