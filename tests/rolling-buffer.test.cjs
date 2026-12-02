@@ -405,3 +405,8 @@ test('a phone reporting deviceMemory 4 is not memory tight; a desktop is (unchan
  assert.equal(tight('Mozilla/5.0 (Linux; Android 14; Pixel 7) Mobile Chrome/130', 4), false);
  assert.equal(tight('Mozilla/5.0 (Linux; Android 14; Pixel 7) Mobile Chrome/130', 4, {jsHeapSizeLimit: 100, usedJSHeapSize: 70}), true);
 });
+test('phone copy MP4 helpers (tests/phone-copy.test.mjs)',()=>{
+ const {spawnSync}=require('node:child_process');
+ const r=spawnSync(process.execPath,['--test',require('node:path').join(__dirname,'phone-copy.test.mjs')],{encoding:'utf8'});
+ assert.equal(r.status,0,r.stdout+r.stderr);
+});
