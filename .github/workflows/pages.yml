@@ -43,6 +43,7 @@ jobs:
           node --check settings-layout.js
           node --input-type=module --check < party-friends.js
           node --input-type=module --check < somniel-identity.js
+          node --input-type=module --check < somniel-account-manager.js
           node --input-type=module --check < somniel-login-template.js
           node --check mkv-decoder-io.js
           node --check mkv-asyncify-worker.js

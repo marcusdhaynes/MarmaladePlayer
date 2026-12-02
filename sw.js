@@ -1,7 +1,7 @@
 /* Offline application shell only. Never cache media, credentials or peer data. */
-const CACHE = 'marmalade-shell-v94-somniel-login-relay';
+const CACHE = 'marmalade-shell-v95-global-username';
 const PREFIX = 'marmalade-shell-';
-const CORE = ['./','./index.html','./somniel-identity.js?v=20261202-v1','./somniel-login-template.js?v=20261202-v1','./manifest.webmanifest','./favicon.svg','./favicon.ico','./favicon-32.png','./assets/marmalade-icon.webp','./assets/apple-touch-icon.png'];
+const CORE = ['./','./index.html','./somniel-account-manager.js?v=20261202-v1','./somniel-identity.js?v=20261202-v1','./somniel-login-template.js?v=20261202-v1','./manifest.webmanifest','./favicon.svg','./favicon.ico','./favicon-32.png','./assets/marmalade-icon.webp','./assets/apple-touch-icon.png'];
 const scope = new URL(self.registration.scope);
 const local = path => {
   try {
