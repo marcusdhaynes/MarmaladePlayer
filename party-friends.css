@@ -32,3 +32,35 @@
 #mpFriends .mp-remove{padding:4px 6px;background:transparent;color:#d4a4a4;border-color:#ffffff18}
 #mpFriends #mpStatus{font-size:10px;line-height:1.3;overflow-wrap:anywhere;color:#e6bd9f}
 @media(max-width:450px){#mpAccountDialog{inset:8px 8px auto auto;width:calc(100vw - 16px);max-height:calc(100dvh - 16px)}}
+
+/* Match the approved 352px Somniel dropdown reference, without editing the shared template. */
+#mpAccountDialog{--somniel-surface:#343244;--somniel-deep:#191a24;--somniel-accent:#be94ee;--somniel-accent-2:#89c9d9;--somniel-accent-3:#d58bdc;--somniel-accent-warm:#e9b77d;--somniel-muted:#b4b0c1;--somniel-border:#706980;--somniel-text:#eeeaf5;--somniel-primary-text:#1d1427;inset:auto var(--mp-account-right,12px) auto auto;top:var(--mp-account-top,8px);width:min(354px,calc(100vw - 16px));max-height:calc(100dvh - var(--mp-account-top,8px) - 8px);border:1px solid #817890;border-radius:15px;background:linear-gradient(155deg,#393648,#2d2b3a 43%,#20212b);box-shadow:0 18px 50px #0009,inset 0 1px 1px #ffffff20;container-type:inline-size}
+#mpAccountClose{top:6px;right:7px;width:25px;height:25px;background:transparent;border:0;color:#b8b2c5;box-shadow:none}
+#mpLoginMount.mp-reference-login{padding:10px 11px 12px;font:14px/1.25 system-ui,sans-serif;background:transparent}
+#mpLoginMount.mp-reference-login .sl-brand{font-size:23px;gap:8px;margin:0 0 4px;letter-spacing:-.8px}
+#mpLoginMount.mp-reference-login .sl-brand svg{width:50px;height:29px}
+#mpLoginMount.mp-reference-login .sl-tagline{margin:0 0 10px;gap:7px}
+#mpLoginMount.mp-reference-login :is(.sl-tagline,.social-divider,.somniel-signature) small{font-size:9px;letter-spacing:.15em}
+#mpLoginMount.mp-reference-login .auth-tabs{border-radius:10px;padding:2px;gap:3px;margin:0 0 9px}
+#mpLoginMount.mp-reference-login .auth-tabs button{min-height:31px;font-size:13px;padding:4px 6px;border-radius:7px}
+#mpLoginMount.mp-reference-login h2{font-size:22px;line-height:1.15;letter-spacing:-.6px;margin:0 0 3px}
+#mpLoginMount.mp-reference-login #authSubtitle{font-size:13px;margin:0 0 6px}
+#mpLoginMount.mp-reference-login label{font-size:13px;margin:7px 0 3px}
+#mpLoginMount.mp-reference-login input{height:38px;font-size:14px;padding:6px 9px;border-radius:9px}
+#mpLoginMount.mp-reference-login .password-row{gap:5px}
+#mpLoginMount.mp-reference-login .password-row button{min-width:51px;font-size:12px;min-height:38px;border-radius:9px}
+#mpLoginMount.mp-reference-login .wide{min-height:39px;margin-top:9px;border-radius:10px;font-size:14px}
+#mpLoginMount.mp-reference-login .primary{background:linear-gradient(105deg,#ba94f2,#d38bdc);border-color:#c798eb;box-shadow:none}
+#mpLoginMount.mp-reference-login .social-login{margin:10px 0 0}
+#mpLoginMount.mp-reference-login .social-divider{margin:0 0 6px}
+#mpLoginMount.mp-reference-login .sl-groups{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:5px}
+#mpLoginMount.mp-reference-login :is(.sl-main,.sl-social){grid-column:1/-1}
+#mpLoginMount.mp-reference-login .sl-group{display:flex;flex-direction:column;align-items:center;justify-content:center;gap:4px;min-height:64px;padding:4px 4px 6px;border-radius:9px}
+#mpLoginMount.mp-reference-login .sl-group-title{font-size:12px;gap:4px}
+#mpLoginMount.mp-reference-login .sl-group-title svg{width:14px;height:14px}
+#mpLoginMount.mp-reference-login .social-row{display:flex;justify-content:center;flex-wrap:nowrap;gap:4px}
+#mpLoginMount.mp-reference-login :is(.social-circle,.sl-social .social-circle){--sl-circle:clamp(24px,9.5cqi,34px);--sl-icon:clamp(14px,5.1cqi,19px);width:var(--sl-circle);height:var(--sl-circle);min-height:0;padding:0}
+#mpLoginMount.mp-reference-login .somniel-signature{margin:9px 0 0}
+#mpLoginMount.mp-reference-login #accountInlineStatus{color:#b4b0c1;font-size:12px;margin:10px 0 0;min-height:15px}
+@media(max-height:650px){#mpLoginMount.mp-reference-login .sl-group{min-height:56px;gap:3px}#mpLoginMount.mp-reference-login input{height:34px}#mpLoginMount.mp-reference-login .password-row button{min-height:34px}#mpLoginMount.mp-reference-login .wide{min-height:34px}#mpLoginMount.mp-reference-login .sl-tagline{margin-bottom:6px}}
+@media(max-width:450px){#mpAccountDialog{right:8px;width:min(354px,calc(100vw - 16px));top:8px;max-height:calc(100dvh - 16px)}}
