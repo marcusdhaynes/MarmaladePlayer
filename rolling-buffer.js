@@ -44,6 +44,21 @@
  // Lane count: memory pressure, or a small phone (same cap as before).
  function laneTight(){return memoryTight()||smallDevice()&&mobileDevice();}
  let session=null,failedKey='',retryAt=0;
+ // Phone copy (phone guests only): the host re-encodes its movie into a
+ // buffered 1080p H.264 copy sized to this phone's link (phone-copy.js).
+ // Its fragments live at addresses in a virtual file, so the same lanes
+ // carry them. A desktop guest never asks for it and the host never offers it.
+ const PHONE='p:',PHONE_SIZE=2**52,PHONE_COPY_URL='phone-copy.js?v=20261202-phone-copy';
+ function phoneMediaSource(){
+   const MS=root?.MediaSource||root?.ManagedMediaSource;
+   try{return MS&&typeof MS.isTypeSupported==='function'&&MS.isTypeSupported('video/mp4; codecs="avc1.640028,mp4a.40.2"')?MS:null;}catch{return null;}
+ }
+ function phoneOffer(o){
+   const st=bridge()?.state;
+   if(!validOffer(o)||st?.phoneCopyHost!==true||!mobileDevice()||st.phoneCopyFailed===o.id||!phoneMediaSource())return o;
+   try{if(root.localStorage.getItem('marmalade:phone-copy')==='off')return o;}catch{}
+   return {id:PHONE+o.id,name:o.name,size:PHONE_SIZE,parallelRanges:o.parallelRanges,phone:true,of:o.id};
+ }
  function ahead(ranges,time){
    for(let i=0;i<(ranges?.length||0);i++)
      if(ranges.start(i)<=time+.08&&ranges.end(i)>time)return ranges.end(i)-time;
@@ -262,30 +277,68 @@
    if(!keys.has(file))keys.set(file,crypto.randomUUID?.()||Array.from(crypto.getRandomValues(new Uint8Array(16)),x=>x.toString(16).padStart(2,'0')).join(''));
    return {id:keys.get(file),size:file.size||file.length,name:file.name,parallelRanges:MAX_LANES};
  }
+ const phoneCopies=new Map();let phoneSweep=0;
+ function closePhone(entry){
+   const p=phoneCopies.get(entry);if(!p)return;
+   phoneCopies.delete(entry);p.closed=true;void p.ready.then(c=>c.close(),()=>{});
+   if(!phoneCopies.size){clearInterval(phoneSweep);phoneSweep=0;}
+ }
+ function phoneFor(entry,o){
+   const a=bridge(),file=hostSource(a?.state);
+   let p=phoneCopies.get(entry);
+   if(p&&(p.offerId!==o.id||p.file!==file)){closePhone(entry);p=null;}
+   if(p)return p;
+   p={offerId:o.id,file,copy:null,closed:false,
+     read:(offset,count)=>{if(!p.copy)throw Error('Phone copy not ready');return p.copy.read(offset,count);}};
+   const log=m=>{try{a.roomLog?.('phone-copy',m);}catch{}};
+   p.ready=import(new URL(PHONE_COPY_URL,document.baseURI).href).then(m=>m.createPhoneCopy({source:file,base:document.baseURI,log,
+     linkBps:()=>entry.fileLink&&Date.now()-entry.fileLink.at<15000?entry.fileLink.fileBps:0})).then(c=>{
+       if(p.closed){void c.close();throw Error('Phone copy closed');}
+       p.copy=c;log('Phone copy '+c.width+'x'+c.height+' '+c.codec+' from '+c.status().source+', starting at '+Math.round(c.bitrate/1e3)+' kbps');return c;
+     },e=>{log('Phone copy failed: '+String(e?.message||e).slice(0,160));throw e;});
+   p.ready.catch(()=>{});
+   phoneCopies.set(entry,p);
+   if(!phoneSweep)phoneSweep=setInterval(()=>{
+     const st=bridge()?.state,o2=offer();
+     for(const [e,q] of [...phoneCopies])if(st?.connections?.get(e.conn?.peer)!==e||!e.conn?.open||o2?.id!==q.offerId||hostSource(st)!==q.file)closePhone(e);
+   },5000);
+   return p;
+ }
+ async function answerPhone(p,m,reply){
+   try{
+     const c=await p.ready;let r;
+     if(m.op==='init')r=await c.init(Math.max(0,Number(m.time)||0));
+     else if(m.op==='seg')r=await c.segment(Number.isSafeInteger(m.after)?{after:m.after}:{time:Math.max(0,Number(m.time)||0)});
+     else r={error:'Unknown phone copy request'};
+     reply({type:'phone-reply',id:m.id,...r});
+   }catch(e){reply({type:'phone-reply',id:m.id,error:String(e?.message||e).slice(0,200)});}
+ }
  function validOffer(o){return o&&typeof o.id==='string'&&o.id.length<=100&&typeof o.name==='string'&&o.name.length<=512&&Number.isSafeInteger(o.size)&&o.size>0;}
  function hostChannel(conn){
    if(conn.label!==LABEL)return false;
    const a=bridge(),o=offer(),entry=a?.state.connections.get(conn.peer);
-   if(!o||!entry?.conn.open||conn.metadata?.id!==o.id){conn.close();return true;}
-   const file=hostSource(a.state);
+   const phone=!!(o&&entry?.device?.phoneCopyOk&&conn.metadata?.id===PHONE+o.id);
+   if(!o||!entry?.conn.open||conn.metadata?.id!==o.id&&!phone){conn.close();return true;}
+   const file=phone?phoneFor(entry,o):hostSource(a.state),total=phone?PHONE_SIZE:o.size;
    const lane=conn.metadata?.lane??0;
    if(!Number.isInteger(lane)||lane<0||lane>=MAX_LANES){conn.close();return true;}
-   const primary=()=>[...hostChannels].find(c=>c.peer===conn.peer&&c.open&&hostLaneInfo.get(c)?.lane===0&&hostLaneInfo.get(c)?.entry===entry);
+   const primary=()=>[...hostChannels].find(c=>c.peer===conn.peer&&c.open&&hostLaneInfo.get(c)?.lane===0&&hostLaneInfo.get(c)?.entry===entry&&!!hostLaneInfo.get(c)?.phone===phone);
    // On a long path the guest's extra lanes can reach the host through
    // signaling before the host side of lane 0 has finished opening. Accept a
    // lane while that lane 0 is still opening; every read still requires an
    // open lane 0 through authorized().
-   const primaryRegistered=()=>[...hostChannels].some(c=>c.peer===conn.peer&&hostLaneInfo.get(c)?.lane===0&&hostLaneInfo.get(c)?.entry===entry);
+   const primaryRegistered=()=>[...hostChannels].some(c=>c.peer===conn.peer&&hostLaneInfo.get(c)?.lane===0&&hostLaneInfo.get(c)?.entry===entry&&!!hostLaneInfo.get(c)?.phone===phone);
    if(lane!==0&&!primary()&&!primaryRegistered()){conn.close();return true;}
    for(const prior of [...hostChannels]){
      if(prior.peer===conn.peer&&(lane===0||hostLaneInfo.get(prior)?.lane===lane))prior.close();
    }
    // The aggregate channel limit is unchanged; additional lanes are optional.
    if(hostChannels.size>=MAX_BULK_GUESTS){conn.close();return true;}
-   hostLaneInfo.set(conn,{lane,entry});hostChannels.add(conn);
+   hostLaneInfo.set(conn,phone?{lane,entry,phone:true}:{lane,entry});hostChannels.add(conn);
    let busy=false,invalid=0,lastId=0,queue=[],serving=0,abortId=0;
    const window=createTransferWindow();
-   const authorized=()=>conn.open&&hostChannels.has(conn)&&a.state.connections.get(conn.peer)===entry&&entry.conn.open&&(lane===0||!!primary())&&hostSource(a.state)===file&&offer()?.id===o.id;
+   const authorized=()=>conn.open&&hostChannels.has(conn)&&a.state.connections.get(conn.peer)===entry&&entry.conn.open&&(lane===0||!!primary())&&offer()?.id===o.id&&
+     (phone?phoneCopies.get(entry)===file&&hostSource(a.state)===file.file:hostSource(a.state)===file);
    const reply=m=>{if(authorized())conn.send(m);};
    const serve=async m=>{
      // Read and release one small slice at a time. A multi-gigabyte movie
@@ -311,7 +364,8 @@
    };
    conn.on('data',async m=>{
      if(!authorized()){conn.close();return;}
-     if(m?.type!=='read'||!Number.isSafeInteger(m.id)||m.id<=lastId||!validRange(m.offset,m.length,o.size)){
+     if(phone&&m?.type==='phone'&&Number.isSafeInteger(m.id)){void answerPhone(file,m,reply);return;}
+     if(m?.type!=='read'||!Number.isSafeInteger(m.id)||m.id<=lastId||!validRange(m.offset,m.length,total)){
        if(++invalid>=8)conn.close();return;
      }
      invalid=0;
@@ -320,6 +374,9 @@
      // waiting out a 30s range timeout, so the refill after a channel
      // replacement never built a three-minute window.
      if(busy){
+       // Phone copy fragments sit 16 MB apart in the virtual file and are
+       // fetched several at a time, in order: queue them, never treat one as a seek.
+       if(phone){if(queue.length>=12){if(++invalid>=8)conn.close();return;}queue.push(m);lastId=m.id;return;}
        const far=Math.abs(m.offset-(queue[0]?.offset??m.offset))>BLOCK;
        if(far){abortId=serving;queue.length=0;queue.push(m);lastId=m.id;return;}
        if(queue.length>=2){if(++invalid>=8)conn.close();return;}
@@ -348,13 +405,13 @@
    });
    const release=()=>{
      hostChannels.delete(conn);
-     if(lane===0)for(const c of [...hostChannels])if(c.peer===conn.peer&&hostLaneInfo.get(c)?.entry===entry)try{c.close();}catch{}
+     if(lane===0)for(const c of [...hostChannels])if(c.peer===conn.peer&&hostLaneInfo.get(c)?.entry===entry&&!!hostLaneInfo.get(c)?.phone===phone)try{c.close();}catch{}
    };
    conn.on('close',release);
    conn.on('error',()=>{release();try{conn.close();}catch{}});
    return true;
  }
- function closeHost(){const file=hostSource(bridge()?.state);if(file)keys.delete(file);for(const conn of hostChannels)try{conn.close();}catch{}hostChannels.clear();}
+ function closeHost(){const file=hostSource(bridge()?.state);if(file)keys.delete(file);for(const conn of hostChannels)try{conn.close();}catch{}hostChannels.clear();for(const e of [...phoneCopies.keys()])closePhone(e);}
  function current(s){const a=bridge();return session===s&&!s.closed&&a?.state.role==='guest'&&a.state.guestConn===s.control&&!a.state.localVerified;}
  function send(s,m){if(s.control.open)try{s.control.send(m);}catch{}}
  function cancel(s){
@@ -374,12 +431,14 @@
  }
  function stop(fallback=false,reason=''){
    const s=session;if(!s)return;
+   if(fallback)try{bridge().state.lastBufferStop={reason:String(reason).slice(0,160),phone:!!s.phone,at:Date.now()};}catch{}
    session=null;cancel(s);
    const a=bridge();
    if(!a)return;
    if(s.attached&&a.state.source==='buffered-guest'){
      a.state.bufferedMode=false;a.state.waitingForBuffer=false;
      a.holdGuestPicture?.();a.media.pause();a.media.removeAttribute('src');a.media.srcObject=null;a.media.load();
+     if(s.remoteOff)a.media.disableRemotePlayback=false;
      a.state.source=null;
    }
    if(fallback&&a.state.role==='guest'&&a.state.guestConn===s.control&&!a.state.localVerified){
@@ -424,6 +483,93 @@
      pendingRanges:pending,transferIdleMs:pending?elapsed:0,
      goodputBps:pending||elapsed<5000?(s.goodputBps??null):null};
  }
+ // Phone guest: ask the host's phone copy for the init segment or the next
+ // fragment, then fetch its bytes over the lanes like any file range.
+ function phoneAsk(s,m){
+   return new Promise((resolve,reject)=>{
+     const c=s.conn;if(!current(s)||!c?.open)return reject(Error('Media transfer closed'));
+     const id=++s.sequence;if(!s.phoneAsks)s.phoneAsks=new Map();
+     const timer=setTimeout(()=>{s.phoneAsks.delete(id);reject(Error('Phone copy did not answer'));},60000);
+     s.phoneAsks.set(id,{channel:c,resolve:v=>{clearTimeout(timer);resolve(v);},reject:e=>{clearTimeout(timer);reject(e);}});
+     try{c.send({type:'phone',id,...m});}catch(e){clearTimeout(timer);s.phoneAsks.delete(id);reject(e);}
+   });
+ }
+ // The link rate the copy is sized to: bytes over the time at least one
+ // fragment was downloading (idle gaps between fragments do not count).
+ function phoneRate(s,bytes,start){
+   const now=root?.performance?.now?.()??Date.now();
+   if(!s.phoneBusy){s.phoneBusy={since:start,bytes:0,active:0};}
+   s.phoneBusy.bytes+=bytes;
+   const span=now-s.phoneBusy.since;
+   if(span>=1500){
+     const r=s.phoneBusy.bytes*8000/span;
+     s.playFileBps=s.playFileBps==null?r:s.playFileBps*.6+r*.4;
+     s.phoneBusy.since=now;s.phoneBusy.bytes=0;
+   }
+ }
+ async function phoneBytes(s,offset,size){
+   const start=root?.performance?.now?.()??Date.now();
+   if(!s.phoneActive)s.phoneActive=0;
+   if(!s.phoneActive++&&s.phoneBusy){s.phoneBusy.since=start;s.phoneBusy.bytes=0;}
+   try{
+     const out=new Uint8Array(size),parts=[];
+     for(let at=0;at<size;at+=BLOCK){const n=Math.min(BLOCK,size-at),k=at;parts.push(fetchBlock(s,offset+k,n).then(b=>out.set(new Uint8Array(b),k)));}
+     await Promise.all(parts);
+     phoneRate(s,size,start);
+     return out.buffer;
+   }finally{s.phoneActive--;}
+ }
+ // Up to PHONE_DEPTH fragments download at once, in order, so round trips
+ // and the host's encode never leave the link idle between fragments.
+ const PHONE_DEPTH=3;
+ function phoneEnqueue(s,from){
+   const meta=phoneAsk(s,{op:'seg',...from}).then(r=>{
+     if(r.error)throw Error(r.error);
+     if(r.stale||r.end)return r;
+     if(!Number.isSafeInteger(r.offset)||!Number.isSafeInteger(r.size)||r.size<=0||r.size>64*BLOCK)throw Error('Invalid phone copy fragment');
+     return r;
+   });
+   const item={meta,data:meta.then(r=>r.stale||r.end?null:phoneBytes(s,r.offset,r.size))};
+   item.data.catch(()=>{});
+   s.phoneQ.push(item);
+   return item;
+ }
+ function phoneFill(s){
+   const q=s.phoneQ,last=q.at(-1);
+   if(!last||q.length>=PHONE_DEPTH)return;
+   void last.meta.then(r=>{if(s.phoneQ===q&&q.at(-1)===last&&r.seq!=null&&!r.finished&&current(s)){phoneEnqueue(s,{after:r.seq});phoneFill(s);}},()=>{});
+ }
+ async function phoneSegment(s,from){
+   if(from||!s.phoneQ?.length){s.phoneQ=[];phoneEnqueue(s,from||(s.phoneLast!=null?{after:s.phoneLast}:{time:position(s)}));}
+   phoneFill(s);
+   const q=s.phoneQ,item=q.shift();
+   const r=await item.meta;
+   if(r.stale){s.phoneLast=null;if(s.phoneQ===q)s.phoneQ=[];return {data:new ArrayBuffer(0)};}
+   if(r.end){if(s.phoneQ===q)s.phoneQ=[];return {data:new ArrayBuffer(0),finished:true};}
+   const data=await item.data;
+   s.phoneLast=r.seq;s.phoneKbps=r.kbps;
+   if(r.duration>0){s.phoneBytes=(s.phoneBytes||0)+r.size;s.phoneSeconds=(s.phoneSeconds||0)+r.duration;}
+   if(s.phoneQ===q)phoneFill(s);
+   return {data,pts:r.pts,duration:r.duration,finished:!!r.finished};
+ }
+ function phoneRemote(s){
+   return {
+     async init(){
+       const r=await phoneAsk(s,{op:'init',time:Math.max(0,bridge()?.expectedHostTime?.()||0)});
+       if(r.error)throw Error(r.error);
+       if(!Number.isSafeInteger(r.size)||r.size<=0||r.size>BLOCK)throw Error('Invalid phone copy header');
+       const data=await phoneBytes(s,r.offset||0,r.size);
+       s.phoneInfo={width:r.width,height:r.height,video:r.video};
+       // The live picture drops to a small standby while the copy loads.
+       send(s,{type:'phone-copy-loading',id:s.offer.id});
+       trace(s,'phone copy '+r.width+'x'+r.height+' '+r.video);
+       return {data,timestampOffset:Number(r.timestampOffset)||0,info:{input:{duration:r.duration},output:{videoMimeType:r.video,audioMimeType:r.audio}}};
+     },
+     seek:t=>phoneSegment(s,{time:t}),
+     read:()=>phoneSegment(s,null),
+     destroy(){}
+   };
+ }
  function request(s,offset,length,channel=s.conn){
    if(!current(s)||!channel?.open||!validRange(offset,length,s.offer.size))return Promise.reject(Error('Invalid or disconnected range'));
    return new Promise((resolve,reject)=>{
@@ -444,6 +590,7 @@
    });
  }
  function receive(s,m,channel){
+   if(m?.type==='phone-reply'){const q=s.phoneAsks?.get(m.id);if(q&&q.channel===channel){s.phoneAsks.delete(m.id);q.resolve(m);}return;}
    const req=s.requests.get(m?.id);if(!req||req.channel!==channel)return;
    const finish=(error)=>{
      clearTimeout(req.timer);s.requests.delete(m.id);
@@ -543,6 +690,7 @@
    return out.buffer;
  }
  function rejectChannelRequests(s,conn){
+   for(const [id,q] of [...(s.phoneAsks||[])])if(q.channel===conn){s.phoneAsks.delete(id);q.reject(Error('Media transfer closed'));}
    for(const [id,req] of s.requests)if(req.channel===conn){
      clearTimeout(req.timer);s.requests.delete(id);
      req.reject(interruptedRange(Error('Movie transfer disconnected'),req));
@@ -581,6 +729,7 @@
    }catch{}finally{s.rttSampling=false;}
  }
  function movieBps(s){
+   if(s.phone)return 0;
    const d=s.duration||bridge()?.state?.sharedDuration||0;
    return d>0&&s.offer?.size>0?s.offer.size*8/d:0;
  }
@@ -589,7 +738,7 @@
  function reportFileLink(s){
    const a=bridge(),now=root?.performance?.now?.()??Date.now();
    if(now-(s.t0||0)<3000)return;
-   if(a?.state?.hostPlaying!==false&&s.requests?.size){
+   if(!s.phone&&a?.state?.hostPlaying!==false&&s.requests?.size){
      const r=receiveMbps(s)*1e6;
      if(r>0)s.playFileBps=s.playFileBps==null?r:s.playFileBps*.6+r*.4;
    }
@@ -763,6 +912,7 @@
  // and one tail slice (the host treats a far read behind a queued one as a
  // seek and drops its queue, so nothing else is queued here).
  function prefetchTail(s,offset){
+   if(s.phone)return;
    if(offset!==0||s.ready||!(s.offer.size>2*BLOCK))return;
    prefetchBlock(s,Math.floor((s.offer.size-1)/BLOCK)*BLOCK,0);
  }
@@ -837,6 +987,7 @@
    return Math.max(0,Math.min(size-1,Math.floor(Math.max(0,time)/duration*size)));
  }
  function evictStaleCache(s){
+   if(s.phone)return;
    const duration=s.duration||0,size=s.offer?.size||0;
    if(!(duration>1)||!(size>0)||!s.cache?.size)return;
    const playByte=timeByte(s,position(s));
@@ -851,6 +1002,7 @@
    }
  }
  function cancelFarReads(s,time){
+   if(s.phone)return;
    const focus=timeByte(s,time);
    for(const [id,req] of s.requests){
      if(Math.abs((req.offset||0)-focus)<=2*BLOCK)continue;
@@ -863,6 +1015,7 @@
    }
  }
  async function warmIdle(s){
+   if(s.phone)return;
    if(!current(s)||s.warming||!s.offer)return;
    const playing=bridge()?.state?.hostPlaying!==false;
    const time=position(s);
@@ -1100,7 +1253,9 @@
    v.muted=true;v.playsInline=true;v.preload='auto';
    v.style.cssText='position:fixed;width:1px;height:1px;opacity:0;pointer-events:none;left:0;top:0;';
    v.setAttribute('aria-hidden','true');v.dataset.marmaladePreflight='true';document.body.append(v);
-   const ms=new MediaSource(),url=URL.createObjectURL(ms);
+   const MS=s.MS||root.MediaSource;
+   if(MS!==root.MediaSource)v.disableRemotePlayback=true;
+   const ms=new MS(),url=URL.createObjectURL(ms);
    s.stagingVideo=v;s.stagingUrl=url;
    try{
      const opened=new Promise((resolve,reject)=>{
@@ -1116,8 +1271,14 @@
      while(current(s)&&Date.now()<deadline){
        const a=bridge(),time=position(s),rev=a.state.hostSyncVersion;
        if(preflightPlayable(buffer.buffered,time,s.duration))return chunks;
+       // A phone copy starts a few seconds ahead of the host, so the
+       // download can overtake the playhead on a link barely above the copy's
+       // bitrate. If the playhead passes the downloaded part, jump further ahead.
+       if(s.phone&&cursor!==null&&buffer.buffered.length&&!ahead(buffer.buffered,time)&&buffer.buffered.end(buffer.buffered.length-1)<time+1){
+         cursor=null;s.phoneLead=Math.min(40,(s.phoneLead||8)+8);
+       }
        const reset=cursor===null||rev!==revision;
-       const chunk=reset?await s.remuxer.seek(time):await s.remuxer.read();
+       const chunk=reset?await s.remuxer.seek(s.phone?Math.min(s.duration-1,time+(s.phoneLead||8)):time):await s.remuxer.read();
        if(!current(s))throw Error('Buffer session cancelled');
        if(chunk?.data?.byteLength){
          bytes+=chunk.data.byteLength;
@@ -1137,8 +1298,9 @@
  }
  async function start(o,control){
    const a=bridge();
-   if(!a?.state.peer||!root.MediaSource||!root.MediaSource.isTypeSupported)return;
-   const s={offer:o,control,conn:null,requests:new Map(),sequence:0,cache:new Map(),cacheBytes:0,readTail:Promise.resolve(),closed:false,attached:false,ready:false,running:false,cursor:null,capacity:TARGET+5,emptyReads:0,t0:root?.performance?.now?.()??Date.now()};
+   const MS=o.phone?phoneMediaSource():root.MediaSource;
+   if(!a?.state.peer||!MS||!MS.isTypeSupported)return;
+   const s={MS,phone:!!o.phone,offer:o,control,conn:null,requests:new Map(),sequence:0,cache:new Map(),cacheBytes:0,readTail:Promise.resolve(),closed:false,attached:false,ready:false,running:false,cursor:null,capacity:TARGET+5,emptyReads:0,t0:root?.performance?.now?.()??Date.now()};
    session=s;
    try{
      // Optional storage must never delay room playback or connection setup.
@@ -1151,10 +1313,19 @@
      // The round trip is often unknown when the first read starts. Check
      // again while reads run, so a far path opens its lanes in time.
      s.laneTimer=setInterval(()=>{if(!current(s))return;if(++s.laneTicks%4===1)void sampleLaneRtt(s);if(s.laneTicks%4===3)reportFileLink(s);if(parallelLaneCount(s)>1)void ensureParallelLanes(s);},500);s.laneTicks=0;
-     const module=await import('./vendor/libav-wasm/index.js');
-     const base=new URL('./vendor/libav-wasm/',document.baseURI).href;
      let header=null,lastError;
-     for(const workerUrl of [new URL('worker.js',base).href,new URL('./mkv-asyncify-worker.js',document.baseURI).href]){
+     if(s.phone){
+       s.remuxer=phoneRemote(s);
+       try{header=await s.remuxer.init();}
+       catch(e){
+         // A host that cannot decode this movie: use the original file (or live) from now on.
+         if(/cannot (decode|encode)|needs one video|No playable tracks|Decoder unavailable/i.test(String(e?.message)))a.state.phoneCopyFailed=o.of;
+         throw e;
+       }
+     }
+     const module=s.phone?null:await import('./vendor/libav-wasm/index.js');
+     const base=new URL('./vendor/libav-wasm/',document.baseURI).href;
+     for(const workerUrl of s.phone?[]:[new URL('worker.js',base).href,new URL('./mkv-asyncify-worker.js',document.baseURI).href]){
        if(!current(s))return;
        try{
          s.remuxer=await module.makeRemuxer({publicPath:base,workerUrl,workerOptions:{type:'module'},length:o.size,bufferSize:BLOCK,
@@ -1167,15 +1338,17 @@
      if(!header)throw lastError||Error('Decoder unavailable');
      const {videoMimeType,audioMimeType}=header.info.output;
      const mime=(videoMimeType?'video':'audio')+'/mp4; codecs="'+[videoMimeType,audioMimeType].filter(Boolean).join(',')+'"';
-     if(!audioMimeType||!root.MediaSource.isTypeSupported(mime))throw Error('Source codec unavailable in this browser');
+     if(!audioMimeType||!MS.isTypeSupported(mime))throw Error('Source codec unavailable in this browser');
      s.duration=Number(header.info.input?.duration)||a.state.sharedDuration;
      if(!Number.isFinite(s.duration)||s.duration<=0)throw Error('Unknown movie duration');
-     await slowLinkGate(s);
+     if(!s.phone)await slowLinkGate(s);
      if(!current(s))return;
      s.preparing=true;
      const initial=await prepareInitialBuffer(s,mime,header);trace(s,'initial ready');
      if(!current(s))return;
-     const ms=new MediaSource();s.ms=ms;s.url=URL.createObjectURL(ms);
+     const ms=new MS();s.ms=ms;s.url=URL.createObjectURL(ms);
+     // ManagedMediaSource (iPhone) opens only with remote playback off.
+     if(MS!==root.MediaSource){a.media.disableRemotePlayback=true;s.remoteOff=true;}
      const opened=new Promise((resolve,reject)=>{const timer=setTimeout(()=>reject(Error('MediaSource open timed out')),8000);ms.addEventListener('sourceopen',()=>{clearTimeout(timer);resolve();},{once:true});});
      s.attached=true;a.state.bufferedMode=true;a.state.waitingForBuffer=true;a.state.source='buffered-guest';
      const shown=a.media.currentTime||0;
@@ -1224,6 +1397,10 @@
    const a=bridge(),s=a?.state;
    if(!s||s.role!=='guest'||s.localVerified){stop();return;}
    if(!validOffer(o)){if(session)stop(true,'Original-file buffering no longer available');return;}
+   // A phone still waiting for the host's phone-copy answer does not start
+   // fetching the original file yet (at most a few seconds).
+   if(s.phoneCopyHost==='asking'&&mobileDevice())return;
+   o=phoneOffer(o);
    if(session?.offer.id===o.id){kick(session);return;}
    if(session)stop();
    if(failedKey===o.id&&Date.now()<retryAt)return;
@@ -1233,6 +1410,8 @@
    const remaining=Number.isFinite(s.duration)?Math.max(0,s.duration-time):TARGET;
    const target=Math.min(TARGET,remaining);
    return {target,capacity:s.capacity,ready:s.ready,preparing:!!s.preparing,seconds:s.buffer?ahead(s.buffer.buffered,time):0,
+     phone:s.phone?{kbps:s.phoneKbps||null,avgKbps:s.phoneSeconds>0?Math.round(s.phoneBytes*8/s.phoneSeconds/1e3):null,
+       width:s.phoneInfo?.width||null,height:s.phoneInfo?.height||null,codec:s.phoneInfo?.video||null,managed:s.MS!==root.MediaSource}:null,
      cacheBytes:s.cacheBytes||0,
      reconnecting:!!s.reconnecting,quotaLimited:s.capacity<Math.min(TARGET+5,remaining),
      diskBytes:s.disk?.size||0,diskAvailable:!!s.disk,transferLanes:(s.conn?.open?1:0)+[...(s.aux?.values()||[])].filter(c=>c.open).length,linkRttMs:linkRttMs(s),laneRttMs:s.laneRttMs??null,firstPartMs:s.firstPartMs??null,receiveMbps:receiveMbps(s),wantedLanes:parallelLaneCount(s),laneFailures:s.laneFailures||0,laneError:s.laneError||'',
@@ -1245,7 +1424,8 @@
    mediaUrl:()=>session&&!session.closed?session.url||'':'',
    aheadOfHost:()=>session?.buffer&&!session.closed&&current(session)?ahead(session.buffer.buffered,position(session)):0,
    hostPosition:()=>session&&!session.closed&&current(session)?position(session):null,
-   getStatus:()=>session?bufferStatus(session,session.buffer&&current(session)?position(session):0):null};
+   getStatus:()=>session?bufferStatus(session,session.buffer&&current(session)?position(session):0):null,
+   phoneCopies:()=>[...phoneCopies.values()].map(p=>p.copy?.status()||{error:p.closed?'closed':null,pending:true})};
  root.addEventListener('marmalade:media-cleared',()=>{stop();closeHost();});
  const media=bridge()?.media;
  for(const event of ['play','pause','seeking','seeked','waiting','stalled','loadeddata','canplay','progress','timeupdate','suspend','ended'])media?.addEventListener(event,()=>{if(session)kick(session);});

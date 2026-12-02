@@ -1625,7 +1625,14 @@ html[data-reduce-transparency="true"] .guest-welcome-card{background:var(--surfa
   // original file at all (iPhone Safari has no MediaSource) and which live
   // codecs it decodes smoothly in hardware. Desktop guests send nothing,
   // so the host treats them exactly as before.
-  const guestDevice={mobile:isMobile,liveOnly:!(window.MediaSource&&typeof MediaSource.isTypeSupported==='function'),decode:null};
+  const guestDevice={mobile:isMobile,liveOnly:!(window.MediaSource&&typeof MediaSource.isTypeSupported==='function'),decode:null,phoneCopy:false};
+  // A phone can play the host's buffered 1080p phone copy (H.264 + AAC in
+  // fragmented MP4) through MediaSource, or ManagedMediaSource on iPhone.
+  if(isMobile)try{
+    const MS=window.MediaSource||window.ManagedMediaSource;
+    guestDevice.phoneCopy=!!(MS&&typeof MS.isTypeSupported==='function'&&MS.isTypeSupported('video/mp4; codecs="avc1.640028,mp4a.40.2"'))&&
+      localStorage.getItem('marmalade:phone-copy')!=='off';
+  }catch{}
   if(isMobile)try{
     const probe=codec=>navigator.mediaCapabilities.decodingInfo({type:'webrtc',
       video:{contentType:'video/'+codec,width:1920,height:1080,bitrate:6000000,framerate:24}})
@@ -4759,6 +4766,18 @@ html[data-reduce-transparency="true"] .guest-welcome-card{background:var(--surfa
     syncState();
     updateRoomPanel();
   }
+  let phoneCopyProbe=null;
+  function phoneCopySupported(){
+    if(!phoneCopyProbe)phoneCopyProbe=(async()=>{
+      if(typeof VideoEncoder!=='function'||typeof VideoDecoder!=='function'||typeof EncodedVideoChunk!=='function')return false;
+      for(const codec of ['avc1.640028','avc1.4d0028','avc1.42e028']){
+        const r=await VideoEncoder.isConfigSupported({codec,width:1920,height:1080,bitrate:1600000,framerate:24,avc:{format:'avc'}}).catch(()=>null);
+        if(r?.supported)return true;
+      }
+      return false;
+    })().catch(()=>false);
+    return phoneCopyProbe;
+  }
   function setupHostConnections(peer) {
     peer.on('connection', (conn) => {
       if (state.peer !== peer) { conn.close(); return; }
@@ -4797,7 +4816,14 @@ html[data-reduce-transparency="true"] .guest-welcome-card{background:var(--surfa
             const v=data.decode[c];
             if(v&&typeof v==='object')decode[c]={supported:v.supported===true,smooth:v.smooth===true,powerEfficient:v.powerEfficient===true};
           }
-          entry.device={mobile:true,liveOnly:data.liveOnly===true,decode:Object.keys(decode).length?decode:null};
+          entry.device={mobile:true,liveOnly:data.liveOnly===true,decode:Object.keys(decode).length?decode:null,phoneCopy:data.phoneCopy===true,phoneCopyOk:false};
+          // Buffered phone copy: this browser re-encodes the movie for the
+          // phone at its measured link (WebCodecs H.264 encoder required).
+          if(entry.device.phoneCopy)void phoneCopySupported().then(ok=>{
+            if(state.connections.get(conn.peer)!==entry||!entry.device)return;
+            entry.device.phoneCopyOk=ok;send(conn,{type:'phone-copy',available:ok});
+            noteRoomLog('phone-copy',conn.peer,conn.peer,ok?'Phone copy available: buffered 1080p H.264 sized to the phone link':'Phone copy unavailable: this browser cannot encode H.264 1080p');
+          });
           entry.holdLive=true;entry.qualityStepsDown=0;entry.congestedWindows=0;entry.applied='';
           const order=videoCodecOrder(entry).filter(c=>/^video\/(AV1|VP9|H264|VP8)$/i.test(c.mimeType))
             .map(c=>c.mimeType.replace(/^video\//i,'')).filter((v,i,a)=>a.indexOf(v)===i);
@@ -4862,8 +4888,18 @@ html[data-reduce-transparency="true"] .guest-welcome-card{background:var(--surfa
             if(state.outgoing && state.source==='file')callGuest(conn.peer);
           }
         }
+        // A phone loading its buffered copy: the live picture becomes a small
+        // standby so the copy gets the link (full live returns on fallback).
+        if(data.type==='phone-copy-loading'&&entry.device?.phoneCopyOk&&typeof data.id==='string'&&
+           data.id==='p:'+window.MarmaladeRollingBuffer?.offer()?.id&&!entry.phoneOnCopy){
+          entry.phoneOnCopy=true;entry.applied='';void tuneGuest(entry);
+        }
         if(data.type==='buffered-file-active'&&typeof data.active==='boolean'){
-          if(data.active&&window.MarmaladeRollingBuffer?.offer()?.id!==data.id)return;
+          const fileId=window.MarmaladeRollingBuffer?.offer()?.id;
+          const phoneCopy=!!(entry.device?.phoneCopyOk&&fileId&&data.id==='p:'+fileId);
+          if(data.active&&fileId!==data.id&&!phoneCopy)return;
+          // A phone playing its buffered copy needs only a low live standby.
+          if(phoneCopy||!data.active){const on=phoneCopy&&data.active;if(on!==!!entry.phoneOnCopy){entry.phoneOnCopy=on;entry.applied='';void tuneGuest(entry);}}
           const wasBuffered=entry.bufferedFile;
           entry.bufferedFile=data.active;
           entry.bufferReady=null;
@@ -5461,6 +5497,11 @@ html[data-reduce-transparency="true"] .guest-welcome-card{background:var(--surfa
       liveBitrate=Math.min(bitrate,Math.max(900000,Math.round(bitrate*(entry.slowFactor||1)/100000)*100000));
     }
     if(entry.standbyLow)liveBitrate=Math.min(liveBitrate,500000);
+    // A phone on its buffered copy keeps the live picture only as a small
+    // standby, so the copy gets the link (full live returns on fallback). A
+    // short dip shows that standby rather than taking the link back from the copy.
+    const phoneStandby=!!entry.phoneOnCopy;
+    if(phoneStandby)liveBitrate=Math.min(liveBitrate,300000);
     entry.liveTargetBps=liveBitrate;
     applyContentHint(newTrack);
     const exactCapture=[...state.lowCompatCaptures.values()].find(c=>c.track===newTrack);
@@ -5468,7 +5509,7 @@ html[data-reduce-transparency="true"] .guest-welcome-card{background:var(--surfa
     const naturalWidth = newTrack.getSettings?.().width || exactCapture?.width || (wantsHigh ? media.videoWidth : STREAM_WIDTH);
     const scale = Math.max(1, naturalHeight / Math.max(1, sending.height),
       naturalWidth / Math.max(1, Math.round(sending.height * naturalWidth / Math.max(1, naturalHeight))));
-    const standbyScale=entry.standbyLow?Math.max(scale,naturalHeight/360):scale;
+    const standbyScale=entry.standbyLow||phoneStandby?Math.max(scale,naturalHeight/360):scale;
     const relieve=(sending.height<current.height)||entry.motionRescue||entry.lastLimit==='bandwidth'||entry.blocky;
     const signature = `${newTrack.id}/${liveBitrate}/${newTrack.contentHint||''}/${standbyScale.toFixed(2)}/${current.fps}/${entry.motionRescue?'rescue':'detail'}/${entry.qualityStepsDown||0}`;
     if (signature === entry.applied) return;
@@ -6166,7 +6207,7 @@ html[data-reduce-transparency="true"] .guest-welcome-card{background:var(--surfa
         if(state.localVerified || state.bufferedMode)void syncSeekablePlayback();
       }
     }
-    if(!waitingForAck&&data.type==='state')window.MarmaladeRollingBuffer?.observe(data.bufferedMovie);
+    if(!waitingForAck&&data.type==='state'){state.lastBufferedMovie=data.bufferedMovie;window.MarmaladeRollingBuffer?.observe(data.bufferedMovie);}
     if(data.live&&state.source==='buffered-guest'&&!state.guestLiveStream?.getVideoTracks().some(t=>t.readyState==='live'))
       requestMissingMedia('maintain-live-standby');
     if (Number.isFinite(data.sourceHeight) && data.sourceHeight >= 0 && data.sourceHeight <= 16384 &&
@@ -6397,7 +6438,15 @@ html[data-reduce-transparency="true"] .guest-welcome-card{background:var(--surfa
           setStage('Waiting for the host…','They’ll start the movie when they’re ready.','ROOM CONNECTED');
         el.localCopyPanel.hidden = true;
         updateRoomActions();
-        if(guestDevice.mobile)send(conn,{type:'guest-device',mobile:true,liveOnly:guestDevice.liveOnly,decode:guestDevice.decode});
+        if(guestDevice.mobile){
+          send(conn,{type:'guest-device',mobile:true,liveOnly:guestDevice.liveOnly,decode:guestDevice.decode,phoneCopy:guestDevice.phoneCopy});
+          // Wait briefly for the host's phone-copy answer before fetching the
+          // original file; a host without phone copies never answers.
+          if(guestDevice.phoneCopy){
+            state.phoneCopyHost='asking';
+            setTimeout(()=>{if(state.phoneCopyHost==='asking'){state.phoneCopyHost=false;if(state.lastBufferedMovie)window.MarmaladeRollingBuffer?.observe(state.lastBufferedMovie);}},6000);
+          }
+        }
         send(conn,{type:'hello'});
         if(recovering)window.MarmaladeRollingBuffer?.announce();
         // If the media connection raced ahead of the data channel, the
@@ -6484,6 +6533,11 @@ html[data-reduce-transparency="true"] .guest-welcome-card{background:var(--surfa
         }
         if(data.type==='picture-repair' && typeof data.message==='string')
           notify(data.message);
+        // The host can make this phone a buffered 1080p copy of its movie.
+        if(data.type==='phone-copy'&&typeof data.available==='boolean'&&guestDevice.phoneCopy){
+          state.phoneCopyHost=data.available;
+          if(state.lastBufferedMovie)window.MarmaladeRollingBuffer?.observe(state.lastBufferedMovie);
+        }
         if (data.type === 'quality-health' && typeof data.message==='string'){
           updateQualityHint(data.message);
         }
@@ -9936,7 +9990,7 @@ html[data-reduce-transparency="true"] .guest-welcome-card{background:var(--surfa
   window.MarmaladeAddonBridge={state,media,el,ensureAudioPlayback,
     liveCodecOrder:device=>videoCodecOrder(device?{device}:null).map(c=>c.mimeType.replace(/^video\//i,'')).filter((v,i,a)=>a.indexOf(v)===i),
     expectedHostTime,applyVolume,showStage,badge,syncSeekablePlayback,updateBufferDisplay,recoveryCheck,stopGuestAudioRelay,updateQualityHint,holdGuestPicture,armGuestPictureRelease,resumeGuestPlayback,armGuestElements:unlockGuestOutput,showLiveDuringBuffer,seekWithoutSnapBack,
-    chooseVideo:selectHostFile,chooseNativeStream,openMoviePicker,resumeHostMovie,notify,
+    chooseVideo:selectHostFile,chooseNativeStream,openMoviePicker,resumeHostMovie,notify,roomLog:(reason,detail)=>noteRoomLog(reason,state.code||'',state.code||'',detail),
     pauseAndSeekGameFrame,stopGameVideo,setGameFrameMode,seekToTime:time=>{previousSeek={at:0,time:-1};commitSeek(time);}};
   window.addEventListener('error',event=>{
     const detail=(event.message||'')+'\n'+(event.error?.stack||'');
@@ -9974,7 +10028,7 @@ html[data-reduce-transparency="true"] .guest-welcome-card{background:var(--surfa
 </script>
 <script src="./mkv-decoder-io.js?v=20261120-webview-range-audio-v2"></script>
 <script src="./auto-mkv-audio.js?v=20261120-hevc-mse-compat-v1"></script>
-<script src="./rolling-buffer.js?v=20261126-audit-v5"></script>
+<script src="./rolling-buffer.js?v=20261202-phone-copy"></script>
 <script src="./public-movie-info.js?v=20261120-metascore-lookup-v1" defer></script>
 <script src="./movie-info.js?v=20261120-metascore-lookup-v1" defer></script>
 <script src="./media-library.js?v=20261126-audit-v5" defer></script>
