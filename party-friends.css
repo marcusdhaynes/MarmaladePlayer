@@ -7,11 +7,8 @@
 #mpAccountDialog[hidden],#mpAccountDialog [hidden],#mpFriends [hidden]{display:none!important}
 #mpAccountClose{position:absolute;z-index:5;top:8px;right:8px;width:29px;height:29px;border:1px solid #ffffff25;border-radius:8px;color:#f1d6c8;background:#1d1824;cursor:pointer}
 #mpLoginMount{margin:0;width:100%;max-width:none;box-sizing:border-box}
-#mpAccountMember{padding:24px;display:grid;gap:12px}
-#mpAccountMember h2,#mpAccountMember p{margin:0;overflow-wrap:anywhere}
-#mpAccountMember small{color:#aaa0aa}
-#mpAccountMember button,#mpFriends button{font:inherit;border:1px solid #a9765d55;border-radius:7px;background:#493035;color:#ffe0ba;padding:6px 9px;cursor:pointer}
-#mpAccountMember button:disabled,#mpFriends button:disabled{opacity:.45;cursor:default}
+#mpFriends button{font:inherit;border:1px solid #a9765d55;border-radius:7px;background:#493035;color:#ffe0ba;padding:6px 9px;cursor:pointer}
+#mpFriends button:disabled{opacity:.45;cursor:default}
 #mpFriends{display:grid;gap:7px;padding:8px;border:1px solid #cda07237;border-radius:9px;background:linear-gradient(150deg,#9f644521,#3e2d352a 70%);font-size:11px;min-width:0}
 #mpFriends h3{font-size:11px;margin:0;color:#f5ded0}
 #mpFriends .mp-head,#mpFriends .mp-row,#mpFriends .mp-search{display:flex;align-items:center;gap:6px;min-width:0}
@@ -66,6 +63,9 @@
 @media(max-width:450px){#mpAccountDialog{right:8px;width:min(354px,calc(100vw - 16px));top:8px;max-height:calc(100dvh - 16px)}}
 
 /* Compact accepted friends: name, presence dot, optional movie and Join. */
-#mpFriends .mp-friend-compact{min-height:27px;padding:3px 0;gap:5px}#mpFriends .mp-friend-compact .mp-info{gap:1px}#mpFriends .mp-friend-compact .mp-dot{background:#c36e70}#mpFriends .mp-friend-compact .mp-dot[data-online=true]{background:#8ccd9e}#mpFriends .mp-friend-compact button{padding:3px 7px;font-size:10px;min-height:23px}#mpFriends .mp-friend-compact .mp-remove{border:0;opacity:.5;padding:2px 4px}#mpFriends .mp-friend-compact .mp-info strong{font-size:11px}#mpFriends #mpNicknameStatus{font-size:10px;color:#d9b8a0}#mpAccountMember .somniel-account-manager,#mpAccountMember .somniel-account-manager form,#mpAccountMember .somniel-linked-methods{display:grid;gap:6px}#mpAccountMember .somniel-account-manager label{display:grid;gap:5px}#mpAccountMember .somniel-account-manager input{width:100%;box-sizing:border-box;background:#191a24;color:#eeeaf5;border:1px solid #706980;border-radius:7px;padding:8px;font:inherit}#mpAccountMember .somniel-account-manager [role=status]{font-size:12px;color:#d7b9e9}#mpAccountMember .somniel-account-manager a{color:#d7b9e9;font-size:12px}
+#mpFriends .mp-friend-compact{min-height:27px;padding:3px 0;gap:5px}#mpFriends .mp-friend-compact .mp-info{gap:1px}#mpFriends .mp-friend-compact .mp-dot{background:#c36e70}#mpFriends .mp-friend-compact .mp-dot[data-online=true]{background:#8ccd9e}#mpFriends .mp-friend-compact button{padding:3px 7px;font-size:10px;min-height:23px}#mpFriends .mp-friend-compact .mp-remove{border:0;opacity:.5;padding:2px 4px}#mpFriends .mp-friend-compact .mp-info strong{font-size:11px}#mpFriends #mpNicknameStatus{font-size:10px;color:#d9b8a0}
 
-#mpAccountMember .somniel-account-manager select{width:100%;min-width:0;box-sizing:border-box;background:#191a24;color:#eeeaf5;border:1px solid #706980;border-radius:7px;padding:8px;font:inherit}
+
+
+/* Signed-in account management uses the same shared login mount and theme. */
+#mpLoginMount.mp-reference-login .sl-account-heading h2{font-size:21px}#mpLoginMount.mp-reference-login .sl-account-view{gap:10px}#mpLoginMount.mp-reference-login .sl-account-view .somniel-account-manager input{height:38px}

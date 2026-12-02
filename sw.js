@@ -1,7 +1,7 @@
 /* Offline application shell only. Never cache media, credentials or peer data. */
-const CACHE = 'marmalade-shell-v96-account-linking';
+const CACHE = 'marmalade-shell-v97-shared-somniel-account';
 const PREFIX = 'marmalade-shell-';
-const CORE = ['./','./index.html','./somniel-account-manager.js?v=20261202-v2','./somniel-identity.js?v=20261202-v1','./somniel-login-template.js?v=20261202-v1','./manifest.webmanifest','./favicon.svg','./favicon.ico','./favicon-32.png','./assets/marmalade-icon.webp','./assets/apple-touch-icon.png'];
+const CORE = ['./','./index.html','./account-manager.mjs?v=20261202-shared-view1','./somniel-identity.js?v=20261202-v1','./somniel-login-template.js?v=20261202-shared-view1','./manifest.webmanifest','./favicon.svg','./favicon.ico','./favicon-32.png','./assets/marmalade-icon.webp','./assets/apple-touch-icon.png'];
 const scope = new URL(self.registration.scope);
 const local = path => {
   try {
@@ -12,7 +12,7 @@ const local = path => {
 function isShell(u) {
   if (!u || u.pathname.includes('/vendor/libav-wasm/')) return false;
   const path = u.pathname.slice(scope.pathname.length);
-  return path === '' || path === 'index.html' || /^[a-z0-9_-]+\.(?:js|css|webmanifest|svg|ico|png)$/i.test(path) ||
+  return path === '' || path === 'index.html' || /^[a-z0-9_-]+\.(?:m?js|css|webmanifest|svg|ico|png)$/i.test(path) ||
     /^assets\/[a-z0-9_./-]+\.(?:png|webp|svg|ico|jpg|jpeg)$/i.test(path);
 }
 function discover(html) {
@@ -39,7 +39,7 @@ self.addEventListener('install', event => {
         if(!response.ok)throw Error('Missing shell asset: '+url);
         await cache.put(url,response);
       }catch(e){
-        if(/\.(?:js|css|webmanifest)(?:\?|$)/i.test(url))throw e;
+        if(/\.(?:m?js|css|webmanifest)(?:\?|$)/i.test(url))throw e;
       }
     }
   })());
