@@ -256,8 +256,12 @@
    // (10% probe above the measured link so a faster link is discovered);
    // while paused the file runs at full speed.
    const playing=bridge()?.media?.paused===false;
+   // A phone on its buffered copy is exempt: its live picture is a 300 kbps
+   // standby and the copy is already sized to its link. Capped at 1.1x its
+   // own measured rate, the copy never measured more than about 1.3 Mbps on a
+   // 3 Mbps link (weak link test), so its bitrate fell to the floor.
    if(playing)for(const e of state?.connections?.values()||[]){
-     if(!fetching.has(e)||!e.slowLink||!e.fileLink||Date.now()-e.fileLink.at>10000)continue;
+     if(!fetching.has(e)||e.phoneOnCopy||!e.slowLink||!e.fileLink||Date.now()-e.fileLink.at>10000)continue;
      const leftover=Math.max(256000,e.fileLink.linkBps*1.1-(e.liveTargetBps||e.fileLink.liveBps||0));
      rate=Math.min(rate,Math.round(leftover/8));
    }
@@ -542,8 +546,18 @@
  async function phoneSegment(s,from){
    if(from||!s.phoneQ?.length){s.phoneQ=[];phoneEnqueue(s,from||(s.phoneLast!=null?{after:s.phoneLast}:{time:position(s)}));}
    phoneFill(s);
-   const q=s.phoneQ,item=q.shift();
-   const r=await item.meta;
+   let q=s.phoneQ,item=q.shift(),r=await item.meta;
+   // Behind the host (the buffer ran dry and the room moved on): fragments
+   // the playhead already passed are skipped and the download restarts a few
+   // seconds ahead of the host, so the copy can take over again. Read in
+   // order, the copy stayed behind the host for the rest of the weak link test.
+   const host=Number(bridge()?.expectedHostTime?.());
+   if(!from&&s.phoneQ===q&&Number.isFinite(host)&&r.seq!=null&&Number.isFinite(r.pts)&&r.pts+(r.duration||0)<host+1){
+     s.phoneLead=Math.min(40,(s.phoneLead||8)+4);
+     trace(s,'phone copy behind host at '+Math.round(host)+' s, restarting '+s.phoneLead+' s ahead');
+     s.phoneQ=q=[];phoneEnqueue(s,{time:s.duration>1?Math.min(s.duration-1,host+s.phoneLead):host+s.phoneLead});
+     phoneFill(s);item=q.shift();r=await item.meta;
+   }
    if(r.stale){s.phoneLast=null;if(s.phoneQ===q)s.phoneQ=[];return {data:new ArrayBuffer(0)};}
    if(r.end){if(s.phoneQ===q)s.phoneQ=[];return {data:new ArrayBuffer(0),finished:true};}
    const data=await item.data;
@@ -769,6 +783,10 @@
    // which includes the shaped 90 ms room test (one lane there moved about
    // 1.3 Mbps, eight lanes about 5 Mbps). A fast LAN stays on one lane.
    const tight=laneTight();
+   // A phone copy is only offered to phone guests, whose links are the weak
+   // ones; one lane carried about 1.2 Mbps of a 3 Mbps lossy link (weak link
+   // test), so the copy opens its lanes at once.
+   if(s?.phone)return tight?PRESSURE_LANES:NEAR_LANES;
    if(rtt!=null&&rtt>=180)return tight?PRESSURE_LANES:MAX_LANES;
    if((s?.receivedBytes||0)>=256*1024&&s?.goodputBps>0&&s.goodputBps<8e6)return tight?PRESSURE_LANES:NEAR_LANES;
    return 1;

@@ -163,7 +163,7 @@ export async function scenario(name, kind, profile, ms, browsers, turn) {
     }
     const row = {t, path: g.path, w: g.w, h: g.h, frames, kbps: Math.round(bps / 1000), drift: h && !g.err ? +(g.time - h.t).toFixed(2) : null,
       hostPlaying: h?.playing, ahead: g.rb?.ahead ?? null, pair: g.live?.pairType || '', rx: g.rb?.rx ?? null, err: g.err || g.rb?.err || null,
-      codec: (g.live?.codec || '').replace('video/', ''), phone: g.rb?.phone || null, stop: g.stop};
+      lanes: g.rb?.lanes ?? null, codec: (g.live?.codec || '').replace('video/', ''), phone: g.rb?.phone || null, stop: g.stop};
     if (firstSharpMs == null && g.h >= 1080 && frames > 0) firstSharpMs = t;
     if (firstFileMs == null && g.path === 'file' && g.h >= 1080 && frames > 0) firstFileMs = t;
     samples.push(row);
@@ -199,7 +199,7 @@ export async function scenario(name, kind, profile, ms, browsers, turn) {
   sum.fileKbitsPerFrame = fileFrames ? Math.round(fileRows.reduce((n, r) => n + r.kbps, 0) / fileFrames) : null;
   sum.liveKbitsPerFrame = (() => { const l = after.filter(r => r.path === 'live'), f = l.reduce((n, r) => n + r.frames, 0); return f ? Math.round(l.reduce((n, r) => n + r.kbps, 0) / f) : null; })();
   console.log('TIMELINE', name, samples.filter((r, i) => i % 5 === 0).map(r => Math.round(r.t / 1000) + 's:' + r.path + r.h + '/' + r.kbps + 'k/f' + r.frames +
-    (r.ahead != null ? '/a' + r.ahead : '') + (r.drift != null ? '/d' + r.drift : '') + (r.err ? '/E:' + String(r.err).slice(0, 40) : '')).join(' '));
+    (r.ahead != null ? '/a' + r.ahead : '') + (r.lanes != null ? '/L' + (typeof r.lanes === 'object' ? JSON.stringify(r.lanes) : r.lanes) : '') + (r.rx != null ? '/rx' + r.rx : '') + (r.drift != null ? '/d' + r.drift : '') + (r.err ? '/E:' + String(r.err).slice(0, 40) : '')).join(' '));
   console.log('SUMMARY', JSON.stringify(sum));
   const log = await guest.evaluate(() => document.querySelector('#roomLogView')?.textContent || '').catch(() => '');
   if (process.env.WEAK_LOG) {
