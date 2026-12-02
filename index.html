@@ -645,7 +645,7 @@ html[data-reduce-transparency="true"] .guest-welcome-card{background:var(--surfa
 #dropZone .theater-volume-group .vol-mark{flex:0 0 auto;min-width:4ch!important;text-align:center;font-variant-numeric:tabular-nums}
 @media(max-width:800px){#dropZone .theater-volume-group #muteBtn{width:clamp(18px,5.6vw,25px)!important;min-width:0!important;padding:2px!important}#dropZone .theater-volume-group{gap:1px}#dropZone .theater-volume-group .vol-mark{font-size:clamp(7px,1.4vw,10px)}}
 </style>
-<link rel="stylesheet" href="./party-friends.css?v=20261202-v5">
+<link rel="stylesheet" href="./party-friends.css?v=20261202-v7">
 </head>
 <body>
   <div class="app-shell">
@@ -707,7 +707,7 @@ html[data-reduce-transparency="true"] .guest-welcome-card{background:var(--surfa
                 <div><dt>Room</dt><dd id="guestWelcomeCode">—</dd></div>
               </dl>
               <div class="guest-welcome-progress" aria-hidden="true"><span id="guestWelcomeFill"></span></div>
-              <button type="button" id="guestWelcomeJoin">Join</button>
+              <div class="guest-welcome-actions"><button type="button" id="guestWelcomeDecline">Decline</button><button type="button" id="guestWelcomeJoin">Join</button></div>
             </div>
           </div>
           
@@ -3936,6 +3936,7 @@ html[data-reduce-transparency="true"] .guest-welcome-card{background:var(--surfa
   function hideGuestWelcome(){
     const card=document.getElementById('guestWelcome');
     if(card)card.hidden=true;
+    const title=$('guestWelcomeTitle');if(title)title.textContent='Join this room?';
     el.stage.classList.remove('guest-welcome-open');
     const preview=document.getElementById('guestWelcomePreview');
     if(preview){
@@ -3952,6 +3953,8 @@ html[data-reduce-transparency="true"] .guest-welcome-card{background:var(--surfa
     refreshGuestWelcome();
     document.getElementById('guestWelcomeJoin')?.focus({preventScroll:true});
   }
+  function declineGuestWelcome(){hideGuestWelcome();hideAudioUnlock();leaveGuestRoomToStart('Invitation declined');notify('Invitation declined.');}
+  function openFriendInvitation(code,name){const id=parseCode(code);if(!id)return;if(state.role!=='guest')selectRole('guest');else if(state.connecting)closeConnections();clearGuestSession('new friend invitation');state.guestWelcomeConfirmed=false;state.guestOutputUnlocked=false;state.guestJoinGesture=false;el.joinInput.value=id;const rapid=$('rapidJoinCode');if(rapid)rapid.value=id;$('guestWelcomeTitle').textContent='Join '+String(name||'your friend')+'?';void joinRoom();}
   function confirmGuestWelcome(){
     unlockGuestOutput();
     state.guestWelcomeConfirmed=true;
@@ -8621,14 +8624,8 @@ html[data-reduce-transparency="true"] .guest-welcome-card{background:var(--surfa
     event.stopPropagation();
     confirmGuestWelcome();
   });
-  document.getElementById('guestWelcome')?.addEventListener('keydown',event=>{
-    if(event.key==='Enter'){event.preventDefault();confirmGuestWelcome();return;}
-    if(event.key!=='Tab')return;
-    const join=document.getElementById('guestWelcomeJoin');
-    if(!join)return;
-    event.preventDefault();
-    join.focus();
-  });
+  $('guestWelcomeDecline').addEventListener('click',event=>{event.preventDefault();event.stopPropagation();declineGuestWelcome();});
+  $('guestWelcome').addEventListener('keydown',event=>{if(event.key==='Escape'){event.preventDefault();declineGuestWelcome();return;}if(event.key!=='Tab')return;const join=$('guestWelcomeJoin'),decline=$('guestWelcomeDecline');event.preventDefault();(document.activeElement===join?decline:join).focus();});
   document.getElementById('stageRetryJoin').addEventListener('click',event=>{
     event.stopPropagation();
     el.stage.classList.remove('join-failed');
@@ -9998,7 +9995,7 @@ html[data-reduce-transparency="true"] .guest-welcome-card{background:var(--surfa
   window.MarmaladeAddonBridge={state,media,el,ensureAudioPlayback,
     liveCodecOrder:device=>videoCodecOrder(device?{device}:null).map(c=>c.mimeType.replace(/^video\//i,'')).filter((v,i,a)=>a.indexOf(v)===i),
     expectedHostTime,applyVolume,showStage,badge,syncSeekablePlayback,updateBufferDisplay,recoveryCheck,stopGuestAudioRelay,updateQualityHint,holdGuestPicture,armGuestPictureRelease,resumeGuestPlayback,armGuestElements:unlockGuestOutput,showLiveDuringBuffer,seekWithoutSnapBack,
-    chooseVideo:selectHostFile,chooseNativeStream,openMoviePicker,resumeHostMovie,notify,roomLog:(reason,detail)=>noteRoomLog(reason,state.code||'',state.code||'',detail),
+    chooseVideo:selectHostFile,chooseNativeStream,openMoviePicker,resumeHostMovie,openFriendInvitation,notify,roomLog:(reason,detail)=>noteRoomLog(reason,state.code||'',state.code||'',detail),
     pauseAndSeekGameFrame,stopGameVideo,setGameFrameMode,seekToTime:time=>{previousSeek={at:0,time:-1};commitSeek(time);}};
   window.addEventListener('error',event=>{
     const detail=(event.message||'')+'\n'+(event.error?.stack||'');
@@ -10053,6 +10050,6 @@ html[data-reduce-transparency="true"] .guest-welcome-card{background:var(--surfa
 <script src="./seek-preview.js?v=20261127-timeline-acceptance-v4"></script>
 <script src="./adaptive-brightness.js?v=20261116-flashlight-lucide-v1"></script>
 <script src="./standalone-pip.js?v=20261126-background-pip-v2"></script>
-<script type="module" src="./party-friends.js?v=20261202-v6"></script>
+<script type="module" src="./party-friends.js?v=20261202-v7"></script>
 </body>
 </html>

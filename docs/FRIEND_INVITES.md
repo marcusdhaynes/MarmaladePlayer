@@ -1,0 +1,3 @@
+# Friend invitations
+
+Invite sends a five-minute room invitation to an accepted friend. A visible signed-in recipient polls every three seconds, atomically claims the invitation, and opens the ordinary guest preview. Existing playback is interrupted only with recipient confirmation. Join and Decline are explicit. A closed app receives the invitation on reopening within its lifetime; no OS push is configured. The inviter must have a local movie or stream and an open host peer. The database enforces friendship, recipient privacy and expiry; the peer connection verifies actual room availability.

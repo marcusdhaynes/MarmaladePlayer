@@ -69,3 +69,5 @@
 
 /* Signed-in account management uses the same shared login mount and theme. */
 #mpLoginMount.mp-reference-login .sl-account-heading h2{font-size:21px}#mpLoginMount.mp-reference-login .sl-account-view{gap:10px}#mpLoginMount.mp-reference-login .sl-account-view .somniel-account-manager input{height:38px}
+
+#mpFriends .mp-friend-compact .mp-remove{border:1px solid #a9765d55;opacity:1;padding:3px 7px;color:#e4aaa7;background:transparent}#mpFriends .mp-friend-compact .mp-invite{white-space:nowrap}#mpFriends .mp-friend-compact button{flex:none} .guest-welcome-actions{display:grid;grid-template-columns:minmax(0,1fr) minmax(0,2fr);gap:8px;align-items:center}.guest-welcome-actions #guestWelcomeDecline{min-height:38px;border-radius:999px;border:1px solid #ffffff28;color:var(--text);background:#ffffff0b;font:inherit;font-weight:600;cursor:pointer}@container guest-welcome (max-height:235px){.guest-welcome-actions #guestWelcomeDecline{min-height:29px;font-size:12px}}
