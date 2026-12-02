@@ -1,0 +1,34 @@
+/* Marmaladeum-only Somniel palette; central template remains untouched. */
+.header-room-actions .quick-account-btn{position:relative;flex:none;width:33px;min-width:33px}
+.quick-account-btn[data-signed="true"]:after{content:"";position:absolute;right:1px;bottom:1px;width:7px;height:7px;border:1px solid #141116;border-radius:50%;background:#8ccd9e}
+@media(max-width:450px){.header-room-actions .quick-account-btn{width:29px;min-width:29px}}
+#mpAccountDialog{--somniel-surface:#2b222a;--somniel-deep:#17141d;--somniel-accent:#ffac53;--somniel-accent2:#d37b96;--somniel-text:#f8f4ed;position:fixed;inset:auto 12px auto auto;top:var(--mp-account-top,64px);margin:0;width:min(620px,calc(100vw - 24px));max-height:calc(100dvh - var(--mp-account-top,64px) - 12px);padding:0;border:1px solid #ad81735c;border-radius:16px;background:#1b1720;color:var(--text);box-shadow:0 24px 80px #000b;overflow:auto}
+#mpAccountDialog::backdrop{background:#09060d75;backdrop-filter:blur(8px)}
+#mpAccountDialog[hidden],#mpAccountDialog [hidden],#mpFriends [hidden]{display:none!important}
+#mpAccountClose{position:absolute;z-index:5;top:8px;right:8px;width:29px;height:29px;border:1px solid #ffffff25;border-radius:8px;color:#f1d6c8;background:#1d1824;cursor:pointer}
+#mpLoginMount{margin:0;width:100%;max-width:none;box-sizing:border-box}
+#mpAccountMember{padding:24px;display:grid;gap:12px}
+#mpAccountMember h2,#mpAccountMember p{margin:0;overflow-wrap:anywhere}
+#mpAccountMember small{color:#aaa0aa}
+#mpAccountMember button,#mpFriends button{font:inherit;border:1px solid #a9765d55;border-radius:7px;background:#493035;color:#ffe0ba;padding:6px 9px;cursor:pointer}
+#mpAccountMember button:disabled,#mpFriends button:disabled{opacity:.45;cursor:default}
+#mpFriends{display:grid;gap:7px;padding:8px;border:1px solid #cda07237;border-radius:9px;background:linear-gradient(150deg,#9f644521,#3e2d352a 70%);font-size:11px;min-width:0}
+#mpFriends h3{font-size:11px;margin:0;color:#f5ded0}
+#mpFriends .mp-head,#mpFriends .mp-row,#mpFriends .mp-search{display:flex;align-items:center;gap:6px;min-width:0}
+#mpFriends .mp-head{justify-content:space-between}
+#mpFriends .mp-row{border-top:1px solid #ffffff10;padding:6px 0;min-height:34px}
+#mpFriends .mp-info{min-width:0;flex:1;display:grid;gap:2px}
+#mpFriends .mp-info strong,#mpFriends .mp-info small{overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+#mpFriends .mp-info small,#mpFriends .mp-muted{color:#b7aab1;font-size:10px;margin:0}
+#mpFriends .mp-dot{width:7px;height:7px;border-radius:50%;background:#807980;flex:none}
+#mpFriends .mp-dot[data-online="true"]{background:#8ccd9e;box-shadow:0 0 6px #8ccd9e66}
+#mpFriends .mp-search input,#mpFriends .mp-profile input[type=text]{width:100%;min-width:0;flex:1;border:1px solid #69535b;border-radius:6px;background:#1b1a22;color:#f6e6dc;padding:7px;font:inherit}
+#mpFriends .mp-profile{display:grid;gap:5px}
+#mpFriends .mp-profile label,#mpFriends .mp-share{display:flex;align-items:center;gap:5px;color:#cfc0c5;font-size:10px}
+#mpFriends .mp-segment{display:flex;gap:3px;background:#16121995;padding:3px;border-radius:6px}
+#mpFriends .mp-segment button{flex:1;border-color:transparent;background:transparent;color:#b4a9b0;padding:5px 2px}
+#mpFriends .mp-segment button[aria-selected=true]{background:#543b36;border-color:#c28d6644;color:#ffe0b8}
+#mpFriends .mp-join{background:#ffac53;color:#24160c;border-color:#ffac53;font-weight:750}
+#mpFriends .mp-remove{padding:4px 6px;background:transparent;color:#d4a4a4;border-color:#ffffff18}
+#mpFriends #mpStatus{font-size:10px;line-height:1.3;overflow-wrap:anywhere;color:#e6bd9f}
+@media(max-width:450px){#mpAccountDialog{inset:8px 8px auto auto;width:calc(100vw - 16px);max-height:calc(100dvh - 16px)}}
