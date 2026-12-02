@@ -128,8 +128,16 @@ try {
   await host.goto(base, {waitUntil: 'domcontentloaded'});
   await host.waitForFunction(code => window.MarmaladeAddonBridge?.state.code === code &&
     window.MarmaladeAddonBridge.state.peer?.open, room, {timeout: 30000});
-  const resumeShown = await host.evaluate(() => !document.querySelector('#stageResumeMovie').hidden);
-  assert(resumeShown, 'The restored host room did not offer "Resume movie"');
+  // The consolidated resume control: the stage shows "Resume movie" and the
+  // player's resume button offers it.
+  await host.waitForFunction(() => document.querySelector('#dropZone')?.classList.contains('host-resume-pending'), null, {timeout: 10000});
+  const resumeShown = await host.evaluate(() => {
+    const button = document.querySelector('#rapidResumeLast');
+    return document.querySelector('#dropZone').classList.contains('host-resume-pending') && !!button && !button.hidden && /^Resume /.test(button.textContent.trim());
+  });
+  assert(resumeShown, 'The restored host room did not offer "Resume movie": ' + JSON.stringify(await host.evaluate(() => ({
+    title: document.querySelector('#stageTitle').textContent, button: document.querySelector('#rapidResumeLast')?.hidden,
+    role: window.MarmaladeAddonBridge.state.role}))));
   const hostLog = await host.evaluate(() => JSON.parse(localStorage.getItem('marmalade:room-log') || '[]'));
   const recovered = hostLog.find(row => row.reason === 'recovered-from-crash');
   assert(recovered && /Recovered from a browser crash at/.test(recovered.detail), 'Room log missed the crash');

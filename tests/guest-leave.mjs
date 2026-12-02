@@ -129,7 +129,6 @@ try {
   const room = await startHost(host, movie);
 
   const leaves = [
-    ['Leave room on the player', () => guest.evaluate(() => document.querySelector('#playerLeaveRoom').click())],
     ['Leave room in Settings', () => guest.evaluate(() => document.querySelector('#rapidLeaveRoom').click())],
     ['Host in Settings', () => guest.evaluate(() => document.querySelector('#rapidRoleHost').click())],
     ['Hold to stop', async () => {
@@ -143,8 +142,13 @@ try {
   ];
   for (const [label, act] of leaves) {
     await joinAsGuest(guest, room);
-    if (label.startsWith('Leave room on the player'))
-      assert(await guest.evaluate(() => !document.querySelector('#playerLeaveRoom').hidden), 'No Leave room button on the player');
+    if (label.startsWith('Leave room in Settings'))
+    {
+      // The Settings controls refresh while the panel is open, as a guest sees them.
+      await guest.evaluate(() => { if (document.querySelector('#settingsPanel').hidden) document.querySelector('#settingsBtn').click(); });
+      assert(await guest.waitForFunction(() => !document.querySelector('#rapidLeaveRoom').disabled, null, {timeout: 5000}).then(() => true, () => false),
+        'Leave room is not available to the guest');
+    }
     await act();
     await staysOnStart(guest, label);
   }
