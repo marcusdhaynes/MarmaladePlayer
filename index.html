@@ -646,7 +646,7 @@ html[data-reduce-transparency="true"] .guest-welcome-card{background:var(--surfa
 @media(max-width:800px){#dropZone .theater-volume-group #muteBtn{width:clamp(18px,5.6vw,25px)!important;min-width:0!important;padding:2px!important}#dropZone .theater-volume-group{gap:1px}#dropZone .theater-volume-group .vol-mark{font-size:clamp(7px,1.4vw,10px)}}
 </style>
 <link rel="stylesheet" href="./party-friends.css?v=20261202-v7">
-<script src="./account-preferences.js?v=1"></script>
+<script src="./account-preferences.js?v=2"></script>
 </head>
 <body>
   <div class="app-shell">
@@ -7874,8 +7874,9 @@ html[data-reduce-transparency="true"] .guest-welcome-card{background:var(--surfa
     panel.style.setProperty('max-height',Math.max(1,Math.min(box.height,window.visualViewport?.height||innerHeight))+'px','important');
     panel.style.setProperty('max-width',Math.max(1,box.width)+'px','important');
     const rect=panel.getBoundingClientRect();
-    panel.style.left=(box.right-rect.width)+'px';
-    panel.style.top=(box.bottom-rect.height)+'px';
+    panel.style.setProperty('right','auto','important');panel.style.setProperty('bottom','auto','important');
+    panel.style.setProperty('left',(box.right-rect.width)+'px','important');
+    panel.style.setProperty('top',(box.bottom-rect.height)+'px','important');
   };
   function placeSettingsPalette() {
     if(window.MarmaladeDockPlayerPanel(el.settingsPanel))return;
