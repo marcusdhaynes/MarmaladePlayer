@@ -42,6 +42,7 @@ jobs:
           node --test tests/popup-width.test.cjs
           node --check sw.js
           node --check settings-layout.js
+          node --check account-preferences.js
           node --input-type=module --check < party-friends.js
           node --input-type=module --check < somniel-identity.js
           node --check account-manager.mjs
