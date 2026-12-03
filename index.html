@@ -7858,10 +7858,11 @@ html[data-reduce-transparency="true"] .guest-welcome-card{background:var(--surfa
   window.MarmaladeDockPlayerPanel=panel=>{
     const dock=$('playerPanelDock');
     const normal=!(document.fullscreenElement||document.webkitFullscreenElement)&&!document.body.classList.contains('theater-open')&&!document.body.classList.contains('native-pip-active')&&!document.body.classList.contains('floating-overlay-active')&&!el.stage.classList.contains('fullscreen-fallback')&&!el.stage.classList.contains('floating-player')&&!el.stage.classList.contains('pip-interactive');
-    // Use document docking only in portrait viewing. A phone in landscape
-    // and a desktop with a wide viewport both use the original floating UI.
-    const portrait=window.innerHeight>window.innerWidth;
-    if(!dock||!normal||!portrait){panel.classList.remove('player-docked','subtitle-mobile-below');return false;}
+    // Dock only at phone-sized layout widths, regardless of orientation or
+    // pointer type. A tall desktop window is not necessarily a mobile viewport.
+    // CSS pixels also honor split panes and browser page zoom.
+    const narrow=window.matchMedia('(max-width: 650px)').matches;
+    if(!dock||!normal||!narrow){panel.classList.remove('player-docked','subtitle-mobile-below');return false;}
     if(panel.parentElement!==dock)dock.append(panel);
     panel.classList.remove('subtitle-mobile-below');panel.classList.add('player-docked');
     for(const name of ['top','left','right','bottom','transform','--subtitle-top','--subtitle-space'])panel.style.removeProperty(name);
@@ -10044,7 +10045,7 @@ html[data-reduce-transparency="true"] .guest-welcome-card{background:var(--surfa
 <script src="./settings-layout.js?v=20261201-touch-tooltip-v1"></script>
 <script src="./updates.js?v=20261127-build-identity-v4"></script>
 <script src="./subtitle-match.js?v=20261112-matching-v1"></script>
-<script src="./subtitle-search.js?v=20261127-language-preference-v3"></script>
+<script src="./subtitle-search.js?v=20261203-width-dock"></script>
 <script src="./rapid-controls.js?v=20261201-room-controls-v1"></script>
 <script src="./subtitle-compact.js?v=20261126-audit-v3"></script>
 <script src="./seek-preview.js?v=20261127-timeline-acceptance-v4"></script>

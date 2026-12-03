@@ -61,8 +61,8 @@
     const parent=full?el.stage:document.body;
     if(panel.parentElement!==parent)parent.append(panel);
     const viewHeight=window.visualViewport?.height||innerHeight;
-    // Portrait document docking is handled by the common policy above.
-    // Every other viewing mode uses the original floating subtitle studio.
+    // Phone-width document docking is handled by the common policy above.
+    // Wider viewports and special viewing modes use the floating studio.
     panel.classList.remove('subtitle-mobile-below');
     panel.style.removeProperty('transform');
     panel.style.removeProperty('--subtitle-top');
