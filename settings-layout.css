@@ -513,3 +513,17 @@ html[data-reduce-transparency="true"] #mediaLibraryPanel #mlSettingsPanel{backgr
 #settingsPanel .settings-footer small{margin-left:auto}
 #settingsPanel .settings-category-jump{display:none}
 @media(pointer:coarse){#settingsPanel .settings-group>summary{min-height:36px}#settingsPanel .settings-group-body>.settings-row{min-height:36px}}
+
+/* Compact, consistent accordion and row rhythm. */
+#settingsPanel .settings-stack,#settingsPanel .settings-page{gap:4px}
+#settingsPanel .settings-group>summary{padding:5px 8px;min-height:26px;box-sizing:border-box}
+#settingsPanel .settings-group-body{padding:3px 5px 5px;gap:2px}
+#settingsPanel .settings-group-body>.settings-row{min-height:27px;padding:3px 5px;gap:6px}
+#settingsPanel .settings-group-body>.settings-row select{min-height:24px}
+#settingsPanel .settings-shortcuts{margin:5px 0 0;padding:5px 2px 1px;border-top:1px solid #ffffff12}
+#settingsPanel #settingsUpdatesBody .updates-card{margin:0;padding:5px 2px 2px;border:0;background:transparent;box-shadow:none}
+#settingsPanel #settingsUpdatesBody .updates-heading>strong{display:none}
+#settingsPanel #settingsUpdatesBody .settings-hint{margin:0;padding:2px 5px}
+#settingsPanel #settingsBackup>summary{padding:5px 8px;min-height:26px}
+#settingsPanel .settings-backup-group{min-width:0}
+@media(pointer:coarse){#settingsPanel .settings-group>summary{min-height:34px}#settingsPanel .settings-group-body>.settings-row{min-height:34px}}

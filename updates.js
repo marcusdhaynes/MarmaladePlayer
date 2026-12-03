@@ -200,18 +200,20 @@
   // Live wiring entry point: a no-op on pages without the mount points.
   function init() {
     // Live wiring for this repo: the Settings panel (#settingsPanel) is
-    // reorganised by settings-layout.js, so the Updates section is created
-    // here and appended as the panel's last element — the bottom of Settings.
+    // reorganised by settings-layout.js, so update controls belong inside
+    // its dedicated Updates accordion rather than a second floating card.
     if (!document.getElementById('updatesSection')) {
       var panel = document.getElementById('settingsPanel');
       if (panel) {
         var created = document.createElement('section');
         created.id = 'updatesSection';
         created.setAttribute('aria-label', 'Updates');
-        panel.insertBefore(created,panel.querySelector('.settings-footer'));
+        (document.getElementById('settingsUpdatesBody')||panel).append(created);
       }
     }
     var section = document.getElementById('updatesSection');
+    var destination=document.getElementById('settingsUpdatesBody');
+    if(section&&destination&&section.parentElement!==destination)destination.append(section);
     function automatic(){
       if(!automaticChecks()){++renderRevision;document.getElementById('museUpdateRibbon')?.remove();if(section)renderSection(section,null,'Automatic checks off.');return;}
       if(section)mountSection(section);

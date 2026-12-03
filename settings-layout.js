@@ -475,20 +475,28 @@
    details.addEventListener('toggle',()=>{if(details.open)for(const sibling of stack.children)if(sibling!==details&&sibling.classList.contains('settings-group'))sibling.open=false;reposition();});
    return content;
  }
- group('video','Picture & Playback',['qualitySelect','qualityHint','mobileAspectSetting'],true);
+ group('video','Picture & Playback',['qualitySelect','qualityHint','mobileAspectSetting']);
  group('video','Player Displays',['playerDisplaySettings']);
  group('video','Appearance & Accessibility',['backgroundTheme','windowTheme','reduceTransparency','reduceMotion']);
  group('video','Subtitles',['preferredSubtitleLanguage','settingsSubtitleShortcut']);
  const libraryGroup=group('video','Library & Games',[]);
- group('controls','Playback Controls',['skipInterval','tapVideoPlayback','controlFadeDelay','miniPlayerFadeDelay'],true);
+ group('controls','Playback Controls',['skipInterval','tapVideoPlayback','controlFadeDelay','miniPlayerFadeDelay']);
  group('controls','Volume & Sound',['volumeIncrement','volumeSnap','volumeMaximum','audioProtection','audioNightMode','audioDialogue','audioNormalize','audioDelay']);
  group('controls','Audio Tracks & Output',['audioLanguage','audioTrack','audioOutput','audioOutputChoose']);
  group('controls','Equalizer',['audioEqPreset','audioEqEditor']);
  group('controls','Timeline',['timelineBookmarks','timelineChapters']);
  group('party','Streaming & Synchronization',['stabilityMode','strictSync','allowOriginalBuffer','peerAssist','hostMatchRow','hostMatchStatus']);
  group('party','Privacy & Resume',['rememberLastRoom','resumePlayback','forgetLastRoom']);
- const general=document.createElement('details');general.className='settings-group settings-general';
- const generalTitle=document.createElement('summary');generalTitle.textContent='Updates, Backup & Reset';const generalBody=document.createElement('div');generalBody.className='settings-group-body';general.append(generalTitle,generalBody);generalBody.append(updatePreference,backup);footer.before(general);
+ const general=document.createElement('details');general.id='settingsUpdates';general.className='settings-group settings-general';
+ const generalTitle=document.createElement('summary');generalTitle.textContent='Updates';const generalBody=document.createElement('div');generalBody.id='settingsUpdatesBody';generalBody.className='settings-group-body';general.append(generalTitle,generalBody);generalBody.append(updatePreference,build);footer.before(general);
+ const backupGroup=document.createElement('div');backupGroup.className='settings-backup-group';backupGroup.append(backup);footer.before(backupGroup);
+ backup.classList.add('settings-group');
+ // Keyboard help always follows the last Controls group.
+ pages.get('controls').append(keyboard);
+ panel.querySelectorAll('details').forEach(details=>details.open=false);
+ const resetAccordions=()=>{panel.querySelectorAll('details[open]').forEach(details=>details.open=false);};
+ let wasHidden=panel.hidden;
+ if(typeof MutationObserver==='function')new MutationObserver(()=>{if(panel.hidden&&!wasHidden)resetAccordions();wasHidden=panel.hidden;}).observe(panel,{attributes:true,attributeFilter:['hidden']});
  function collectLibrary(){const stack=pages.get('video').querySelector('.settings-stack');for(const id of ['mlVisibilityToggle','gamesVisibilityToggle']){const e=$(id);const row=e?.closest('.settings-row,label')||e;if(row&&row.parentElement===stack)libraryGroup.append(row);}}
  collectLibrary();if(typeof MutationObserver==='function')new MutationObserver(collectLibrary).observe(pages.get('video').querySelector('.settings-stack'),{childList:true});
  const save=key=>{try{localStorage.setItem('marmalade:settings-category',key);}catch{}};
