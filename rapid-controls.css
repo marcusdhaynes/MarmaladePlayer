@@ -403,3 +403,19 @@
 /* One complete recovery sentence, scaled to the available stage width. */
 #dropZone.host-resume-pending #stageEmpty{width:100%;max-width:100%;container-type:inline-size}
 #dropZone.host-resume-pending #stageSubtitle{max-width:none!important;white-space:nowrap!important;font-size:clamp(6px,2.45cqw,13px)!important;letter-spacing:-.02em;line-height:1.25!important}
+
+/* Unified Watch Party, with the room code concealed inside Host. */
+#settingsPanel #rapidRoomCard{gap:6px;padding:7px;min-width:0}
+#settingsPanel #rapidRoomCard .rapid-role-switch{display:grid;grid-template-columns:minmax(0,1.35fr) minmax(0,1fr) minmax(0,.85fr);gap:3px;padding:3px}
+#settingsPanel #rapidRoomCard .rapid-role-switch button{min-width:0;min-height:30px;padding:4px 3px;white-space:nowrap}
+#settingsPanel #rapidRoleHost{display:grid;place-items:center;position:relative;overflow:hidden}
+#settingsPanel #rapidRoleHost>span{grid-area:1/1;min-width:0;max-width:100%;transition:opacity .12s}
+#settingsPanel #rapidRoleHost .rapid-host-code{opacity:0;font:650 clamp(8px,2.35vw,11px)/1.25 ui-monospace,Consolas,monospace;letter-spacing:0;white-space:nowrap}
+@media(hover:hover){#settingsPanel #rapidRoleHost[data-has-code=true]:hover .rapid-host-label{opacity:0}#settingsPanel #rapidRoleHost[data-has-code=true]:hover .rapid-host-code{opacity:1}}
+#settingsPanel #rapidRoleHost[data-has-code=true]:focus-visible .rapid-host-label,#settingsPanel #rapidRoleHost[data-copied=true] .rapid-host-label{opacity:0}
+#settingsPanel #rapidRoleHost[data-has-code=true]:focus-visible .rapid-host-code,#settingsPanel #rapidRoleHost[data-copied=true] .rapid-host-code{opacity:1}
+#settingsPanel #rapidRoomCard .rapid-rejoin-row{display:flex;align-items:center;justify-content:flex-start;gap:5px;flex-wrap:nowrap;white-space:nowrap;font-size:10px}
+#settingsPanel #rapidRejoinMinutes{width:43px;max-width:43px;min-width:0;flex:none;padding:3px 4px;height:24px;font:inherit;color:#f6e6dc;background:#1b1a22;border:1px solid #64535b;border-radius:5px;box-sizing:border-box}
+#settingsPanel #rapidFriendsMount{min-width:0}
+#settingsPanel #rapidGuestCode[hidden]{display:none!important}
+@media(max-width:350px){#settingsPanel #rapidRoomCard .rapid-rejoin-row{font-size:9px;gap:3px}#settingsPanel #rapidRoleHost .rapid-host-code{font-size:8px}}

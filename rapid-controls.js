@@ -9,28 +9,26 @@
  const card=document.createElement('section');
  card.className='rapid-room-card';card.id='rapidRoomCard';card.setAttribute('aria-label','Watch party');
  card.innerHTML='<div class="rapid-room-head"><strong>Watch Party</strong><span class="rapid-room-status" id="rapidRoomStatus">Ready</span></div>'+
-  '<div class="rapid-role-switch" aria-label="My role"><button id="rapidRoleHost" type="button" aria-pressed="true">Host</button><button id="rapidRoleGuest" type="button" aria-pressed="false">Guest</button><button id="rapidLeaveRoom" type="button" class="rapid-room-exit" disabled>Leave room</button></div>'+
-  '<div id="rapidHostCode"><div class="rapid-room-code"><output id="rapidCode" aria-label="Your host room code">Not generated</output><button id="rapidCopyCode" type="button" title="Copy room code">Copy</button></div>'+
-  '<button id="rapidCreateRoom" type="button" class="rapid-create-room" hidden>Generate Room Code</button>'+
-  '<p class="rapid-room-hint">Send the code or share your invitation link. Your room is active while the host remains connected.</p></div>'+
+  '<div class="rapid-role-switch" aria-label="My role"><button id="rapidRoleHost" type="button" aria-pressed="true"><span class="rapid-host-label">Host</span><span id="rapidCode" class="rapid-host-code" aria-hidden="true"></span></button><button id="rapidRoleGuest" type="button" aria-pressed="false">Guest</button><button id="rapidLeaveRoom" type="button" class="rapid-room-exit" disabled>Leave</button></div>'+
   '<div id="rapidGuestCode" hidden><div class="rapid-join-row"><input id="rapidJoinCode" aria-label="Enter host code or link" maxlength="2048" autocomplete="off" spellcheck="false" placeholder="Room code or invitation link"><button id="rapidJoinNow" type="button">Join</button></div>'+
   '<p class="rapid-room-hint">Paste a room code or invitation. Joining works like the shared link.</p></div>'+
-  '<label class="rapid-room-hint" for="rapidRejoinMinutes" style="display:flex;align-items:center;gap:8px;flex-wrap:wrap">Rejoin my last room after a reload or crash for <input id="rapidRejoinMinutes" type="number" min="0" step="1" inputmode="numeric" style="width:64px" aria-label="Rejoin window in minutes"> minutes (0 = never)</label>';
+  '<label class="rapid-room-hint rapid-rejoin-row" for="rapidRejoinMinutes"><span title="Automatically rejoin after a reload or crash">Auto-Rejoin</span><input id="rapidRejoinMinutes" type="number" min="0" max="1440" step="1" inputmode="numeric" aria-label="Rejoin window in minutes"><span>minutes (0 = never)</span></label><div id="rapidFriendsMount"></div>';
  party.insertBefore(card,stack);
  const roleHost=$('rapidRoleHost'),roleGuest=$('rapidRoleGuest');
- const joinEntry=$('rapidJoinCode'),copy=$('rapidCopyCode'),codeOutput=$('rapidCode'),create=$('rapidCreateRoom'),join=$('rapidJoinNow');
+ const joinEntry=$('rapidJoinCode'),codeOutput=$('rapidCode'),join=$('rapidJoinNow');
+ let copyFeedback=false,copyTimer=0;
+ function hostCode(){return state.role==='host'&&/^(?:[A-Z2-9]{8}|[A-Z2-9]{12})$/.test(state.code||'')?state.code:'';}
  function update(){
    const host=state.role==='host';
    roleHost.setAttribute('aria-pressed',String(host));
    roleGuest.setAttribute('aria-pressed',String(!host));
-   $('rapidHostCode').hidden=!host;$('rapidGuestCode').hidden=host;
+   $('rapidGuestCode').hidden=host;
    const connected=host?!!state.peer?.open&&!state.peer.disconnected&&!state.peer.destroyed:!!state.guestConn?.open;
    card.dataset.ready=String(connected);
    $('rapidRoomStatus').textContent=connected?(host?'Online':'Connected'):state.connecting?'Connecting…':'Not connected';
-   codeOutput.textContent=state.code||'Not generated';
-   codeOutput.title=state.code||'Create a room code to invite guests';
-   copy.disabled=!state.code||!connected;
-   create.hidden=!!state.code||state.connecting;
+   const code=hostCode();roleHost.dataset.hasCode=String(!!code);
+   if(!copyFeedback)codeOutput.textContent=code;
+   roleHost.setAttribute('aria-label',host?(code?'Host · Copy room code '+code:'Host · Open room'):'Switch to Host');
    join.disabled=state.connecting;
    const leave=$('rapidLeaveRoom');
    leave.disabled=host?!(state.code||state.peer||state.connecting||state.hostActive):!(state.guestConn||state.connecting||state.source||state.joinFailure);
@@ -46,15 +44,30 @@
  rejoinMinutes.value=String(readRejoin());
  rejoinMinutes.addEventListener('change',()=>{
    const v=Number(rejoinMinutes.value);
-   if(!(v>=0)){rejoinMinutes.value=String(readRejoin());return;}
+   if(rejoinMinutes.value.trim()===''||!Number.isInteger(v)||v<0||v>1440){rejoinMinutes.value=String(readRejoin());return;}
    try{localStorage.setItem('marmalade:guest-rejoin-minutes',String(v));}catch{}
  });
- roleHost.addEventListener('click',()=>{
-   if(state.role==='host')return;
-   el.hostTab.click();requestAnimationFrame(()=>{
-     if(el.settingsPanel.hidden)el.settingsBtn.click();
-     layout.activate('party');update();
-   });
+ roleHost.addEventListener('click',async()=>{
+   if(state.role!=='host'){
+     el.hostTab.click();
+     requestAnimationFrame(()=>{if(el.settingsPanel.hidden)el.settingsBtn.click();layout.activate('party');update();});
+   }
+   // Use the established room creation path; never regenerate an active code.
+   if(!state.peer&&!state.connecting)el.createRoom.click();
+   update();
+   const code=hostCode();
+   if(!code){bridge.notify('Opening room. Select Host again to copy its code.');return;}
+   clearTimeout(copyTimer);
+   try{
+     if(!navigator.clipboard?.writeText)throw Error('Clipboard unavailable');
+     await navigator.clipboard.writeText(code);
+     copyFeedback=true;roleHost.dataset.copied='true';codeOutput.textContent='Copied';
+     bridge.notify(state.peer?.open&&!state.peer.disconnected?'Room code copied.':'Room code copied. Guests can join when the room is online.');
+   }catch{
+     copyFeedback=true;roleHost.dataset.copied='true';codeOutput.textContent=code;
+     window.prompt('Copy your room code:',code);
+   }
+   copyTimer=setTimeout(()=>{copyFeedback=false;delete roleHost.dataset.copied;update();},1400);
  });
  roleGuest.addEventListener('click',()=>{
    if(state.role==='guest')return;
@@ -62,14 +75,6 @@
      if(el.settingsPanel.hidden)el.settingsBtn.click();
      layout.activate('party');update();joinEntry.focus();
    });
- });
- create.addEventListener('click',()=>{el.createRoom.click();update();});
- copy.addEventListener('click',async()=>{
-   if(!state.code)return;
-   try{await navigator.clipboard.writeText(state.code);copy.textContent='Copied';}
-   catch{copy.textContent='Select';const selection=window.getSelection();selection?.removeAllRanges();
-     const range=document.createRange();range.selectNodeContents(codeOutput);selection?.addRange(range);}
-   setTimeout(()=>{copy.textContent='Copy';},1400);
  });
  function submitJoin(){
    const raw=joinEntry.value.trim();
