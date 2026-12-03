@@ -60,22 +60,14 @@
     const full=(document.fullscreenElement||document.webkitFullscreenElement)===el.stage;
     const parent=full?el.stage:document.body;
     if(panel.parentElement!==parent)parent.append(panel);
-    const viewHeight=window.visualViewport?.height||innerHeight;
-    // Phone-width document docking is handled by the common policy above.
-    // Wider viewports and special viewing modes use the floating studio.
     panel.classList.remove('subtitle-mobile-below');
     panel.style.removeProperty('transform');
     panel.style.removeProperty('--subtitle-top');
     panel.style.removeProperty('--subtitle-space');
-    const trigger=el.subtitleBtn.getBoundingClientRect();
-    const rect=panel.getBoundingClientRect(),pad=12;
-    // Landscape/fullscreen: compact, scrollable overlay in a corner so the
-    // video remains interactable outside the editor.
-    panel.style.left=Math.round(Math.max(pad,Math.min(innerWidth-rect.width-pad,
-      trigger.right-rect.width)))+'px';
-    panel.style.top=Math.round(Math.max(pad,Math.min(viewHeight-rect.height-pad,
-      trigger.top-rect.height-10)))+'px';
+    window.MarmaladeAnchorPlayerPanel?.(panel);
   }
+  window.MarmaladeSubtitlePanelReposition=place;
+  if(typeof ResizeObserver==='function')new ResizeObserver(()=>{if(!panel.hidden)place();}).observe(panel);
   function tab(which){
     find.hidden=which!=='find';style.hidden=which!=='style';
     tabs.querySelector('#subFindTab').setAttribute('aria-selected',String(which==='find'));

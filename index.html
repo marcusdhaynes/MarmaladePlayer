@@ -550,7 +550,7 @@ body.native-pip-active.floating-overlay-active .stage.pip-interactive .subtitle-
   <script src="https://cdn.jsdelivr.net/npm/peerjs@1.5.5/dist/peerjs.min.js" defer></script>
   <script src="https://unpkg.com/mediainfo.js@0.3.8" defer></script>
 
-<link rel="stylesheet" href="./settings-layout.css?v=20261127-search-v1">
+<link rel="stylesheet" href="./settings-layout.css?v=20261203-compact-groups">
 <link rel="stylesheet" href="./rapid-controls.css?v=20261201-room-controls-v1">
 <link rel="stylesheet" href="./updates-ui.css?v=20261120-u2">
 <link rel="stylesheet" href="./games.css?v=20261126-audit-v3">
@@ -7865,8 +7865,16 @@ html[data-reduce-transparency="true"] .guest-welcome-card{background:var(--surfa
     if(!dock||!normal||!narrow){panel.classList.remove('player-docked','subtitle-mobile-below');return false;}
     if(panel.parentElement!==dock)dock.append(panel);
     panel.classList.remove('subtitle-mobile-below');panel.classList.add('player-docked');
-    for(const name of ['top','left','right','bottom','transform','--subtitle-top','--subtitle-space'])panel.style.removeProperty(name);
+    for(const name of ['top','left','right','bottom','transform','max-height','max-width','--subtitle-top','--subtitle-space'])panel.style.removeProperty(name);
     return true;
+  };
+  window.MarmaladeAnchorPlayerPanel=panel=>{
+    const box=el.stage.getBoundingClientRect();
+    panel.style.setProperty('max-height',Math.max(1,Math.min(box.height,window.visualViewport?.height||innerHeight))+'px','important');
+    panel.style.setProperty('max-width',Math.max(1,box.width)+'px','important');
+    const rect=panel.getBoundingClientRect();
+    panel.style.left=(box.right-rect.width)+'px';
+    panel.style.top=(box.bottom-rect.height)+'px';
   };
   function placeSettingsPalette() {
     if(window.MarmaladeDockPlayerPanel(el.settingsPanel))return;
@@ -7875,16 +7883,7 @@ html[data-reduce-transparency="true"] .guest-welcome-card{background:var(--surfa
     if (el.settingsPanel.parentElement !== parent) parent.appendChild(el.settingsPanel);
     el.settingsPanel.classList.add('settings-floating');
     if (el.settingsPanel.hidden) return;
-    const width = el.settingsPanel.getBoundingClientRect().width;
-    const height = el.settingsPanel.getBoundingClientRect().height;
-    const button = el.settingsBtn.getBoundingClientRect();
-    const margin = 12;
-    const x = Math.max(margin,Math.min(window.innerWidth-width-margin,button.right-width));
-    // In landscape, anchor the compact palette above the toolbar instead
-    // of taking up document space beneath the player.
-    const top = Math.max(margin,Math.min(window.innerHeight-height-margin,button.top-height-9));
-    el.settingsPanel.style.left = `${Math.round(x)}px`;
-    el.settingsPanel.style.top = `${Math.round(top)}px`;
+    window.MarmaladeAnchorPlayerPanel(el.settingsPanel);
   }
   window.MarmaladeSettingsReposition=placeSettingsPalette;
   el.settingsPanel.classList.add('settings-floating');
@@ -7894,6 +7893,8 @@ html[data-reduce-transparency="true"] .guest-welcome-card{background:var(--surfa
   window.addEventListener('orientationchange',placeSettingsPalette,{passive:true});
   window.addEventListener('resize',placeSettingsPalette,{passive:true});
   window.addEventListener('scroll',placeSettingsPalette,{passive:true});
+  window.visualViewport?.addEventListener('resize',placeSettingsPalette,{passive:true});
+  if(typeof ResizeObserver==='function')new ResizeObserver(()=>{placeSettingsPalette();window.MarmaladeSubtitlePanelReposition?.();}).observe(el.stage);
   function togglePopover(panel, button) {
     const open=panel.hidden;
     el.settingsPanel.hidden = true; el.subtitlePanel.hidden = true;
@@ -10042,10 +10043,10 @@ html[data-reduce-transparency="true"] .guest-welcome-card{background:var(--surfa
 <script src="./subtitle-codec.js?v=20261126-natural-subtitles-v1"></script>
 <script src="./subtitle-archive.js?v=20261112-subdl-zip-v2"></script>
 <script src="./watch-sync-subtitles.js?v=20261127-stable-timing-press-v4"></script>
-<script src="./settings-layout.js?v=20261201-touch-tooltip-v1"></script>
+<script src="./settings-layout.js?v=20261203-compact-groups"></script>
 <script src="./updates.js?v=20261127-build-identity-v4"></script>
 <script src="./subtitle-match.js?v=20261112-matching-v1"></script>
-<script src="./subtitle-search.js?v=20261203-width-dock"></script>
+<script src="./subtitle-search.js?v=20261203-corner"></script>
 <script src="./rapid-controls.js?v=20261201-room-controls-v1"></script>
 <script src="./subtitle-compact.js?v=20261126-audit-v3"></script>
 <script src="./seek-preview.js?v=20261127-timeline-acceptance-v4"></script>

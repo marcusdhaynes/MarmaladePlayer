@@ -492,3 +492,24 @@ html[data-reduce-transparency="true"] :is(#settingsPanel,#subtitlePanel,#mlSetti
    inset rule has two ID selectors and must not win over the window material. */
 html[data-window-theme="glass"] #mediaLibraryPanel #mlSettingsPanel{background:var(--marmalade-glass-surface)!important;backdrop-filter:var(--marmalade-glass-blur)!important;-webkit-backdrop-filter:var(--marmalade-glass-blur)!important}
 html[data-reduce-transparency="true"] #mediaLibraryPanel #mlSettingsPanel{background:var(--marmalade-solid-surface)!important;backdrop-filter:none!important;-webkit-backdrop-filter:none!important}
+
+#dropZone:not([data-show-status="true"]) .stage-state,
+#dropZone:not([data-show-rotate="true"]) #rotationLockToggle,
+#dropZone:not([data-show-fps="true"]) .stage-fps,
+#dropZone:not([data-show-buffer="true"]) .stage-buffer{display:none!important}
+#settingsPanel .settings-group{min-width:0;border:1px solid #ffffff14;border-radius:7px;background:#ffffff03}
+#settingsPanel .settings-group>summary{list-style:none;cursor:pointer;display:flex;align-items:center;justify-content:space-between;gap:6px;font-weight:650;padding:7px 8px;color:#edc7a6;font-size:11px}
+#settingsPanel .settings-group>summary::-webkit-details-marker{display:none}
+#settingsPanel .settings-group>summary::after{content:'›';font-size:15px;line-height:1;color:#d8af91}
+#settingsPanel .settings-group[open]>summary::after{transform:rotate(90deg)}
+#settingsPanel .settings-group-body{display:grid;gap:2px;padding:3px 5px 6px}
+#settingsPanel .settings-group-body>.settings-row{border:0;border-radius:4px;min-height:29px;padding:4px 6px;background:transparent}
+#settingsPanel .settings-group-body>.settings-row:hover{background:#ffffff08}
+#settingsPanel .settings-group-body>.settings-row small{font-size:9px;line-height:1.25}
+#settingsPanel .settings-group-body>.settings-row select{min-height:25px}
+#settingsPanel .settings-display-grid{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:3px}
+#settingsPanel .settings-display-grid .settings-row{min-width:0;min-height:29px;padding:4px 6px}
+#settingsPanel .settings-footer{justify-content:flex-start;flex-wrap:wrap}
+#settingsPanel .settings-footer small{margin-left:auto}
+#settingsPanel .settings-category-jump{display:none}
+@media(pointer:coarse){#settingsPanel .settings-group>summary{min-height:36px}#settingsPanel .settings-group-body>.settings-row{min-height:36px}}

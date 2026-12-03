@@ -180,6 +180,17 @@
    new MutationObserver(syncMobileAspect).observe(stage,
      {attributes:true,attributeFilter:['class']});
  syncMobileAspect();
+ const displays=document.createElement('div');displays.id='playerDisplaySettings';displays.className='settings-display-grid';
+ for(const [key,label] of [['status','Status'],['rotate','Rotate'],['fps','FPS'],['buffer','Buffer']]){
+  const row=document.createElement('label');row.className='settings-row settings-toggle-row';
+  const span=document.createElement('span');span.textContent=label;
+  const input=document.createElement('input');input.type='checkbox';input.id='display'+label;input.setAttribute('aria-label','Show '+label+' on player');
+  const pref='marmalade:show-player-'+key;try{input.checked=localStorage.getItem(pref)==='true';}catch{}
+  const apply=()=>{stage?.setAttribute('data-show-'+key,String(input.checked));};
+  input.addEventListener('change',()=>{try{localStorage.setItem(pref,String(input.checked));}catch{}apply();});apply();
+  row.append(span,input);displays.append(row);
+ }
+ pages.get('video').querySelector('.settings-stack').append(displays);
  const qualityHint=$('qualityHint');
  if(qualityHint){
    qualityHint.classList.add('settings-hint');
@@ -271,7 +282,7 @@
  pages.get('party').appendChild(advanced);
  const footer=document.createElement('div');
  footer.className='settings-footer';
- footer.innerHTML='<span class="settings-saved-dot" aria-hidden="true"></span>Saved on this device';
+ footer.innerHTML='<span class="settings-saved-dot" aria-hidden="true"></span><span id="settingsSaveState">Saved on this device</span>';
  // Read the identity of this running HTML, not a potentially newer remote manifest.
  const build=document.createElement('small');build.className='settings-hint';build.textContent='Build: local or unverified';
  footer.appendChild(build);
@@ -373,11 +384,12 @@
   library:{'media-library:visible':bool,'media-library:auto-next':bool,'media-library:auto-posters':bool,'media-library:poster-columns':v=>numeric(1,12)(v)&&Number.isInteger(Number(v)),'media-library:list':bool},
   games:{'games:visible:v1':bool},
   miniPlayer:{'mini-player-fade':choices('follow','2','3','5','8','10','15')},
-  performance:{'playback-diagnostics':bool},
-  privacy:{'remember-last-room':bool},
+  performance:{'playback-diagnostics':bool,'show-player-status':bool,'show-player-rotate':bool,'show-player-fps':bool,'show-player-buffer':bool},
+  privacy:{'remember-last-room':bool,'resume-playback':bool,'guest-rejoin-minutes':numeric(0,1440)},
   updates:{'auto-update-checks':bool}
  };
  const validators=new Map(Object.values(schema).flatMap(group=>Object.entries(group)).map(([key,validate])=>[storageKey(key),validate]));
+ window.MarmaladePortablePreferences={keys:[...validators.keys()],export:()=>exportPreferences().preferences,valid:(key,value)=>validators.has(key)&&(value===null||typeof value==='string'&&value.length<=2048&&!!validators.get(key)?.(value))};
  let pending=null,backupRevision=0;
  function exportPreferences(){
   const preferences=Object.create(null);
@@ -453,6 +465,32 @@
   window.MarmaladeAddonBridge?.notify('Settings saved. They apply the next time you open Marmalade.');
  });
  panel.appendChild(footer);
+ // Compact groups preserve the original nodes and every existing listener.
+ function group(page,label,ids,open=false){
+   const stack=pages.get(page).querySelector('.settings-stack'),details=document.createElement('details');
+   details.className='settings-group';details.open=open;
+   const title=document.createElement('summary');title.textContent=label;const content=document.createElement('div');content.className='settings-group-body';details.append(title,content);
+   stack.append(details);
+   for(const id of ids){const e=$(id);if(!e)continue;const row=e.closest('.settings-row,.settings-action-row')||e;if(row!==details&&stack.contains(row))content.append(row);}
+   details.addEventListener('toggle',()=>{if(details.open)for(const sibling of stack.children)if(sibling!==details&&sibling.classList.contains('settings-group'))sibling.open=false;reposition();});
+   return content;
+ }
+ group('video','Picture & Playback',['qualitySelect','qualityHint','mobileAspectSetting'],true);
+ group('video','Player Displays',['playerDisplaySettings']);
+ group('video','Appearance & Accessibility',['backgroundTheme','windowTheme','reduceTransparency','reduceMotion']);
+ group('video','Subtitles',['preferredSubtitleLanguage','settingsSubtitleShortcut']);
+ const libraryGroup=group('video','Library & Games',[]);
+ group('controls','Playback Controls',['skipInterval','tapVideoPlayback','controlFadeDelay','miniPlayerFadeDelay'],true);
+ group('controls','Volume & Sound',['volumeIncrement','volumeSnap','volumeMaximum','audioProtection','audioNightMode','audioDialogue','audioNormalize','audioDelay']);
+ group('controls','Audio Tracks & Output',['audioLanguage','audioTrack','audioOutput','audioOutputChoose']);
+ group('controls','Equalizer',['audioEqPreset','audioEqEditor']);
+ group('controls','Timeline',['timelineBookmarks','timelineChapters']);
+ group('party','Streaming & Synchronization',['stabilityMode','strictSync','allowOriginalBuffer','peerAssist','hostMatchRow','hostMatchStatus']);
+ group('party','Privacy & Resume',['rememberLastRoom','resumePlayback','forgetLastRoom']);
+ const general=document.createElement('details');general.className='settings-group settings-general';
+ const generalTitle=document.createElement('summary');generalTitle.textContent='Updates, Backup & Reset';const generalBody=document.createElement('div');generalBody.className='settings-group-body';general.append(generalTitle,generalBody);generalBody.append(updatePreference,backup);footer.before(general);
+ function collectLibrary(){const stack=pages.get('video').querySelector('.settings-stack');for(const id of ['mlVisibilityToggle','gamesVisibilityToggle']){const e=$(id);const row=e?.closest('.settings-row,label')||e;if(row&&row.parentElement===stack)libraryGroup.append(row);}}
+ collectLibrary();if(typeof MutationObserver==='function')new MutationObserver(collectLibrary).observe(pages.get('video').querySelector('.settings-stack'),{childList:true});
  const save=key=>{try{localStorage.setItem('marmalade:settings-category',key);}catch{}};
  const restore=()=>{try{return localStorage.getItem('marmalade:settings-category')||'video';}catch{return 'video';}};
  let active='video';
@@ -575,7 +613,7 @@
      button.append(title,category);
      button.addEventListener('click',()=>{
        clearSearch();if(match.key)activate(match.key);
-       const details=match.row.closest('details');if(details)details.open=true;
+       for(let ancestor=match.row.parentElement;ancestor&&ancestor!==panel;ancestor=ancestor.parentElement)if(ancestor.tagName==='DETAILS')ancestor.open=true;
        if(match.row.isConnected){
          match.row.scrollIntoView({block:'nearest',inline:'nearest'});
          const target=match.control.disabled?match.row:match.control;
