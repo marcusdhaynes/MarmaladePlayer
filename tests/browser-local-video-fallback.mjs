@@ -44,6 +44,9 @@ try{
     directoryInput.click=()=>{window.__standardCalls++;};
   });
   await page.locator('#settingsBtn').click();
+  await page.locator('#settingsTabVideo').click();
+  const libraryGames=page.locator('.settings-group > summary').filter({hasText:'Library & Games'});
+  if(!await libraryGames.evaluate(el=>el.parentElement.open))await libraryGames.click();
   await page.locator('#mlVisibilityToggle').check();
   await page.locator('#closeSettingsPanel').click();
   await page.locator('#mlNewLibrary').click();

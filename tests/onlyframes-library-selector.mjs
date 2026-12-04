@@ -72,6 +72,9 @@ try{
   assert.equal(byId.get('addon:test').playableCount,0,
     'Minternet-only loopback URLs are not playable in other browsers');
   await page.locator('#settingsBtn').click();
+  await page.locator('#settingsTabVideo').click();
+  const libraryGames=page.locator('.settings-group > summary').filter({hasText:'Library & Games'});
+  if(!await libraryGames.evaluate(el=>el.parentElement.open))await libraryGames.click();
   await page.locator('#gamesVisibilityToggle').check();
   await page.locator('#closeSettingsPanel').click();
   await page.locator('#onlyFramesLaunch').click();

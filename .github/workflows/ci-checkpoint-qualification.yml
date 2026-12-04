@@ -5,6 +5,8 @@ on:
     paths:
       - '.github/fixtures/checkpoint-002-release.json'
       - '.github/scripts/verify-checkpoint-assets.py'
+      - '.github/scripts/ci-atomic-publication.mjs'
+      - 'tests/ci-atomic-publication.test.mjs'
       - '.github/workflows/ci-checkpoint-qualification.yml'
   workflow_dispatch:
 permissions:
@@ -49,6 +51,10 @@ jobs:
           set -euo pipefail
           cd "$RUNNER_TEMP/checkpoint-web"
           node "$GITHUB_WORKSPACE/scripts/stamp-web-release.mjs" verify-local a9d63ff7780f11efa3c8102abb7e60e3acca6527
+      - name: Rehearse atomic local publication and rollback using actual checkpoint
+        env:
+          CHECKPOINT_WEB: ${{ runner.temp }}/checkpoint-web
+        run: node --test tests/ci-atomic-publication.test.mjs
       - name: Verify current live DreamHost revision against restored release
         shell: bash
         run: |

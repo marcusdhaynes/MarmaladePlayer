@@ -1190,14 +1190,24 @@ try {
       await sender.locator('#playPause').click({force:true});
       await viewer.waitForFunction(()=>!document.querySelector('#player').paused&&document.querySelector('#player').currentTime>31);
       await sender.locator('#player').evaluate(v=>{v.currentTime=v.duration-20;});
-      await viewer.waitForFunction(()=>{
-        const v=document.querySelector('#player'),status=window.MarmaladeRollingBuffer.getStatus();
-        if(!status||v.duration-v.currentTime>22||v.ended||status.target<=0||status.target>22)return false;
-        for(let i=0;i<v.buffered.length;i++){
-          if(v.buffered.start(i)<=v.currentTime&&v.buffered.end(i)>=v.duration-.25)return true;
-        }
-        return false;
-      },null,{timeout:15000});
+      try {
+        await viewer.waitForFunction(()=>{
+          const v=document.querySelector('#player'),status=window.MarmaladeRollingBuffer.getStatus();
+          if(!status||v.duration-v.currentTime>22||v.ended||status.target<=0||status.target>22)return false;
+          for(let i=0;i<v.buffered.length;i++){
+            if(v.buffered.start(i)<=v.currentTime&&v.buffered.end(i)>=v.duration-.25)return true;
+          }
+          return false;
+        },null,{timeout:15000});
+      } catch (error) {
+        const actual=await viewer.evaluate(()=>{
+          const v=document.querySelector('#player'),s=window.MarmaladeAddonBridge.state,rb=window.MarmaladeRollingBuffer.getStatus();
+          return {duration:v.duration,currentTime:v.currentTime,ended:v.ended,paused:v.paused,readyState:v.readyState,
+            source:s.source,target:rb?.target,buffered:Array.from({length:v.buffered.length},(_,i)=>[v.buffered.start(i),v.buffered.end(i)])};
+        }).catch(e=>({unavailable:String(e)}));
+        console.error('END BUFFER QUALITY DIAGNOSTIC',JSON.stringify({height,actual}));
+        throw error;
+      }
       assert.equal(await viewer.locator('#player').evaluate(v=>v.currentSrc),original);
       console.log('PASS paused rewind, resumed playback and contiguous buffer to end',height);
     }finally{await viewer.close();await sender.close();}

@@ -72,6 +72,9 @@ try {
     };
   });
   await page.locator('#settingsBtn').click();
+  await page.locator('#settingsTabVideo').click();
+  const libraryGames=page.locator('.settings-group > summary').filter({hasText:'Library & Games'});
+  if(!await libraryGames.evaluate(el=>el.parentElement.open))await libraryGames.click();
   await page.locator('#gamesVisibilityToggle').check();
   await page.locator('#closeSettingsPanel').click();
   assert.equal(await page.locator('#gamesPrevious').isDisabled(),true,
