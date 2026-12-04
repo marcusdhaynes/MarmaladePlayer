@@ -136,7 +136,37 @@ jobs:
       - name: Install sample movie encoder and original-file decoder
         run: bash .github/scripts/ci-linux-deps.sh packages ffmpeg && node scripts/install-mkv-decoder.mjs
       - name: Play a multi-gigabyte file and bound both heaps
+        env:
+          # The unchanged mobile suite is now a separate mandatory job below.
+          MARMALADE_SKIP_MOBILE: '1'
         run: node tests/large-file-memory.mjs
+  mobile-guest-quality:
+    name: Mobile guest quality (desktop Android iPhone)
+    runs-on: ubuntu-22.04
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4, observed and upstream verified
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4, observed and upstream verified
+        with:
+          node-version: '22'
+      - name: Install test-only browser and local PeerJS signaling
+        run: npm install --no-save --no-package-lock playwright@1.56.1 peerjs@1.5.5 peer@1.0.2
+      - name: Install both browser engines and signed dependencies before measurement
+        run: bash .github/scripts/ci-linux-deps.sh browsers chromium webkit
+      - name: Install sample movie encoder, traffic control and original-file decoder
+        run: bash .github/scripts/ci-linux-deps.sh packages ffmpeg iproute2 && node scripts/install-mkv-decoder.mjs
+      - name: Measure mobile guest quality with runner resource diagnostics
+        run: bash .github/scripts/ci-measure-mobile-quality.sh
+      - name: Retain resource diagnostics, including on assertion failure
+        if: ${{ !cancelled() }}
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4, observed and upstream verified
+        with:
+          name: mobile-quality-resources-${{ github.run_id }}-${{ github.run_attempt }}
+          path: ${{ runner.temp }}/mobile-quality-resources/
+          if-no-files-found: warn
+          retention-days: 7
   host-room-stability:
     name: Host room stability
     runs-on: ubuntu-22.04

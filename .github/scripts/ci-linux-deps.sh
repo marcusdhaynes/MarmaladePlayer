@@ -19,12 +19,12 @@ Acquire::http::Timeout "15";
 Acquire::https::Timeout "15";
 APT
 sudo install -m 0644 "$conf" /etc/apt/apt.conf.d/99marmalade-ci-network
+source "$(dirname "${BASH_SOURCE[0]}")/ci-network-retry.sh"
 if [[ "$mode" == browsers ]]; then
   # Includes package installation performed internally by Playwright.
   # Separate browser download from OS installation so a transient APT
   # failure does not repeat successful browser downloads. Retry only a
   # recognized transport failure or deadline; never retry trust failures.
-  source "$(dirname "${BASH_SOURCE[0]}")/ci-network-retry.sh"
   retry_network 180 npx playwright install "$@"
   retry_network 240 npx playwright install-deps "$@"
 else
@@ -34,8 +34,12 @@ else
     if [[ "$status" != 'install ok installed' ]]; then missing+=("$package"); fi
   done
   if ((${#missing[@]})); then
-    timeout --kill-after=10s 90s sudo apt-get update -qq -o APT::Update::Error-Mode=any
-    timeout --kill-after=10s 120s sudo apt-get install -y -qq "${missing[@]}"
+    retry_network 90 sudo apt-get update -o APT::Update::Error-Mode=any
+    # Network acquisition is independently retryable; do not blindly retry
+    # an interrupted dpkg transaction. APT still validates signed metadata
+    # and archive hashes before installation.
+    retry_network 150 sudo apt-get install --download-only -y "${missing[@]}"
+    timeout --kill-after=10s 120s sudo apt-get install --no-download -y "${missing[@]}"
   else
     echo "Requested packages already installed; skipping redundant apt network operations."
   fi
