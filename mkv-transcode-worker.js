@@ -56,18 +56,20 @@ async function open({file,url,length,duration}){
   }
   return {duration};
 }
-function clip({start,seconds}){
+function clip({start,seconds,format='mp4'}){
   if(!core||!Number.isFinite(start)||start<0||!Number.isFinite(seconds)||seconds<=0||seconds>6.01)throw Error('Invalid clip request');
-  const out='/clip.mp4',logs=[];
+  if(!['mp4','webm'].includes(format))throw Error('Invalid output format');
+  const out='/clip.'+format,logs=[];
   core.setLogger(({message})=>{logs.push(message);if(logs.length>12)logs.shift();});
   try{
     core.exec('-hide_banner','-loglevel','error','-ss',String(start),'-i',input,
       '-t',String(seconds),'-map','0:v:0','-map','0:a:0?',
-      '-c:v','libx264','-preset','ultrafast','-crf','18','-pix_fmt','yuv420p',
-      '-vf','scale=trunc(iw/2)*2:trunc(ih/2)*2','-bf','0','-g','48',
-      '-c:a','aac','-b:a','192k','-ac','2','-ar','48000',
-      '-sn','-dn','-movflags','+frag_keyframe+empty_moov+default_base_moof',
-      '-f','mp4','-y',out);
+      ...(format==='mp4'?['-c:v','libx264','-preset','ultrafast','-profile:v','baseline','-crf','18','-bf','0',
+        '-c:a','aac','-b:a','192k','-movflags','+frag_keyframe+empty_moov+default_base_moof']:
+        ['-c:v','libvpx','-deadline','realtime','-cpu-used','6','-crf','10','-b:v','0',
+         '-c:a','libopus','-b:a','160k','-live','1','-cluster_time_limit','1000']),
+      '-pix_fmt','yuv420p','-vf','scale=trunc(iw/2)*2:trunc(ih/2)*2',
+      '-g','48','-ac','2','-ar','48000','-sn','-dn','-f',format,'-y',out);
     const ret=core.ret;core.reset();
     if(ret!==0)throw Error('FFmpeg clip failed: '+logs.join(' ').slice(-500));
     const data=core.FS.readFile(out);

@@ -23,7 +23,7 @@ try{
       res.end(bytes.subarray(start,end+1));return;
     }
     if(path==='/'){
-      res.writeHead(200,{'Content-Type':'text/html'});
+      res.writeHead(200,{'Content-Type':'text/html; charset=utf-8'});
       res.end('<video id="player"></video><script src="/mkv-decoder-io.js"></script><script src="/auto-mkv-audio.js"></script>');return;
     }
     try{
@@ -35,12 +35,12 @@ try{
   });
   await new Promise(r=>server.listen(18761,'127.0.0.1',r));
   browser=await chromium.launch({headless:true,args:['--no-sandbox','--autoplay-policy=no-user-gesture-required']});
-  for(const kind of ['file','native']){
+  for(const [kind,forceWebm] of [['file',false],['native',false],['file',true],['native',true]]){
     const page=await browser.newPage();
     await page.goto('http://127.0.0.1:18761/');
-    const ready=await page.evaluate(async({kind,bytes})=>{
+    const ready=await page.evaluate(async({kind,bytes,forceWebm})=>{
       const native=MediaSource.isTypeSupported.bind(MediaSource);
-      MediaSource.isTypeSupported=mime=>/hev1|hvc1/i.test(mime)?false:native(mime);
+      MediaSource.isTypeSupported=mime=>/hev1|hvc1/i.test(mime)||(forceWebm&&/avc1|mp4a/i.test(mime))?false:native(mime);
       const media=document.querySelector('video'),file=new File([new Uint8Array(bytes)],'hevc.mkv');
       const url=location.origin+'/video/1?key='+'a'.repeat(64);
       const state=kind==='file'?{role:'host',source:'file',file}:{role:'host',source:'native',nativeStreamUrl:url};
@@ -49,8 +49,8 @@ try{
       media.src=kind==='file'?URL.createObjectURL(file):url;
       const ok=kind==='file'?await MarmaladeMkvAudio.handle(file):await MarmaladeMkvAudio.handleNative({url,name:'hevc.mkv',size:bytes.length});
       return {ok,info:MarmaladeAddonBridge.el.fileInfo.textContent,errors:window.errors,duration:MarmaladeMkvAudio.getDuration()};
-    },{kind,bytes:[...bytes]});
-    assert(ready.ok,JSON.stringify(ready));assert.match(ready.info,/Compatible H.264 video/);
+    },{kind,bytes:[...bytes],forceWebm});
+    assert(ready.ok,JSON.stringify(ready));assert.match(ready.info,forceWebm?/Compatible VP8 video/:/Compatible (H\.264|VP8) video/);
     assert(ready.duration>=12.5);
     await page.evaluate(()=>document.querySelector('video').play());
     await page.waitForFunction(()=>document.querySelector('video').currentTime>1,{},{timeout:60000});

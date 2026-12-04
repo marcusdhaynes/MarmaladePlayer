@@ -19,7 +19,8 @@
     const video=header.info?.output?.videoMimeType||'';
     const audio=header.info?.output?.audioMimeType||'';
     if(!video&&!audio)throw new Error('The decoder did not produce playable tracks for this MKV.');
-    const mime=codecs=>'video/mp4; codecs="'+codecs.filter(Boolean).join(',')+'"';
+    const container=header.info?.output?.container||'mp4';
+    const mime=codecs=>'video/'+container+'; codecs="'+codecs.filter(Boolean).join(',')+'"';
     const original=mime([video,audio]);
     if(MediaSource.isTypeSupported(original))return {mime:original,data:header.data};
     // Chrome/Edge/Safari can differ on whether hev1 or hvc1 sample entries
@@ -76,35 +77,57 @@
     };
     worker.onerror=event=>stop(new Error(event.message||'Local video worker failed'));
     const step=6;
+    let format='mp4', initialized=false;
+    const splitClip=bytes=>{
+      if(format==='webm'){
+        for(let i=4;i+4<bytes.length;i++)if(bytes[i]===0x1f&&bytes[i+1]===0x43&&bytes[i+2]===0xb6&&bytes[i+3]===0x75)return i;
+      }else{
+        for(let i=0;i+8<=bytes.length;){
+          const size=new DataView(bytes.buffer,bytes.byteOffset+i,4).getUint32(0);
+          if(size<8||i+size>bytes.length)break;
+          if(String.fromCharCode(...bytes.subarray(i+4,i+8))==='moof')return i;
+          i+=size;
+        }
+      }
+      throw Error('Transcoder did not produce a valid '+format+' media segment');
+    };
     const clip=async start=>{
-      const result=await request('clip',{start,seconds:total>0?Math.min(step,total-start):step});
+      const result=await request('clip',{start,seconds:total>0?Math.min(step,total-start):step,format});
       position=start+step;
-      return {data:result.data,timestampOffset:start,finished:total>0&&position>=total-.05};
+      return {data:initialized?result.data.slice(splitClip(result.data)):result.data,timestampOffset:start,finished:total>0&&position>=total-.05};
     };
     const api={
       async init(){
         const info=await request('open',{file:session.file,url:session.source.url,length:session.source.length,duration:total});
         total=Number(info.duration)||total;
         if(!(total>0))throw new Error('Could not determine original media duration');
-        const result=await clip(0);
-        const bytes=result.data;
-        let offset=0,split=0,video='',audio='';
-        while(offset+8<=bytes.length){
-          const size=new DataView(bytes.buffer,bytes.byteOffset+offset,4).getUint32(0);
-          if(size<8||offset+size>bytes.length)break;
-          const type=String.fromCharCode(...bytes.subarray(offset+4,offset+8));
-          if(type==='moof'){split=offset;break;}
-          offset+=size;
+        const errors=[];
+        for(const candidate of ['mp4','webm']){
+          format=candidate;
+          if(format==='webm'&&!MediaSource.isTypeSupported('video/webm; codecs="vp8,opus"')&&!MediaSource.isTypeSupported('video/webm; codecs="vp8"'))continue;
+          try{
+            const result=await clip(0),bytes=result.data,split=splitClip(bytes);
+            let video='',audio='';
+            if(format==='webm'){
+              video='vp8';
+              const init=bytes.subarray(0,split);
+              for(let i=0;i+6<init.length;i++)if(String.fromCharCode(...init.subarray(i,i+6))==='A_OPUS'){audio='opus';break;}
+            }else{
+              for(let i=4;i+8<split;i++){
+                if(bytes[i]===97&&bytes[i+1]===118&&bytes[i+2]===99&&bytes[i+3]===67&&bytes[i+4]===1)
+                  video='avc1.'+Array.from(bytes.subarray(i+5,i+8),x=>x.toString(16).padStart(2,'0')).join('');
+                if(bytes[i]===109&&bytes[i+1]===112&&bytes[i+2]===52&&bytes[i+3]===97)audio='mp4a.40.2';
+              }
+            }
+            if(!video)throw Error('Transcoder did not produce video configuration');
+            const header={data:bytes.slice(0,split),timestampOffset:0,info:{input:{duration:total},output:{container:format,videoMimeType:video,audioMimeType:audio}}};
+            compatibleOutput(header); // test actual emitted codec, not assumed support
+            first={...result,data:bytes.slice(split)};
+            initialized=true;
+            return header;
+          }catch(error){errors.push(format+': '+String(error.message||error));}
         }
-        if(!split)throw new Error('Transcoder did not produce fragmented MP4');
-        for(let i=4;i+8<split;i++){
-          if(bytes[i]===97&&bytes[i+1]===118&&bytes[i+2]===99&&bytes[i+3]===67&&bytes[i+4]===1)
-            video='avc1.'+Array.from(bytes.subarray(i+5,i+8),x=>x.toString(16).padStart(2,'0')).join('');
-          if(bytes[i]===109&&bytes[i+1]===112&&bytes[i+2]===52&&bytes[i+3]===97)audio='mp4a.40.2';
-        }
-        if(!video)throw new Error('Transcoder did not produce H.264 configuration');
-        first={...result,data:bytes.slice(split)};
-        return {data:bytes.slice(0,split),timestampOffset:0,info:{input:{duration:total},output:{videoMimeType:video,audioMimeType:audio}}};
+        throw Error('No compatible local transcoding output: '+errors.join(' | '));
       },
       async read(){
         if(first){const value=first;first=null;return value;}
@@ -328,7 +351,7 @@
         compatible=compatibleOutput(header);
       }catch(error){
         remuxFailure=error;
-        session.stage='Preparing local H.264 video and AAC audio';
+        session.stage='Preparing local compatible video and audio';
         app.el.fileInfo.textContent=source.name+' · Preparing compatible video locally';
         try{await session.remuxer?.destroy?.();}catch{}
         session.remuxer=null;
@@ -338,7 +361,7 @@
           header=await transcoder.init();
           if(!isCurrent(session))return false;
           compatible=compatibleOutput(header);
-          session.videoTranscode=true;
+          session.videoTranscode=header.info.output.container==='webm'?'VP8/Opus':'H.264/AAC';
         }catch(fallbackError){
           throw new Error(String(remuxFailure.message||remuxFailure)+' | Local video recovery: '+String(fallbackError.message||fallbackError));
         }
@@ -403,7 +426,7 @@
           'Compatible audio is ready. Press Play once to enable sound.'));
       }
       app.el.fileInfo.textContent = source.name + (session.videoTranscode ?
-        ' · Compatible H.264 video / AAC audio (automatic; local FFmpeg)' :
+        (session.videoTranscode==='VP8/Opus'?' · Compatible VP8 video / Opus audio (automatic; local FFmpeg)':' · Compatible H.264 video / AAC audio (automatic; local FFmpeg)') :
         ' · Compatible AAC audio (automatic; local FFmpeg)');
       return true;
     } catch (error) {
