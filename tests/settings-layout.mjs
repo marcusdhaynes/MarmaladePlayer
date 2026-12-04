@@ -1,3 +1,4 @@
+import {revealSetting} from './lib/settings-accordion.mjs';
 import assert from 'node:assert/strict';
 import {createServer} from 'node:http';
 import {readFileSync,mkdirSync} from 'node:fs';
@@ -37,6 +38,7 @@ try{
   // Whole-section interface acceptance: actual theme materials, opt-in
   // accessibility settings, keyboard focus restoration and OS preference.
   await page.locator('#settingsTabVideo').click();
+  await revealSetting(page,'#windowTheme');
   await page.locator('#windowTheme').selectOption('glass');
   // Compare actual computed glass materials across all primary surfaces,
   // including hidden windows (computed styles are available while hidden).
@@ -44,7 +46,9 @@ try{
   const materials=await page.evaluate(ids=>ids.map(id=>{const el=document.getElementById(id),s=getComputedStyle(el);return {id,bg:s.backgroundImage,blur:s.backdropFilter};}),surfaces);
   assert(materials.every(v=>v.bg===materials[0].bg&&v.blur===materials[0].blur),JSON.stringify(materials));
   assert(materials[0].bg.includes('gradient')&&materials[0].blur.includes('blur'));
+  await revealSetting(page,'#reduceTransparency');
   await page.locator('#reduceTransparency').check();
+  await revealSetting(page,'#reduceMotion');
   await page.locator('#reduceMotion').check();
   const accessible=await page.evaluate(()=>{
     const panel=document.getElementById('settingsPanel'),style=getComputedStyle(panel);
@@ -73,8 +77,11 @@ try{
   await page.keyboard.press('Escape');await tooltip.waitFor({state:'hidden'});
   assert.equal(await page.locator('#settingsBtn').getAttribute('title'),'Settings');
   await page.locator('#settingsBtn').click({force:true});
+  await revealSetting(page,'#reduceTransparency');
   await page.locator('#reduceTransparency').uncheck();
+  await revealSetting(page,'#reduceMotion');
   await page.locator('#reduceMotion').uncheck();
+  await revealSetting(page,'#windowTheme');
   await page.locator('#windowTheme').selectOption('classic');
   await page.emulateMedia({reducedMotion:'reduce'});
   await page.waitForFunction(()=>document.documentElement.dataset.reduceMotion==='true');
@@ -100,7 +107,7 @@ try{
       const p=document.getElementById('settingsPanel'),r=p.getBoundingClientRect();
       const vis=[...p.querySelectorAll('.settings-page')].filter(el=>!el.hidden);
       const rows=[...vis[0].querySelectorAll('.settings-row,.settings-action-row')].filter(el=>
-        !el.hidden&&getComputedStyle(el).display!=='none');
+        !el.hidden&&el.getClientRects().length>0&&getComputedStyle(el).display!=='none');
       const positions=rows.map(el=>{const q=el.getBoundingClientRect();return {top:q.top,bottom:q.bottom,left:q.left,right:q.right};});
       return {panel:{top:r.top,left:r.left,right:r.right,bottom:r.bottom,width:r.width,height:r.height},
         viewport:{width:innerWidth,height:innerHeight},visible:vis.map(el=>el.dataset.settingsPage),
@@ -167,8 +174,10 @@ try{
     'Arrow keys cycle settings tabs instead of seeking video');
   await layout('controls');
   if(viewport.width===1366){
+    await revealSetting(page,'#skipInterval');
     await page.locator('#skipInterval').selectOption('30');
     assert.equal(await page.evaluate(()=>localStorage.getItem('marmalade:skip-interval-seconds')),'30');
+    await revealSetting(page,'#controlFadeDelay');
     await page.locator('#controlFadeDelay').selectOption('8');
     assert.equal(await page.evaluate(()=>localStorage.getItem('marmalade:control-fade-seconds')),'8');
   }
@@ -182,11 +191,13 @@ try{
   await layout('party','advanced');
   if(viewport.width===1366){
     const prior=await page.locator('#strictSync').isChecked();
+    await revealSetting(page,'#strictSync');
     await page.locator('#strictSync').click();
     assert.equal(await page.locator('#strictSync').isChecked(),!prior);
     assert.equal(await page.evaluate(()=>localStorage.getItem('marmalade:strict-sync')),String(!prior));
   }
   await page.locator('#settingsTabVideo').click();
+  await revealSetting(page,'#settingsSubtitleShortcut');
   await page.locator('#settingsSubtitleShortcut').click();
   assert.equal(await page.locator('#settingsPanel').isVisible(),false);
   assert.equal(await page.locator('#subtitlePanel').isVisible(),true,

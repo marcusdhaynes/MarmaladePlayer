@@ -93,6 +93,19 @@ const server = createServer((req,res) => {
   } else if (req.url?.startsWith('/sw.js')) {
     res.writeHead(200, {'content-type':'application/javascript'}); res.end('');
   } else {
+    // Unknown asset requests must never receive index.html as JavaScript.
+    if(pathname!=='/'&&pathname!=='/index.html'){
+      if(!/^\/(?:[\w.-]+\/)*[\w.-]+$/.test(pathname)||pathname.split('/').includes('..')){
+        res.writeHead(404);res.end();return;
+      }
+      try{
+        const mime=pathname.endsWith('.js')||pathname.endsWith('.mjs')?'application/javascript':
+          pathname.endsWith('.css')?'text/css':pathname.endsWith('.json')?'application/json':
+          pathname.endsWith('.wasm')?'application/wasm':'application/octet-stream';
+        const data=readFileSync(new URL('..'+pathname,import.meta.url));
+        res.writeHead(200,{'content-type':mime});res.end(data);return;
+      }catch{res.writeHead(404);res.end();return;}
+    }
     res.writeHead(200, {'content-type':'text/html;charset=utf-8'});res.end(html);
   }
 });
@@ -162,7 +175,7 @@ try {
         'User can still override the default filter when needed');
     }
     assert.deepEqual(await page.locator('.stage-quick-actions button').evaluateAll(buttons=>buttons.map(b=>b.id)),
-      ['broadcastToggle','localCopyButton','copyLink'],'Broadcast, Local, Share order');
+      ['broadcastToggle','localCopyButton','copyLink','marmaladeAccount'],'Broadcast, Local, Share, Account order');
     assert.equal(await page.locator('#mediaInfoToggle').count(),1,'Information available via movie title');
     assert.equal(await page.locator('#broadcastToggle').getAttribute('aria-pressed'),'false');
     const order = await page.locator('.theater-bottom button').evaluateAll(buttons=>buttons.map(b=>b.id));

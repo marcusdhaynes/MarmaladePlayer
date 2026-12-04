@@ -1,3 +1,4 @@
+import {revealSetting} from './lib/settings-accordion.mjs';
 import assert from 'node:assert/strict';
 import {createServer} from 'node:http';
 import {readFileSync,mkdtempSync,rmSync} from 'node:fs';
@@ -248,6 +249,7 @@ try{
  await page.evaluate(async()=>{const v=document.querySelector('#player');v.pause();v.currentTime=1;await new Promise(r=>v.addEventListener('seeked',r,{once:true}));});
  await page.locator('#settingsBtn').click({force:true});
  await page.locator('#settingsTabControls').click();
+ await revealSetting(page,'#timelineScenes > summary');
  await page.locator('#timelineScenes > summary').click();
  await page.locator('#sceneNext').click();
  await page.waitForFunction(()=>document.querySelector('#sceneStatus').textContent.includes('estimated')&&Math.abs(document.querySelector('#player').currentTime-4)<.3&&!document.querySelector('#player').seeking,null,{timeout:18000});

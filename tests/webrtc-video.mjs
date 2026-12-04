@@ -82,6 +82,19 @@ const server=createServer((req,res)=>{
   }else if(req.url==='/sw.js'){
     res.writeHead(200,{'content-type':'application/javascript'});res.end('');
   }else{
+    // Unknown asset requests must never receive index.html as JavaScript.
+    if(pathname!=='/'&&pathname!=='/index.html'){
+      if(!/^\/(?:[\w.-]+\/)*[\w.-]+$/.test(pathname)||pathname.split('/').includes('..')){
+        res.writeHead(404);res.end();return;
+      }
+      try{
+        const mime=pathname.endsWith('.js')||pathname.endsWith('.mjs')?'application/javascript':
+          pathname.endsWith('.css')?'text/css':pathname.endsWith('.json')?'application/json':
+          pathname.endsWith('.wasm')?'application/wasm':'application/octet-stream';
+        const data=readFileSync(new URL('..'+pathname,import.meta.url));
+        res.writeHead(200,{'content-type':mime});res.end(data);return;
+      }catch{res.writeHead(404);res.end();return;}
+    }
     res.writeHead(200,{'content-type':'text/html;charset=utf-8'});res.end(html);
   }
 });
