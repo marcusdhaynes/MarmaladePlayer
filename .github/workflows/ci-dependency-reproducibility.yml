@@ -1,0 +1,44 @@
+name: CI Native Dependency Reproducibility
+on:
+  pull_request:
+    branches: [main]
+    paths:
+      - 'desktop/package.json'
+      - 'desktop/package-lock.json'
+      - 'mobile/package.json'
+      - 'mobile/package-lock.json'
+      - '.github/workflows/ci-dependency-reproducibility.yml'
+      - '.github/scripts/ci-npm-reproducibility.sh'
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  npm-lock-candidate:
+    strategy:
+      fail-fast: false
+      matrix:
+        component: [desktop, mobile]
+    runs-on: ubuntu-24.04
+    timeout-minutes: 12
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4
+        with:
+          node-version: '22'
+      - name: Resolve and qualify lockfile in isolated directory
+        env:
+          COMPONENT: ${{ matrix.component }}
+        run: bash .github/scripts/ci-npm-reproducibility.sh "$COMPONENT"
+      - name: Upload candidate lock and measured dependency evidence
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        with:
+          name: npm-lock-evidence-${{ matrix.component }}-${{ github.sha }}-${{ github.run_attempt }}
+          path: ${{ runner.temp }}/npm-qualification-${{ matrix.component }}/evidence/
+          if-no-files-found: error
+          retention-days: 14
+      - name: Require successful dependency vulnerability audit
+        env:
+          COMPONENT: ${{ matrix.component }}
+        run: test "$(cat "$RUNNER_TEMP/npm-qualification-$COMPONENT/evidence/npm-audit-exit.txt")" = 0
