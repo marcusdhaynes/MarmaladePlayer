@@ -10,14 +10,20 @@ on:
         required: false
         type: string
 
-# Prevent a superseded deploy from replacing a newer production release.
+# Never interrupt an active production transfer. Reject stale revisions before publication.
 concurrency:
   group: marmaladeum-dreamhost-main
-  cancel-in-progress: true
+  cancel-in-progress: false
+
+permissions:
+  contents: read
 
 jobs:
   build-and-deploy:
+    # Only main may publish, including explicit rollback dispatches.
+    if: github.ref == 'refs/heads/main'
     runs-on: ubuntu-latest
+    timeout-minutes: 20
     steps:
       - name: Validate requested rollback version
         if: ${{ github.event_name == 'workflow_dispatch' && inputs.rollback_ref != '' }}
@@ -30,7 +36,7 @@ jobs:
             exit 1
           fi
       - name: Check out repo
-        uses: actions/checkout@v4
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4, observed and upstream verified
         with:
           ref: ${{ inputs.rollback_ref || github.sha }}
 
@@ -43,7 +49,7 @@ jobs:
           python scripts/build_icon_assets.py
 
       - name: Set up Node
-        uses: actions/setup-node@v4
+        uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4, observed and upstream verified
         with:
           node-version: 22
 
@@ -84,20 +90,43 @@ jobs:
           git show "$GITHUB_SHA:scripts/stamp-web-release.mjs" > "$RUNNER_TEMP/stamp-web-release.mjs"
           node "$RUNNER_TEMP/stamp-web-release.mjs" stamp "$(git rev-parse HEAD)"
 
+      - name: Reject stale automatic publication
+        if: ${{ inputs.rollback_ref == '' || github.event_name != 'workflow_dispatch' }}
+        env:
+          GH_TOKEN: ${{ github.token }}
+        shell: bash
+        run: bash .github/scripts/ci-publication-guard.sh
+
       # Same deploy mechanism as somniel.com (Oct 31, 2026): rsync over SSH
       # using a dedicated deploy key (DREAMHOST_SSH_KEY secret). Password-based
       # SSH hung on DreamHost's side, and FTP-Deploy-Action never supported SFTP.
       - name: Deploy to DreamHost over SSH (rsync + deploy key)
         env:
           SSH_KEY: ${{ secrets.DREAMHOST_SSH_KEY }}
+          TRUSTED_KNOWN_HOSTS: ${{ secrets.DREAMHOST_SSH_KNOWN_HOSTS }}
+          DEPLOY_HOST: ${{ secrets.DREAMHOST_SFTP_HOST }}
+          DEPLOY_USER: ${{ secrets.DREAMHOST_SFTP_USER }}
         run: |
-          mkdir -p ~/.ssh
-          printf '%s\n' "$SSH_KEY" > ~/.ssh/deploy_key
-          chmod 600 ~/.ssh/deploy_key
-          rsync -avz --delete --exclude='.dh-diag' --exclude='.git/' \
-            -e "ssh -i ~/.ssh/deploy_key -p 22 -o StrictHostKeyChecking=no -o UserKnownHostsFile=/dev/null" \
-            ./ \
-            "${{ secrets.DREAMHOST_SFTP_USER }}@${{ secrets.DREAMHOST_SFTP_HOST }}:/home/marcusdhaynes/marmaladeum.com/"
+          set -euo pipefail
+          # The trust anchor must be independently provided by the account owner.
+          # Never accept a key discovered from an untrusted connection.
+          if [[ -z "$TRUSTED_KNOWN_HOSTS" || -z "$SSH_KEY" || -z "$DEPLOY_HOST" || -z "$DEPLOY_USER" ]]; then
+            echo 'Missing trusted DreamHost host-key record or deployment credential; refusing production transfer' >&2
+            exit 1
+          fi
+          [[ "$DEPLOY_HOST" =~ ^[A-Za-z0-9.-]+$ && "$DEPLOY_USER" =~ ^[A-Za-z0-9._-]+$ ]]
+          ssh_dir="$(mktemp -d)"
+          trap 'rm -rf -- "$ssh_dir"' EXIT
+          chmod 700 "$ssh_dir"
+          printf '%s\n' "$SSH_KEY" > "$ssh_dir/deploy_key"
+          printf '%s\n' "$TRUSTED_KNOWN_HOSTS" > "$ssh_dir/known_hosts"
+          chmod 600 "$ssh_dir/deploy_key" "$ssh_dir/known_hosts"
+          ssh-keygen -F "$DEPLOY_HOST" -f "$ssh_dir/known_hosts" >/dev/null
+          ssh_options="-i $ssh_dir/deploy_key -p 22 -o BatchMode=yes -o ConnectTimeout=15 -o ServerAliveInterval=10 -o ServerAliveCountMax=3 -o StrictHostKeyChecking=yes -o UserKnownHostsFile=$ssh_dir/known_hosts -o GlobalKnownHostsFile=/dev/null -o IdentitiesOnly=yes"
+          timeout --kill-after=5s 60s ssh $ssh_options "$DEPLOY_USER@$DEPLOY_HOST" 'test -d /home/marcusdhaynes/marmaladeum.com'
+          timeout --kill-after=10s 300s rsync -avz --delete --exclude='.dh-diag' --exclude='.git/' \
+            -e "ssh $ssh_options" \
+            ./ "$DEPLOY_USER@$DEPLOY_HOST:/home/marcusdhaynes/marmaladeum.com/"
 
       - name: Verify live production identity and asset bytes
         run: node "$RUNNER_TEMP/stamp-web-release.mjs" verify https://marmaladeum.com/

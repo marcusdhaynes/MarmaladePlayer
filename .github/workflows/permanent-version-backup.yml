@@ -18,11 +18,11 @@ jobs:
     timeout-minutes: 20
     steps:
       - name: Checkout complete Git history and tags
-        uses: actions/checkout@v4
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4, observed and upstream verified
         with:
           fetch-depth: 0
           fetch-tags: true
-      - uses: actions/setup-node@v4
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4, observed and upstream verified
         with:
           node-version: 22
       - name: Prepare version-identical web runtime
@@ -61,6 +61,7 @@ jobs:
           echo "tag=marmalade-backup-${SHORT}" >> "$GITHUB_OUTPUT"
           echo "out=$OUT" >> "$GITHUB_OUTPUT"
       - name: Store recoverable, non-expiring release assets on GitHub
+        if: github.ref == 'refs/heads/main'
         env:
           GH_TOKEN: ${{ github.token }}
           TAG: ${{ steps.backup.outputs.tag }}
@@ -68,13 +69,4 @@ jobs:
         shell: bash
         run: |
           set -euo pipefail
-          SHORT="${GITHUB_SHA:0:12}"
-          if ! gh release view "$TAG" >/dev/null 2>&1; then
-            gh release create "$TAG" \
-              --target "$GITHUB_SHA" \
-              --title "Marmaladeum Version Backup ${SHORT}" \
-              --notes "Permanent rollback snapshot of commit $GITHUB_SHA. Web tarball includes deployable web files and the installed pinned decoder; Git bundle retains complete reachable Git history and all preceding source versions. Native artifacts are attached by successful native workflows. Use the SHA256SUMS asset to verify downloads. Debug/mobile builds are not production-signed." \
-              --prerelease || gh release view "$TAG" >/dev/null
-          fi
-          gh release upload "$TAG" "$OUT"/*.tar.gz "$OUT"/*.bundle "$OUT"/SHA256SUMS-*.txt --clobber
-          gh release view "$TAG" --json tagName,assets,url
+          node .github/scripts/ci-release-assets.mjs "$TAG" "$OUT"/*.tar.gz "$OUT"/*.bundle "$OUT"/SHA256SUMS-*.txt

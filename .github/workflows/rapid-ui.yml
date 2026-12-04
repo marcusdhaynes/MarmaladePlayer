@@ -17,6 +17,8 @@ on:
       - mobile/scripts/patch-native.mjs
       - tests/thumbnail-timing.mjs
       - .github/workflows/rapid-ui.yml
+      - .github/scripts/ci-linux-deps.sh
+      - .github/scripts/ci-network-retry.sh
   workflow_dispatch:
 permissions:
   contents: read
@@ -25,12 +27,13 @@ jobs:
     runs-on: ubuntu-22.04
     timeout-minutes: 15
     steps:
-      - uses: actions/checkout@v4
-      - uses: actions/setup-node@v4
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4, observed and upstream verified
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4, observed and upstream verified
         with:
           node-version: '22'
       - run: npm install --no-save --no-package-lock playwright@1.56.1
-      - run: npx playwright install --with-deps chromium
+      - run: bash .github/scripts/ci-linux-deps.sh browsers chromium
+        id: browser_setup
       - name: Validate shared scripts
         run: |
           node --check rapid-controls.js
@@ -45,16 +48,16 @@ jobs:
       - run: node tests/rapid-ui.mjs
       - run: node tests/pip-controls.mjs
         id: pip
-        if: ${{ !cancelled() }}
+        if: ${{ !cancelled() && steps.browser_setup.outcome == 'success' }}
       - name: Install FFmpeg for thumbnail test
         id: ffmpeg
         if: ${{ !cancelled() }}
-        run: sudo apt-get update -qq && sudo apt-get install -y -qq ffmpeg
+        run: bash .github/scripts/ci-linux-deps.sh packages ffmpeg
       - run: node tests/thumbnail-timing.mjs
         if: ${{ !cancelled() && steps.ffmpeg.outcome == 'success' }}
       - name: Preserve visual screenshots
         if: always()
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4, observed and upstream verified
         with:
           name: marmalade-rapid-ux-screenshots
           path: test-artifacts/rapid-ui

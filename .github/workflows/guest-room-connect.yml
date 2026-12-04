@@ -8,6 +8,8 @@ on:
       - 'relay-config.json'
       - 'tests/guest-room-connect.mjs'
       - '.github/workflows/guest-room-connect.yml'
+      - '.github/scripts/ci-linux-deps.sh'
+      - '.github/scripts/ci-network-retry.sh'
   pull_request:
     paths:
       - 'index.html'
@@ -15,20 +17,22 @@ on:
       - 'relay-config.json'
       - 'tests/guest-room-connect.mjs'
       - '.github/workflows/guest-room-connect.yml'
+      - '.github/scripts/ci-linux-deps.sh'
+      - '.github/scripts/ci-network-retry.sh'
   workflow_dispatch:
 permissions:
   contents: read
 jobs:
   host-and-guest:
     runs-on: ubuntu-22.04
-    timeout-minutes: 8
+    timeout-minutes: 15
     steps:
-      - uses: actions/checkout@v4
-      - uses: actions/setup-node@v4
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4, observed and upstream verified
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4, observed and upstream verified
         with:
           node-version: '22'
       - name: Install test browser
         run: npm install --no-save --no-package-lock playwright@1.56.1
-      - run: npx playwright install --with-deps chromium
+      - run: bash .github/scripts/ci-linux-deps.sh browsers chromium
       - name: Connect a host and a guest through the static app
         run: node tests/guest-room-connect.mjs

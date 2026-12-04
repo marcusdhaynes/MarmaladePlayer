@@ -1,0 +1,45 @@
+name: CI Linux Native Build Benchmark
+on:
+  push:
+    branches: ['ci/round-*-staging']
+    paths:
+      - '.github/workflows/ci-native-build-benchmark.yml'
+      - '.github/scripts/ci-native-build-benchmark.sh'
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  linux-native:
+    runs-on: ubuntu-22.04
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4, observed and upstream verified
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4, observed and upstream verified
+        with:
+          node-version: '22'
+      - uses: dtolnay/rust-toolchain@39008827e6b4319a349e9a42dfc90579dd25f1ca # stable, resolved upstream
+      - name: Install existing signed Linux build dependencies
+        run: |
+          set -euo pipefail
+          timeout 120s sudo apt-get update -o APT::Update::Error-Mode=any
+          timeout 240s sudo apt-get install -y libwebkit2gtk-4.1-dev libayatana-appindicator3-dev librsvg2-dev libssl-dev patchelf
+      - name: Measure identical cold and warm native builds and packaging
+        run: bash .github/scripts/ci-native-build-benchmark.sh
+      - name: Retain measurements and candidate lock evidence
+        if: ${{ !cancelled() }}
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4, observed and upstream verified
+        with:
+          name: linux-native-build-benchmark-${{ github.run_id }}-${{ github.run_attempt }}
+          path: ${{ runner.temp }}/native-build-benchmark/evidence/
+          if-no-files-found: warn
+          retention-days: 14
+      - name: Retain actual successful warm installer for independent integrity verification
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4, observed and upstream verified
+        with:
+          name: linux-native-benchmark-installer-${{ github.run_id }}-${{ github.run_attempt }}
+          path: ${{ runner.temp }}/native-build-benchmark/package/*.AppImage
+          if-no-files-found: error
+          retention-days: 1
+          compression-level: 0

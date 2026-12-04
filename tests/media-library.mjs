@@ -52,6 +52,9 @@ try{
   assert.equal(await page.locator('#mediaLibraryPanel').isVisible(),false,
     'Media library is disabled by default');
   await page.locator('#settingsBtn').click();
+  await page.locator('#settingsTabVideo').click();
+  const libraryGames=page.locator('.settings-group > summary').filter({hasText:'Library & Games'});
+  if(!await libraryGames.evaluate(el=>el.parentElement.open))await libraryGames.click();
   await page.locator('#mlVisibilityToggle').check();
   assert.equal(await page.locator('#mediaLibraryPanel').isVisible(),true);
   assert.equal(await page.locator('#mediaInfoPanel').isVisible(),true);

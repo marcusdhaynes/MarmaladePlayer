@@ -70,7 +70,7 @@ async function openHost(page, origin) {
   await page.waitForFunction(() => typeof Peer === 'function', null, {timeout: 20000});
   await page.locator('#settingsBtn').click();
   await page.locator('#settingsTabParty').click();
-  await page.locator('#rapidCreateRoom').click();
+  await page.locator('#rapidRoleHost').click();
   try {
     await page.waitForFunction(() => document.querySelector('#connectionText')?.textContent === 'Room is ready', null, {timeout: 35000});
   } catch (error) {

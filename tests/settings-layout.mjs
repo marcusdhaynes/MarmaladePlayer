@@ -37,6 +37,9 @@ try{
   // Whole-section interface acceptance: actual theme materials, opt-in
   // accessibility settings, keyboard focus restoration and OS preference.
   await page.locator('#settingsTabVideo').click();
+  const appearance = page.locator('.settings-group > summary').filter({hasText:'Appearance & Accessibility'});
+  assert.equal(await appearance.evaluate(el=>el.parentElement.open),false,'Appearance accordion starts collapsed');
+  await appearance.click();
   await page.locator('#windowTheme').selectOption('glass');
   // Compare actual computed glass materials across all primary surfaces,
   // including hidden windows (computed styles are available while hidden).
@@ -73,6 +76,8 @@ try{
   await page.keyboard.press('Escape');await tooltip.waitFor({state:'hidden'});
   assert.equal(await page.locator('#settingsBtn').getAttribute('title'),'Settings');
   await page.locator('#settingsBtn').click({force:true});
+  assert.equal(await appearance.evaluate(el=>el.parentElement.open),false,'Appearance accordion resets when Settings closes');
+  await appearance.click();
   await page.locator('#reduceTransparency').uncheck();
   await page.locator('#reduceMotion').uncheck();
   await page.locator('#windowTheme').selectOption('classic');
@@ -99,9 +104,23 @@ try{
     const boxes=await page.evaluate(()=>{
       const p=document.getElementById('settingsPanel'),r=p.getBoundingClientRect();
       const vis=[...p.querySelectorAll('.settings-page')].filter(el=>!el.hidden);
-      const rows=[...vis[0].querySelectorAll('.settings-row,.settings-action-row')].filter(el=>
-        !el.hidden&&getComputedStyle(el).display!=='none');
-      const positions=rows.map(el=>{const q=el.getBoundingClientRect();return {top:q.top,bottom:q.bottom,left:q.left,right:q.right};});
+      // Closed accordion descendants have no layout boxes; measure only visible rows.
+      // Also include the visible accordion summaries in DOM order.
+      const visibleItems=[...vis[0].querySelectorAll('.settings-group > summary,.settings-row,.settings-action-row')]
+        .filter(el=>{
+        // Chromium can expose rectangles of closed-details contents even
+        // when those contents are not painted. Walk every ancestor explicitly.
+        for(let node=el;node&&node!==vis[0];node=node.parentElement){
+          const style=getComputedStyle(node);
+          if(node.hidden||style.display==='none'||style.visibility==='hidden'||style.contentVisibility==='hidden')return false;
+          if(node.tagName==='DETAILS'&&!node.open&&node!==el){
+            const summary=node.querySelector(':scope > summary');
+            if(!summary?.contains(el))return false;
+          }
+        }
+        return el.getClientRects().length>0;
+      });
+      const positions=visibleItems.flatMap((el,i)=>{const q=el.getBoundingClientRect();return q.width>0&&q.height>0?[{i,label:el.id||el.textContent.trim().slice(0,80),top:q.top,bottom:q.bottom,left:q.left,right:q.right,ancestors:visibleItems.flatMap((parent,j)=>parent!==el&&parent.contains(el)?[j]:[])}]:[];});
       return {panel:{top:r.top,left:r.left,right:r.right,bottom:r.bottom,width:r.width,height:r.height},
         viewport:{width:innerWidth,height:innerHeight},visible:vis.map(el=>el.dataset.settingsPage),
         positions,scrollHeight:p.scrollHeight,clientHeight:p.clientHeight,
@@ -128,9 +147,12 @@ try{
     assert.deepEqual(boxes.visible,[which]);
     assert.equal(boxes.tabCount,3);
     assert(boxes.background.includes('linear-gradient'),'Dark Marmalade glass gradient retained');
-    for(let j=1;j<positions.length;j++){
-      assert(positions[j].top>=positions[j-1].bottom-1,
-        'Settings rows must never overlap: '+which+' '+j);
+    for(let i=0;i<positions.length;i++)for(let j=i+1;j<positions.length;j++){
+      const a=positions[i],b=positions[j];
+      if(a.ancestors.includes(b.i)||b.ancestors.includes(a.i))continue;
+      const x=Math.min(a.right,b.right)-Math.max(a.left,b.left);
+      const y=Math.min(a.bottom,b.bottom)-Math.max(a.top,b.top);
+      assert(x<=1||y<=1,'Settings rows must never overlap: '+which+' '+JSON.stringify({a,b,x,y}));
     }
     const filename='settings-'+viewport.width+'x'+viewport.height+'-'+which+(variant?'-'+variant:'')+'.png';
     await page.screenshot({path:resolve(capture,filename),animations:'disabled'});
@@ -143,7 +165,9 @@ try{
   await page.waitForFunction(()=>document.querySelector('#mlVisibilityToggle')&&document.querySelector('#gamesVisibilityToggle'));
   assert.deepEqual(await page.locator('#settingsCategoryJump option').evaluateAll(options=>options.slice(1).map(o=>o.value)),Object.keys(jumpTargets));
   for(const [category,id] of Object.entries(jumpTargets)){
-    await page.locator('#settingsCategoryJump').selectOption(category);
+    // The old dropdown is intentionally hidden; verify its still-supported routing API.
+    assert.equal(await page.locator('#settingsCategoryJump').isVisible(),false);
+    assert.equal(await page.evaluate(key=>window.MarmaladeSettingsLayout.jumpCategory(key),category),true);
     await page.waitForFunction(id=>{const target=document.getElementById(id),active=document.activeElement;return active===target||(target.disabled&&active?.dataset.categoryFocus===id);},id);
     assert.equal(await page.locator('#'+id).isVisible(),true,category+' target is visible');
     assert.equal(await page.locator('#'+id).count(),1,category+' target remains unique');
@@ -167,12 +191,16 @@ try{
     'Arrow keys cycle settings tabs instead of seeking video');
   await layout('controls');
   if(viewport.width===1366){
+    const playback=page.locator('.settings-group > summary').filter({hasText:'Playback Controls'});
+    if(!await playback.evaluate(el=>el.parentElement.open))await playback.click();
     await page.locator('#skipInterval').selectOption('30');
     assert.equal(await page.evaluate(()=>localStorage.getItem('marmalade:skip-interval-seconds')),'30');
     await page.locator('#controlFadeDelay').selectOption('8');
     assert.equal(await page.evaluate(()=>localStorage.getItem('marmalade:control-fade-seconds')),'8');
   }
   await layout('party');
+  const streaming=page.locator('.settings-group > summary').filter({hasText:'Streaming & Synchronization'});
+  if(!await streaming.evaluate(el=>el.parentElement.open))await streaming.click();
   const activeHost=await page.evaluate(()=>window.MarmaladeAddonBridge.state.role==='host');
   assert.equal(await page.locator('#hostMatchRow').isVisible(),activeHost,
     'Host-only Match timing must follow the current role');
@@ -187,6 +215,8 @@ try{
     assert.equal(await page.evaluate(()=>localStorage.getItem('marmalade:strict-sync')),String(!prior));
   }
   await page.locator('#settingsTabVideo').click();
+  const subtitles=page.locator('.settings-group > summary').filter({hasText:/^Subtitles$/});
+  if(!await subtitles.evaluate(el=>el.parentElement.open))await subtitles.click();
   await page.locator('#settingsSubtitleShortcut').click();
   assert.equal(await page.locator('#settingsPanel').isVisible(),false);
   assert.equal(await page.locator('#subtitlePanel').isVisible(),true,
@@ -251,14 +281,16 @@ try{
       party:{'stability-mode':'smooth'},buffering:{'peer-assist':'false'},
       library:{'media-library:visible':'true','media-library:auto-posters':'false','media-library:poster-columns':'7','media-library:list':'true'},
       controls:{'control-fade-seconds':'8','tap-video-playback':'false'},
-      appearance:{'background-theme':'cosmic02','cosmic-background':'false','reduce-transparency':'true','reduce-motion':'true'}
+      appearance:{'background-theme':'cosmic02','cosmic-background':'false','reduce-transparency':'true','reduce-motion':'true'},
+      privacy:{'resume-playback':'false','guest-rejoin-minutes':'15'},
+      performance:{'show-player-status':'true','show-player-rotate':'true','show-player-fps':'true','show-player-buffer':'true'}
     };
     const storageKey=k=>k==='marmalade-subtitle-style-v1'?k:'marmalade:'+k;
     const groups=Object.fromEntries(fixtures.map(([category,key,value])=>
       [category,Object.fromEntries(Object.entries({[key]:value,...extras[category]}).map(([k,v])=>[storageKey(k),v]))]));
     const preferences=Object.assign({},...Object.values(groups));
     const keys=Object.keys(preferences);
-    assert.equal(keys.length,40,'Explicit fixture for each portable preference');
+    assert.equal(keys.length,46,'Explicit fixture for each portable preference');
     // Guard against schema drift: a new portable setting must get a fixture.
     const schemaSource=readFileSync(resolve(root,'settings-layout.js'),'utf8');
     const schemaText=schemaSource.slice(schemaSource.indexOf(' const schema={'),schemaSource.indexOf(' const validators='));

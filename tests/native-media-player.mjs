@@ -31,7 +31,7 @@ const app=createServer((req,res)=>{
   try{
     const content=readFileSync(full);
     const mime={
-      '.js':'application/javascript','.html':'text/html','.css':'text/css',
+      '.js':'application/javascript','.mjs':'application/javascript','.json':'application/json','.wasm':'application/wasm','.html':'text/html','.css':'text/css',
       '.svg':'image/svg+xml','.webmanifest':'application/manifest+json'
     };
     res.writeHead(200,{'content-type':mime[extname(full)]||'application/octet-stream','cache-control':'no-store'});
@@ -76,6 +76,10 @@ try{
   const page=await browser.newPage();
   const errors=[],mediaRequests=[];
   page.on('pageerror',error=>errors.push(String(error)));
+  page.on('response',response=>{
+    const u=new URL(response.url());
+    if(u.hostname==='127.0.0.1'&&/\.(?:m?js)$/.test(u.pathname)&&(!response.ok()||!/(?:java|ecma)script/i.test(response.headers()['content-type']||'')))errors.push('Local script response '+response.status()+' '+u.pathname+' '+(response.headers()['content-type']||''));
+  });
   page.on('requestfailed',request=>{if(request.url().includes(':18761/'))mediaRequests.push({failed:request.failure()?.errorText});});
   page.on('response',response=>{if(response.url().includes(':18761/'))mediaRequests.push({status:response.status()});});
   await page.route('**/peerjs@*/**',route=>route.fulfill({
@@ -104,6 +108,9 @@ try{
   const imported=await page.evaluate(()=>window.MarmaladeMediaLibrary.syncFromNative());
   assert.equal(imported.count,1,'Granted native catalog is available through the optional bridge');
   await page.locator('#settingsBtn').click();
+  await page.locator('#settingsTabVideo').click();
+  const libraryGames=page.locator('.settings-group > summary').filter({hasText:'Library & Games'});
+  if(!await libraryGames.evaluate(el=>el.parentElement.open))await libraryGames.click();
   await page.locator('#mlVisibilityToggle').check();
   await page.locator('#closeSettingsPanel').click();
   await page.waitForFunction(()=>window.MarmaladeMediaLibrary.getLibraries().some(

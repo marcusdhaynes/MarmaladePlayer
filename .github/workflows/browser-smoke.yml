@@ -12,8 +12,8 @@ jobs:
     runs-on: ubuntu-22.04
     timeout-minutes: 15
     steps:
-      - uses: actions/checkout@v4
-      - uses: actions/setup-node@v4
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4, observed and upstream verified
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4, observed and upstream verified
         with:
           node-version: '22'
       - name: Validate library JavaScript syntax before browser setup
@@ -21,9 +21,12 @@ jobs:
           node --check media-library.js
           node --check tests/media-library.mjs
       - run: npm install --no-save --no-package-lock playwright@1.56.1
-      - run: npx playwright install --with-deps chromium firefox
+      - name: Install browser and signed system dependencies with bounded network waits
+        id: browser_setup
+        run: bash .github/scripts/ci-linux-deps.sh browsers chromium firefox
       - name: Prepare local-video verification fixture encoder
-        run: sudo apt-get update -qq && sudo apt-get install -y -qq ffmpeg
+        id: fixture_encoder
+        run: bash .github/scripts/ci-linux-deps.sh packages ffmpeg
       - name: Verify fixed duration and caption seek regressions
         run: node tests/media-timeline-regression.mjs
       - run: node tests/browser-smoke.mjs
@@ -40,5 +43,5 @@ jobs:
       - name: Verify Minternet-style native library video uses normal playback controls
         run: node tests/native-media-player.mjs
       - name: Verify non-black WebRTC frames in Chromium and Firefox
-        if: ${{ !cancelled() }}
+        if: ${{ !cancelled() && steps.browser_setup.outcome == 'success' && steps.fixture_encoder.outcome == 'success' }}
         run: node tests/webrtc-video.mjs

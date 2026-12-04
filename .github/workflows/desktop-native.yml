@@ -1,7 +1,7 @@
 name: MarmaladePlayer Desktop Windows macOS Linux
 on:
   push:
-    branches: [main]
+    branches: [main, ci/completion-register]
     paths:
       - 'desktop/**'
       # Shared runtime changes must rebuild native packages, even when index.html is unchanged.
@@ -45,23 +45,25 @@ jobs:
     runs-on: ${{ matrix.os }}
     timeout-minutes: 65
     steps:
-      - uses: actions/checkout@v4
-      - uses: dtolnay/rust-toolchain@stable
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4, observed and upstream verified
+        with:
+          persist-credentials: false
+      - uses: dtolnay/rust-toolchain@39008827e6b4319a349e9a42dfc90579dd25f1ca # stable, resolved upstream
       - name: Normalize shared app icons before packaging
         run: |
           python -m pip install --quiet pillow
           python scripts/build_icon_assets.py
-      - uses: actions/setup-node@v4
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4, observed and upstream verified
         with:
           node-version: '22'
-      - uses: Swatinem/rust-cache@v2
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2, resolved upstream
         with:
           workspaces: desktop/src-tauri -> target
       - name: Install Linux desktop dependencies
         if: runner.os == 'Linux'
         run: |
-          sudo apt-get update
-          sudo apt-get install -y libwebkit2gtk-4.1-dev libayatana-appindicator3-dev librsvg2-dev libssl-dev patchelf
+          timeout 120s sudo apt-get update -o APT::Update::Error-Mode=any
+          timeout 240s sudo apt-get install -y libwebkit2gtk-4.1-dev libayatana-appindicator3-dev librsvg2-dev libssl-dev patchelf
       - name: Install local Tauri CLI
         working-directory: desktop
         run: npm install --no-fund --no-audit
@@ -77,7 +79,7 @@ jobs:
       - name: Package native app
         working-directory: desktop
         run: npx tauri build --bundles ${{ matrix.bundle }}
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4, observed and upstream verified
         with:
           name: MarmaladePlayer-${{ matrix.label }}
           path: |
@@ -89,6 +91,7 @@ jobs:
       # Actions artifacts expire; the successful installer is also preserved
       # permanently on the commit-specific GitHub Release for true rollback.
       - name: Save native desktop installer to permanent GitHub version backup
+        if: github.ref == 'refs/heads/main'
         shell: bash
         env:
           GH_TOKEN: ${{ github.token }}
@@ -96,12 +99,6 @@ jobs:
           set -euo pipefail
           SHORT="${GITHUB_SHA:0:12}"
           TAG="marmalade-backup-${SHORT}"
-          if ! gh release view "$TAG" >/dev/null 2>&1; then
-            gh release create "$TAG" --target "$GITHUB_SHA" \
-              --title "Marmaladeum Version Backup ${SHORT}" \
-              --notes "Commit-pinned version backup. Successful platform packages are attached separately." \
-              --prerelease || gh release view "$TAG" >/dev/null
-          fi
           case "${{ matrix.bundle }}" in
             nsis) FILES=(desktop/src-tauri/target/release/bundle/nsis/*.exe); EXT="exe";;
             dmg) FILES=(desktop/src-tauri/target/release/bundle/dmg/*.dmg); EXT="dmg";;
@@ -110,4 +107,4 @@ jobs:
           esac
           test -s "${FILES[0]}"
           cp "${FILES[0]}" "Marmaladeum-${{ matrix.label }}-${SHORT}.${EXT}"
-          gh release upload "$TAG" "Marmaladeum-${{ matrix.label }}-${SHORT}.${EXT}" --clobber
+          node .github/scripts/ci-release-assets.mjs "$TAG" "Marmaladeum-${{ matrix.label }}-${SHORT}.${EXT}"

@@ -1,22 +1,25 @@
 import {chromium} from 'playwright';
+import assert from 'node:assert/strict';
 const urls=[
   'https://marcusdhaynes.github.io/MarmaladePlayer/',
-  'https://marcusdhaynes.github.io/marmaladeplayer/'
+  'https://marcusdhaynes.github.io/marmaladeplayer/',
+  'https://marmaladeum.com/'
 ];
 const browser=await chromium.launch({headless:true,args:['--no-sandbox']});
+const failures=[];
 try{
   for(const url of urls){
     const page=await browser.newPage({viewport:{width:1280,height:800}});
     const errors=[];
+    try {
     page.on('pageerror',e=>errors.push(String(e)));
     page.on('console',m=>{if(m.type()==='error')errors.push('console: '+m.text());});
     page.on('response',r=>{if(/watch-sync-subtitles|subtitle-search|\/index.html/.test(r.url()))
       console.log('RESOURCE',r.status(),r.url());});
-    let response;
-    try{response=await page.goto(url,{waitUntil:'domcontentloaded',timeout:30000});}
-    catch(e){console.log('NAV ERROR',url,e.message);await page.close();continue;}
+    const response=await page.goto(url,{waitUntil:'domcontentloaded',timeout:30000});
+    assert(response?.ok(),'Navigation did not return success');
     console.log('NAV',url,{status:response?.status(),landed:page.url(),title:await page.title()});
-    await page.waitForTimeout(2000);
+    await page.waitForFunction(()=>!!window.MarmaladeAddonBridge&&!!window.MarmaladeSubtitleFinder&&!!window.MarmaladeSubtitleClock,{},{timeout:15000});
     const initial=await page.evaluate(()=>({
       stage:!!document.getElementById('dropZone'),buttons:document.querySelectorAll('#subtitlesBtn').length,
       studio:!!document.querySelector('.subtitle-studio'),search:!!document.getElementById('subFindTab'),
@@ -27,6 +30,7 @@ try{
       sw:navigator.serviceWorker?.controller?.scriptURL
     }));
     console.log('INITIAL',url,JSON.stringify(initial));
+    assert(initial.stage&&initial.buttons===1&&initial.studio&&initial.search&&initial.appearance,'Missing live subtitle controls: '+JSON.stringify(initial));
     if(initial.buttons){
       // The theater toolbar is intentionally not interactive until media exists.
       // Expose it exactly like the existing functional browser smoke test.
@@ -42,7 +46,7 @@ try{
         };
       })));
       await button.click();
-      await page.waitForTimeout(200);
+      await page.waitForFunction(()=>{const p=document.querySelector('#subtitlePanel');return p&&!p.hidden&&getComputedStyle(p).display!=='none';},null,{timeout:5000});
       console.log('CLICK',url,JSON.stringify(await page.evaluate(()=>{
         const panel=document.querySelector('#subtitlePanel');
         return {hidden:panel.hidden,text:panel.innerText.slice(0,800),
@@ -53,12 +57,16 @@ try{
     }
     if(initial.buttons){
       await page.locator('#subStyleTab').click();
+      await page.waitForFunction(()=>{const v=document.querySelector('#subStyleView');return v&&v.offsetParent!==null&&document.querySelectorAll('[data-sub-position]').length>0;},null,{timeout:5000});
       console.log('STYLE VISIBLE',url,JSON.stringify(await page.evaluate(()=>({
         styleVisible:!!document.querySelector('#subStyleView')?.offsetParent,
         positionCount:document.querySelectorAll('[data-sub-position]').length
       }))));
     }
     console.log('ERRORS',url,JSON.stringify(errors).slice(0,1500));
-    await page.close();
+    console.log('PASS live subtitle panel and appearance controls',url);
+    } catch(error){failures.push(url+': '+error.message);console.log('LIVE DIAGNOSTIC FAILED',url,error.message);}
+    finally{await page.close();}
   }
 }finally{await browser.close();}
+assert.equal(failures.length,0,failures.join('\n'));
