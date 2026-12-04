@@ -1,7 +1,7 @@
 name: Live Public Room Discovery
 on:
   push:
-    branches: [main]
+    branches: [main, ci/completion-register]
     paths:
       - 'index.html'
       - 'tests/live-room-discovery.mjs'
@@ -19,5 +19,5 @@ jobs:
         with:
           node-version: '22'
       - run: npm install --no-save --no-package-lock playwright@1.56.1
-      - run: npx playwright install --with-deps chromium
+      - run: bash .github/scripts/ci-linux-deps.sh browsers chromium
       - run: node tests/live-room-discovery.mjs

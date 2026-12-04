@@ -1,7 +1,7 @@
 name: MarmaladePlayer Desktop Windows macOS Linux
 on:
   push:
-    branches: [main]
+    branches: [main, ci/completion-register]
     paths:
       - 'desktop/**'
       # Shared runtime changes must rebuild native packages, even when index.html is unchanged.
@@ -46,7 +46,9 @@ jobs:
     timeout-minutes: 65
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4, observed and upstream verified
-      - uses: dtolnay/rust-toolchain@stable
+        with:
+          persist-credentials: false
+      - uses: dtolnay/rust-toolchain@39008827e6b4319a349e9a42dfc90579dd25f1ca # stable, resolved upstream
       - name: Normalize shared app icons before packaging
         run: |
           python -m pip install --quiet pillow
@@ -54,14 +56,14 @@ jobs:
       - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4, observed and upstream verified
         with:
           node-version: '22'
-      - uses: Swatinem/rust-cache@v2
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2, resolved upstream
         with:
           workspaces: desktop/src-tauri -> target
       - name: Install Linux desktop dependencies
         if: runner.os == 'Linux'
         run: |
-          sudo apt-get update
-          sudo apt-get install -y libwebkit2gtk-4.1-dev libayatana-appindicator3-dev librsvg2-dev libssl-dev patchelf
+          timeout 120s sudo apt-get update -o APT::Update::Error-Mode=any
+          timeout 240s sudo apt-get install -y libwebkit2gtk-4.1-dev libayatana-appindicator3-dev librsvg2-dev libssl-dev patchelf
       - name: Install local Tauri CLI
         working-directory: desktop
         run: npm install --no-fund --no-audit
