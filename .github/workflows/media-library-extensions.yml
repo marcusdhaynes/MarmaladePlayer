@@ -1,6 +1,16 @@
 name: Marmalade Library Extensions
 on:
   push:
+    branches: [main, 'ci/round-*-staging']
+    paths:
+      - 'extension/**'
+      - 'scripts/build-media-extensions.mjs'
+      - 'tests/extension-catalog.mjs'
+      - 'tests/extension-bridge.mjs'
+      - '.github/workflows/media-library-extensions.yml'
+      - '.github/scripts/ci-extension-verify.py'
+      - '.github/scripts/ci-publication-guard.sh'
+  pull_request:
     branches: [main]
     paths:
       - 'extension/**'
@@ -8,15 +18,19 @@ on:
       - 'tests/extension-catalog.mjs'
       - 'tests/extension-bridge.mjs'
       - '.github/workflows/media-library-extensions.yml'
+      - '.github/scripts/ci-extension-verify.py'
+      - '.github/scripts/ci-publication-guard.sh'
   workflow_dispatch:
 permissions:
-  contents: write
+  contents: read
 jobs:
   package:
     runs-on: ubuntu-22.04
     timeout-minutes: 12
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4, observed and upstream verified
+        with:
+          persist-credentials: false
       - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4, observed and upstream verified
         with:
           node-version: '22'
@@ -29,7 +43,7 @@ jobs:
           node --check extension/lib/catalog.mjs
           node tests/extension-catalog.mjs
           node tests/extension-bridge.mjs
-      - name: Build seven browser targets with five files each
+      - name: Build eight browser targets with five files each
         run: |
           node scripts/build-media-extensions.mjs
           mkdir -p dist/extension-packages
@@ -55,11 +69,43 @@ jobs:
           printf '%s\n' 'Minternet: select THIS OUTER ZIP from Extensions > Minternet > Import. Its manifest.json and runtime files are at the ZIP root for compatibility with older importers. The browser-specific ZIPs remain inside browser-packages/. File permissions still follow browser/OS rules.' > dist/universal-direct-import/DIRECT-IMPORT.txt
           (cd dist/universal-direct-import && zip -q -r ../extension-packages/marmalade-library-universal-direct-import.zip manifest.json background.js content.js library.html library.js DIRECT-IMPORT.txt browser-packages)
           python3 -c "import zipfile,json; p='dist/extension-packages/marmalade-library-universal-direct-import.zip'; z=zipfile.ZipFile(p); assert z.testzip() is None; assert json.loads(z.read('manifest.json'))['manifest_version']==3; assert len([x for x in z.namelist() if x.endswith('.zip')])==8; print('PASS: outer ZIP imports directly and includes eight nested browser packages')"
+      - name: Verify exact package inventory and produce checksums
+        run: python3 .github/scripts/ci-extension-verify.py dist/extension-packages dist/extension-checksums.txt
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4, observed and upstream verified
         with:
           name: marmalade-library-extensions-v0.2.0
           path: dist/extension-packages/*
           retention-days: 90
+          if-no-files-found: error
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4, observed and upstream verified
+        with:
+          name: marmalade-library-extension-checksums
+          path: dist/extension-checksums.txt
+          if-no-files-found: error
+          retention-days: 90
+  publish:
+    if: github.ref == 'refs/heads/main' && github.event_name != 'pull_request'
+    needs: package
+    runs-on: ubuntu-22.04
+    timeout-minutes: 8
+    permissions:
+      contents: write
+      actions: read
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4, observed and upstream verified
+        with:
+          persist-credentials: false
+      - name: Retrieve exact current-run packages and verify bytes
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          mkdir -p dist/extension-packages
+          timeout 90s gh run download "$GITHUB_RUN_ID" --repo "$GITHUB_REPOSITORY" --name marmalade-library-extensions-v0.2.0 --dir dist/extension-packages
+          timeout 60s gh run download "$GITHUB_RUN_ID" --repo "$GITHUB_REPOSITORY" --name marmalade-library-extension-checksums --dir dist
+          python3 .github/scripts/ci-extension-verify.py dist/extension-packages "$RUNNER_TEMP/actual-checksums.txt"
+          cmp dist/extension-checksums.txt "$RUNNER_TEMP/actual-checksums.txt"
+          bash .github/scripts/ci-publication-guard.sh
       - name: Publish downloadable prerelease
         if: github.ref == 'refs/heads/main'
         env:
@@ -68,12 +114,12 @@ jobs:
           gh release view marmalade-library-v0.2.0 || gh release create marmalade-library-v0.2.0 --prerelease --title 'Marmalade Library v0.2.0' --notes 'Independent five-file browser extensions. Unsigned Firefox and Safari source need platform signing for permanent installation.'
           gh release upload marmalade-library-v0.2.0 dist/extension-packages/* --clobber
   safari-project:
-    needs: package
     runs-on: macos-15
     timeout-minutes: 25
-    continue-on-error: true
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4, observed and upstream verified
+        with:
+          persist-credentials: false
       - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4, observed and upstream verified
         with:
           node-version: '22'
@@ -87,3 +133,4 @@ jobs:
           name: marmalade-library-safari-xcode-unsigned
           path: dist/safari-xcode
           retention-days: 90
+          if-no-files-found: error
