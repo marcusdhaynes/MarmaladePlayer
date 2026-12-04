@@ -1,0 +1,37 @@
+name: CI Infrastructure Guard Contracts
+on:
+  push:
+    paths:
+      - '.github/scripts/ci-publication-guard.sh'
+      - '.github/scripts/ci-linux-deps.sh'
+      - 'tests/ci-publication-guard.test.cjs'
+      - '.github/workflows/ci-infrastructure-checks.yml'
+      - '.github/workflows/pages.yml'
+      - '.github/workflows/deploy-dreamhost.yml'
+  pull_request:
+    branches: [main]
+    paths:
+      - '.github/scripts/ci-publication-guard.sh'
+      - '.github/scripts/ci-linux-deps.sh'
+      - 'tests/ci-publication-guard.test.cjs'
+      - '.github/workflows/ci-infrastructure-checks.yml'
+      - '.github/workflows/pages.yml'
+      - '.github/workflows/deploy-dreamhost.yml'
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  guard-contract:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+      - run: |
+          bash -n .github/scripts/ci-publication-guard.sh
+          bash -n .github/scripts/ci-linux-deps.sh
+      - run: node --test tests/ci-publication-guard.test.cjs

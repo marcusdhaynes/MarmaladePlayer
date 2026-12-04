@@ -92,10 +92,7 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
         shell: bash
-        run: |
-          set -euo pipefail
-          latest="$(timeout 30s gh api "repos/$GITHUB_REPOSITORY/git/ref/heads/main" --jq '.object.sha')"
-          test "$latest" = "$GITHUB_SHA" || { echo 'Refusing stale Pages publication' >&2; exit 1; }
+        run: bash .github/scripts/ci-publication-guard.sh
       - id: deployment
         uses: actions/deploy-pages@v4
         continue-on-error: true
@@ -107,10 +104,7 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
         shell: bash
-        run: |
-          set -euo pipefail
-          latest="$(timeout 30s gh api "repos/$GITHUB_REPOSITORY/git/ref/heads/main" --jq '.object.sha')"
-          test "$latest" = "$GITHUB_SHA" || { echo 'Refusing stale Pages publication' >&2; exit 1; }
+        run: bash .github/scripts/ci-publication-guard.sh
       - id: retry1
         if: steps.deployment.outcome == 'failure'
         uses: actions/deploy-pages@v4
@@ -123,10 +117,7 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
         shell: bash
-        run: |
-          set -euo pipefail
-          latest="$(timeout 30s gh api "repos/$GITHUB_REPOSITORY/git/ref/heads/main" --jq '.object.sha')"
-          test "$latest" = "$GITHUB_SHA" || { echo 'Refusing stale Pages publication' >&2; exit 1; }
+        run: bash .github/scripts/ci-publication-guard.sh
       - id: retry2
         if: steps.retry1.outcome == 'failure'
         uses: actions/deploy-pages@v4

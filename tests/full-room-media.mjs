@@ -935,12 +935,29 @@ try {
       await sender.waitForFunction(()=>[...window.MarmaladeAddonBridge.state.connections.values()].some(e=>e.bufferedFile&&e.call?.open));
       console.log('PASS simultaneous original-file buffer and live standby without duplicate media output',height);
       // Measure actual full-quality live sender during buffering.
-      await sender.waitForFunction(height=>{
-        const e=[...window.MarmaladeAddonBridge.state.connections.values()].find(x=>x.bufferedFile&&x.call?.open);
-        const video=e?.call.peerConnection?.getSenders().find(x=>x.track?.kind==='video');
-        const p=video?.getParameters().encodings?.[0];
-        return video?.track?.getSettings().height>=height&&p?.maxBitrate>=2000000&&p?.maxFramerate>=24;
-      },height,{timeout:30000});
+      try {
+        await sender.waitForFunction(height=>{
+          const e=[...window.MarmaladeAddonBridge.state.connections.values()].find(x=>x.bufferedFile&&x.call?.open);
+          const video=e?.call.peerConnection?.getSenders().find(x=>x.track?.kind==='video');
+          const p=video?.getParameters().encodings?.[0];
+          return video?.track?.getSettings().height>=height&&p?.maxBitrate>=2000000&&p?.maxFramerate>=24;
+        },height,{timeout:30000});
+      } catch (error) {
+        const actual=await sender.evaluate(()=>{
+          const s=window.MarmaladeAddonBridge.state;
+          return [...s.connections.values()].map(e=>{
+            const pc=e.call?.peerConnection;
+            const video=pc?.getSenders().find(x=>x.track?.kind==='video');
+            const settings=video?.track?.getSettings();
+            const enc=video?.getParameters().encodings?.[0];
+            return {bufferedFile:!!e.bufferedFile,callOpen:!!e.call?.open,connectionState:pc?.connectionState,
+              trackState:video?.track?.readyState,height:settings?.height,width:settings?.width,
+              trackFrameRate:settings?.frameRate,maxBitrate:enc?.maxBitrate,maxFramerate:enc?.maxFramerate};
+          });
+        }).catch(e=>({unavailable:String(e)}));
+        console.error('LIVE ENCODER QUALITY DIAGNOSTIC',JSON.stringify({required:{height,maxBitrate:2000000,maxFramerate:24},actual}));
+        throw error;
+      }
       await viewer.waitForFunction(()=>{const c=document.querySelector('#guestPictureGuard');return c?.hidden&&c.width>0;});
       console.log('PASS full-quality live encoder remains active during original-file buffering',height);
       if(scenario!=='network'){
