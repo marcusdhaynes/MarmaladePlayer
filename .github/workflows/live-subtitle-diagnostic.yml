@@ -15,5 +15,7 @@ jobs:
         with:
           node-version: '22'
       - run: npm install --no-save --no-package-lock playwright@1.56.1
-      - run: npx playwright install --with-deps chromium
+      - name: Install Chromium and dependencies with a bounded deadline
+        timeout-minutes: 5
+        run: timeout --kill-after=10s 270s npx playwright install --with-deps chromium
       - run: node tests/live-site-subtitles.mjs

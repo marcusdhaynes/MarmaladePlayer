@@ -25,6 +25,8 @@ try{
  assert.equal(await page.locator('#gamesPanel').isVisible(),false);
  assert.equal(await page.locator('#gameScoreboard').isVisible(),false);
  await page.locator('#settingsBtn').click();
+ await page.locator('#settingsTabVideo').click();
+ await page.locator('.settings-group > summary').filter({hasText:'Library & Games'}).click();
  await page.locator('#gamesVisibilityToggle').check();
  assert.equal(await page.locator('#settingsPageVideo #gamesVisibilitySetting').count(),1);
  assert.equal(await page.locator('#settingsPageVideo #mlAutomaticPostersSetting').count(),0);

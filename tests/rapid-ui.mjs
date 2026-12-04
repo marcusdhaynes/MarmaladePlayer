@@ -308,7 +308,8 @@ try{
   });
   await page.evaluate(()=>{document.getElementById('settingsBtn').click();window.MarmaladeSettingsLayout.activate('party');});
   assert.equal(await page.locator('#rapidCode').textContent(),'ABCDEFGHJKLM');
-  assert.equal(await page.locator('#rapidCopyCode').isEnabled(),true);
+  assert.equal(await page.locator('#rapidRoleHost').isEnabled(),true);
+   assert.equal(await page.locator('#rapidRoleHost').getAttribute('aria-label'),'Host · Copy room code ABCDEFGHJKLM');
   await page.mouse.click(4,4);
   const file=new File(['fake media bytes'],'The Descent (2005).mkv',{type:'video/x-matroska'});
   await page.evaluate(()=>window.dispatchEvent(new CustomEvent('marmalade:video-selected',{

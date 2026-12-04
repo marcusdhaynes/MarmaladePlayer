@@ -37,6 +37,9 @@ try{
   // Whole-section interface acceptance: actual theme materials, opt-in
   // accessibility settings, keyboard focus restoration and OS preference.
   await page.locator('#settingsTabVideo').click();
+  const appearance = page.locator('.settings-group > summary').filter({hasText:'Appearance & Accessibility'});
+  assert.equal(await appearance.evaluate(el=>el.parentElement.open),false,'Appearance accordion starts collapsed');
+  await appearance.click();
   await page.locator('#windowTheme').selectOption('glass');
   // Compare actual computed glass materials across all primary surfaces,
   // including hidden windows (computed styles are available while hidden).
@@ -73,6 +76,8 @@ try{
   await page.keyboard.press('Escape');await tooltip.waitFor({state:'hidden'});
   assert.equal(await page.locator('#settingsBtn').getAttribute('title'),'Settings');
   await page.locator('#settingsBtn').click({force:true});
+  assert.equal(await appearance.evaluate(el=>el.parentElement.open),false,'Appearance accordion resets when Settings closes');
+  await appearance.click();
   await page.locator('#reduceTransparency').uncheck();
   await page.locator('#reduceMotion').uncheck();
   await page.locator('#windowTheme').selectOption('classic');
