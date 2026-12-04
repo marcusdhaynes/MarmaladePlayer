@@ -82,7 +82,7 @@ function createRuntime(failures=1,codecOptions={}){
     });}
   }
   vm.runInNewContext(code,{Worker:WorkerShim,window,document:{baseURI:'https://marmaladeum.com/'},
-    URL:URLShim,MediaSource:MediaSourceShim,clearInterval(){},setInterval:()=>1,
+    URL:URLShim,MediaSource:MediaSourceShim,clearInterval(){},setInterval:()=>1,setTimeout,clearTimeout,
     __fakeImport:async()=>({makeRemuxer}),console:{warn(){},error(){}}});
   return {window,app,attempts,notifications,get mediaSource(){return lastSource},get plays(){return plays}};
 }
