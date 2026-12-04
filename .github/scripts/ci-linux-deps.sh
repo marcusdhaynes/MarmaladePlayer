@@ -24,27 +24,7 @@ if [[ "$mode" == browsers ]]; then
   # Separate browser download from OS installation so a transient APT
   # failure does not repeat successful browser downloads. Retry only a
   # recognized transport failure or deadline; never retry trust failures.
-  retry_network() {
-    local deadline="$1" log rc
-    shift
-    log="$(mktemp)"
-    if timeout --kill-after=10s "${deadline}s" "$@" 2>&1 | tee "$log"; then
-      rm -f "$log"; return 0
-    else
-      rc=${PIPESTATUS[0]}
-    fi
-    if grep -Eiq 'NO_PUBKEY|BADSIG|EXPKEYSIG|not signed|certificate verification failed|Hash Sum mismatch|authentication failed|unable to locate package|unsupported' "$log"; then
-      rm -f "$log"; return "$rc"
-    fi
-    if [[ "$rc" == 124 ]] || grep -Eiq 'Temporary failure resolving|Connection timed out|Connection reset|Could not connect|ETIMEDOUT|ECONNRESET|HTTP (429|502|503|504)|[[:space:]](429|502|503|504) [A-Za-z]' "$log"; then
-      echo "Transient setup failure (exit $rc); one bounded retry after jitter."
-      rm -f "$log"
-      sleep "$((5 + RANDOM % 6))"
-      timeout --kill-after=10s 120s "$@"
-    else
-      rm -f "$log"; return "$rc"
-    fi
-  }
+  source "$(dirname "${BASH_SOURCE[0]}")/ci-network-retry.sh"
   retry_network 180 npx playwright install "$@"
   retry_network 240 npx playwright install-deps "$@"
 else

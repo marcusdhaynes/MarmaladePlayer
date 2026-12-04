@@ -1,6 +1,7 @@
 name: CI Infrastructure Guard Contracts
 on:
   push:
+    branches: [main, 'ci/round-*-staging']
     paths:
       - '.github/scripts/ci-publication-guard.sh'
       - '.github/scripts/ci-verify-live.mjs'
@@ -8,6 +9,10 @@ on:
       - '.github/scripts/ci-atomic-publication.mjs'
       - 'tests/ci-atomic-publication.test.mjs'
       - '.github/scripts/ci-linux-deps.sh'
+      - '.github/scripts/ci-network-retry.sh'
+      - 'tests/ci-network-retry.test.cjs'
+      - '.github/scripts/ci-pages-artifact.mjs'
+      - 'tests/ci-pages-artifact.test.mjs'
       - 'tests/ci-publication-guard.test.cjs'
       - '.github/workflows/ci-infrastructure-checks.yml'
       - '.github/workflows/pages.yml'
@@ -21,6 +26,10 @@ on:
       - '.github/scripts/ci-atomic-publication.mjs'
       - 'tests/ci-atomic-publication.test.mjs'
       - '.github/scripts/ci-linux-deps.sh'
+      - '.github/scripts/ci-network-retry.sh'
+      - 'tests/ci-network-retry.test.cjs'
+      - '.github/scripts/ci-pages-artifact.mjs'
+      - 'tests/ci-pages-artifact.test.mjs'
       - 'tests/ci-publication-guard.test.cjs'
       - '.github/workflows/ci-infrastructure-checks.yml'
       - '.github/workflows/pages.yml'
@@ -42,4 +51,5 @@ jobs:
       - run: |
           bash -n .github/scripts/ci-publication-guard.sh
           bash -n .github/scripts/ci-linux-deps.sh
-      - run: node --test tests/ci-publication-guard.test.cjs tests/ci-atomic-publication.test.mjs tests/ci-live-retry.test.mjs
+          bash -n .github/scripts/ci-network-retry.sh
+      - run: node --test tests/ci-publication-guard.test.cjs tests/ci-atomic-publication.test.mjs tests/ci-live-retry.test.mjs tests/ci-network-retry.test.cjs tests/ci-pages-artifact.test.mjs
