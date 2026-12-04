@@ -41,3 +41,10 @@ set -e
 printf '%s\n' "$audit_status" | tee "$root/evidence/npm-audit-exit.txt"
 # An audit failure must remain visible, but keep the lock evidence available.
 if [[ "$audit_status" != 0 ]]; then echo "::warning::npm audit returned $audit_status; inspect retained report before approving candidate."; fi
+# Print a concise audit inventory, without exposing any registry credentials.
+node --input-type=module - "$root/evidence/npm-audit.json" <<'NODE'
+import {readFileSync} from 'node:fs';
+const a=JSON.parse(readFileSync(process.argv[2],'utf8'));
+console.log('AUDIT COUNTS',JSON.stringify(a.metadata?.vulnerabilities??{}));
+for(const [name,v] of Object.entries(a.vulnerabilities??{}))console.log('AUDIT FINDING',JSON.stringify({name,severity:v.severity,range:v.range,fixAvailable:v.fixAvailable}));
+NODE

@@ -5,6 +5,7 @@ on:
     paths:
       - '.github/fixtures/checkpoint-002-release.json'
       - '.github/scripts/verify-checkpoint-assets.py'
+      - '.github/scripts/ci-verify-live.mjs'
       - '.github/scripts/ci-atomic-publication.mjs'
       - 'tests/ci-atomic-publication.test.mjs'
       - '.github/workflows/ci-checkpoint-qualification.yml'
@@ -60,11 +61,11 @@ jobs:
         run: |
           set -euo pipefail
           cd "$RUNNER_TEMP/checkpoint-web"
-          node "$GITHUB_WORKSPACE/scripts/stamp-web-release.mjs" verify https://marmaladeum.com/
+          timeout --kill-after=5s 180s node "$GITHUB_WORKSPACE/.github/scripts/ci-verify-live.mjs" "$RUNNER_TEMP/checkpoint-web" https://marmaladeum.com/
       - name: Verify current live GitHub Pages revision against restored release
         if: success() || failure()
         shell: bash
         run: |
           set -euo pipefail
           cd "$RUNNER_TEMP/checkpoint-web"
-          node "$GITHUB_WORKSPACE/scripts/stamp-web-release.mjs" verify https://marcusdhaynes.github.io/MarmaladePlayer/
+          timeout --kill-after=5s 180s node "$GITHUB_WORKSPACE/.github/scripts/ci-verify-live.mjs" "$RUNNER_TEMP/checkpoint-web" https://marcusdhaynes.github.io/MarmaladePlayer/

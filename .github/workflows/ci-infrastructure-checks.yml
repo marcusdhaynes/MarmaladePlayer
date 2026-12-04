@@ -3,6 +3,8 @@ on:
   push:
     paths:
       - '.github/scripts/ci-publication-guard.sh'
+      - '.github/scripts/ci-verify-live.mjs'
+      - 'tests/ci-live-retry.test.mjs'
       - '.github/scripts/ci-atomic-publication.mjs'
       - 'tests/ci-atomic-publication.test.mjs'
       - '.github/scripts/ci-linux-deps.sh'
@@ -14,6 +16,8 @@ on:
     branches: [main]
     paths:
       - '.github/scripts/ci-publication-guard.sh'
+      - '.github/scripts/ci-verify-live.mjs'
+      - 'tests/ci-live-retry.test.mjs'
       - '.github/scripts/ci-atomic-publication.mjs'
       - 'tests/ci-atomic-publication.test.mjs'
       - '.github/scripts/ci-linux-deps.sh'
@@ -38,4 +42,4 @@ jobs:
       - run: |
           bash -n .github/scripts/ci-publication-guard.sh
           bash -n .github/scripts/ci-linux-deps.sh
-      - run: node --test tests/ci-publication-guard.test.cjs tests/ci-atomic-publication.test.mjs
+      - run: node --test tests/ci-publication-guard.test.cjs tests/ci-atomic-publication.test.mjs tests/ci-live-retry.test.mjs

@@ -2,7 +2,7 @@ import {test} from 'node:test';
 import assert from 'node:assert/strict';
 import {mkdtemp,mkdir,writeFile,readFile,readlink,rm,cp} from 'node:fs/promises';
 import {tmpdir} from 'node:os';
-import {join} from 'node:path';
+import {join,resolve,sep} from 'node:path';
 import {createHash} from 'node:crypto';
 import {createServer} from 'node:http';
 import {activateLocalRelease,verifyRelease} from '../.github/scripts/ci-atomic-publication.mjs';
@@ -21,11 +21,12 @@ test('local atomic publication preserves old release on corrupt staging and rest
     await stage('release-old',a);await stage('release-new',b);
     await activateLocalRelease(root,'release-old',a);
     server=createServer(async(req,res)=>{
-      try{if(!['/index.html','/sw.js'].includes(req.url)){res.writeHead(404).end();return;}res.end(await readFile(join(root,'current',req.url.slice(1))));}
+      try{const dir=join(root,'current');const name=decodeURIComponent(new URL(req.url,'http://127.0.0.1').pathname).slice(1);const manifest=JSON.parse(await readFile(join(dir,'build-info.json'),'utf8'));const file=resolve(dir,name);if(!file.startsWith(dir+sep)||!Object.hasOwn(manifest.files,name)){res.writeHead(404).end();return;}res.end(await readFile(file));}
       catch{res.writeHead(500).end();}
     });
     await new Promise(resolve=>server.listen(0,'127.0.0.1',resolve));
-    const read=async name=>{const r=await fetch('http://127.0.0.1:'+server.address().port+'/'+name);assert.equal(r.status,200);return r.text();};
+    const readBytes=async name=>{const r=await fetch('http://127.0.0.1:'+server.address().port+'/'+name);assert.equal(r.status,200);return Buffer.from(await r.arrayBuffer());};
+    const read=async name=>(await readBytes(name)).toString('utf8');
     assert.equal(await read('index.html'),a);
     await writeFile(join(root,'release-new','sw.js'),'corrupt');
     await assert.rejects(activateLocalRelease(root,'release-new',b),/hash mismatch/);
@@ -47,8 +48,13 @@ test('local atomic publication preserves old release on corrupt staging and rest
       await cp(process.env.CHECKPOINT_WEB,join(root,'release-checkpoint'),{recursive:true});
       await activateLocalRelease(root,'release-checkpoint',sha);
       const manifest=await verifyRelease(join(root,'current'),sha);
-      assert.equal(hash(await read('index.html')),manifest.files['index.html']);
-      assert.equal(hash(await read('sw.js')),manifest.files['sw.js']);
+      for(const [name,digest] of Object.entries(manifest.files))assert.equal(hash(await readBytes(name)),digest,'HTTP asset mismatch: '+name);
+      console.log('PASS all '+Object.keys(manifest.files).length+' actual checkpoint HTTP asset hashes');
+      await activateLocalRelease(root,'release-new',b);
+      assert.equal(await read('index.html'),b);
+      await activateLocalRelease(root,'release-checkpoint',sha);
+      for(const [name,digest] of Object.entries(manifest.files))assert.equal(hash(await readBytes(name)),digest,'HTTP rollback mismatch: '+name);
+      console.log('PASS actual checkpoint rollback and all served asset hashes');
       console.log('PASS isolated publication of actual restored checkpoint',sha);
     }
   }finally{

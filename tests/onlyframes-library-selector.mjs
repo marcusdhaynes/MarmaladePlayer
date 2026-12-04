@@ -76,7 +76,12 @@ try{
   const libraryGames=page.locator('.settings-group > summary').filter({hasText:'Library & Games'});
   if(!await libraryGames.evaluate(el=>el.parentElement.open))await libraryGames.click();
   await page.locator('#gamesVisibilityToggle').check();
-  await page.locator('#closeSettingsPanel').click();
+  // Exercise the supported keyboard dismissal; this suite qualifies the
+  // library selector, not settings close-button geometry. Keep the separate
+  // out-of-viewport close-button defect in the completion register.
+  await page.keyboard.press('Escape');
+  await page.waitForFunction(()=>document.querySelector('#settingsPanel').hidden);
+  assert.equal(await page.locator('#settingsBtn').getAttribute('aria-expanded'),'false');
   await page.locator('#onlyFramesLaunch').click();
   const visible=await page.locator('#onlyFramesLibrary option').evaluateAll(options=>
     options.map(option=>({text:option.textContent,id:option.value})));
@@ -198,7 +203,12 @@ try{
   assert.equal(await page.evaluate(()=>window.__playedLocalName),'ext.mp4',
     'Reauthorization after reload must reopen a real local File');
   await page.locator('#settingsBtn').click();
-  await page.locator('#closeSettingsPanel').click();
+  // Exercise the supported keyboard dismissal; this suite qualifies the
+  // library selector, not settings close-button geometry. Keep the separate
+  // out-of-viewport close-button defect in the completion register.
+  await page.keyboard.press('Escape');
+  await page.waitForFunction(()=>document.querySelector('#settingsPanel').hidden);
+  assert.equal(await page.locator('#settingsBtn').getAttribute('aria-expanded'),'false');
   await page.locator('#onlyFramesLaunch').click();
   await page.locator('#onlyFramesLibrary').selectOption('addon:test');
   assert.equal(await page.locator('#onlyFramesAction').isEnabled(),true,
