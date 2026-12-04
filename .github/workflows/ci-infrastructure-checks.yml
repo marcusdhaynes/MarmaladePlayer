@@ -16,6 +16,8 @@ on:
       - 'tests/ci-publication-guard.test.cjs'
       - '.github/workflows/**'
       - 'tests/ci-workflow-policy.test.mjs'
+      - '.github/scripts/ci-release-assets.mjs'
+      - 'tests/ci-release-assets.test.mjs'
       - '.github/workflows/pages.yml'
       - '.github/workflows/deploy-dreamhost.yml'
   pull_request:
@@ -34,6 +36,8 @@ on:
       - 'tests/ci-publication-guard.test.cjs'
       - '.github/workflows/**'
       - 'tests/ci-workflow-policy.test.mjs'
+      - '.github/scripts/ci-release-assets.mjs'
+      - 'tests/ci-release-assets.test.mjs'
       - '.github/workflows/pages.yml'
       - '.github/workflows/deploy-dreamhost.yml'
   workflow_dispatch:
@@ -55,7 +59,7 @@ jobs:
           bash -n .github/scripts/ci-publication-guard.sh
           bash -n .github/scripts/ci-linux-deps.sh
           bash -n .github/scripts/ci-network-retry.sh
-      - run: node --test tests/ci-publication-guard.test.cjs tests/ci-atomic-publication.test.mjs tests/ci-live-retry.test.mjs tests/ci-network-retry.test.cjs tests/ci-pages-artifact.test.mjs tests/ci-workflow-policy.test.mjs
+      - run: node --test tests/ci-publication-guard.test.cjs tests/ci-atomic-publication.test.mjs tests/ci-live-retry.test.mjs tests/ci-network-retry.test.cjs tests/ci-pages-artifact.test.mjs tests/ci-workflow-policy.test.mjs tests/ci-release-assets.test.mjs
       - name: Prepare non-production artifact readiness fixture
         run: |
           mkdir -p "$RUNNER_TEMP/artifact-readiness-fixture"
@@ -79,3 +83,7 @@ jobs:
           timeout --kill-after=5s 60s gh run download "$GITHUB_RUN_ID" --repo "$GITHUB_REPOSITORY" --name github-pages --dir "$RUNNER_TEMP/artifact-readiness-download"
           cmp "$RUNNER_TEMP/artifact-readiness-fixture/revision.txt" "$RUNNER_TEMP/artifact-readiness-download/revision.txt"
           echo 'PASS actual current-run artifact visibility and downloaded fixture bytes; no deployment'
+      - name: Verify actual permanent checkpoint release metadata without writing
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: node .github/scripts/ci-release-assets.mjs verify-checkpoint
