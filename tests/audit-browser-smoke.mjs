@@ -60,6 +60,7 @@ try{
   await revealSetting(page,'#rememberLastRoom');
   await page.locator('#rememberLastRoom').check();
   await page.evaluate(()=>localStorage.setItem('marmalade:last-joined-room-code','PRIVATE-ROOM'));
+  await revealSetting(page,'#automaticUpdateChecks');
   await page.locator('#automaticUpdateChecks').uncheck();
   await page.waitForFunction(()=>document.querySelector('#updatesSection').textContent.includes('Automatic checks off.'));
   await page.locator('#settingsBackup > summary').click();

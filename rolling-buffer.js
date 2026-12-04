@@ -1214,7 +1214,7 @@
  function preflightPlayable(ranges,time,duration){
    // More runway than the ordinary 3-second resume floor prevents
    // repeated source changes as soon as the first playable chunk arrives.
-   return ahead(ranges,time)>=Math.max(0,Math.min(3,duration-time)-.05);
+   return ahead(ranges,time)>=Math.max(0,Math.min(8,duration-time)-.05);
  }
  // When the file arrives slower than the movie plays (fraction f of real
  // time), switching now would stall. Pick a later switch point T so that the

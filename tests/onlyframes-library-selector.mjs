@@ -1,3 +1,4 @@
+import {revealSetting} from './lib/settings-accordion.mjs';
 import assert from 'node:assert/strict';
 import {createServer} from 'node:http';
 import {readFileSync} from 'node:fs';
@@ -72,6 +73,8 @@ try{
   assert.equal(byId.get('addon:test').playableCount,0,
     'Minternet-only loopback URLs are not playable in other browsers');
   await page.locator('#settingsBtn').click();
+  await page.locator('#settingsTabVideo').click();
+  await revealSetting(page,'#gamesVisibilityToggle');
   await page.locator('#gamesVisibilityToggle').check();
   await page.locator('#closeSettingsPanel').click();
   await page.locator('#onlyFramesLaunch').click();

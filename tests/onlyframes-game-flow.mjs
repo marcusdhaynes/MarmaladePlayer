@@ -1,3 +1,4 @@
+import {revealSetting} from './lib/settings-accordion.mjs';
 import assert from 'node:assert/strict';
 import {createServer} from 'node:http';
 import {readFileSync} from 'node:fs';
@@ -72,6 +73,8 @@ try {
     };
   });
   await page.locator('#settingsBtn').click();
+  await page.locator('#settingsTabVideo').click();
+  await revealSetting(page,'#gamesVisibilityToggle');
   await page.locator('#gamesVisibilityToggle').check();
   await page.locator('#closeSettingsPanel').click();
   assert.equal(await page.locator('#gamesPrevious').isDisabled(),true,

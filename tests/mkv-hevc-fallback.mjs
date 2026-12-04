@@ -34,9 +34,13 @@ try{
     }catch{res.writeHead(404);res.end();}
   });
   await new Promise(r=>server.listen(18761,'127.0.0.1',r));
-  browser=await chromium.launch({headless:true,args:['--no-sandbox','--autoplay-policy=no-user-gesture-required']});
+  const options={headless:true,args:['--no-sandbox','--autoplay-policy=no-user-gesture-required']};
+  try{browser=await chromium.launch({...options,channel:'chrome'});}catch{browser=await chromium.launch(options);}
   for(const [kind,forceWebm] of [['file',false],['native',false],['file',true],['native',true]]){
+    console.log('HEVC case start',kind,{forceWebm});
     const page=await browser.newPage();
+    page.on('pageerror',e=>console.error('HEVC page error',String(e)));
+    page.on('console',m=>{if(m.type()==='error'||m.type()==='warning')console.log('HEVC browser',m.text());});
     await page.goto('http://127.0.0.1:18761/');
     const ready=await page.evaluate(async({kind,bytes,forceWebm})=>{
       const native=MediaSource.isTypeSupported.bind(MediaSource);
@@ -47,13 +51,16 @@ try{
       window.errors=[];
       window.MarmaladeAddonBridge={state,media,el:{fileInfo:{textContent:''}},notify:m=>window.errors.push(m)};
       media.src=kind==='file'?URL.createObjectURL(file):url;
-      const ok=kind==='file'?await MarmaladeMkvAudio.handle(file):await MarmaladeMkvAudio.handleNative({url,name:'hevc.mkv',size:bytes.length});
+      const init=kind==='file'?MarmaladeMkvAudio.handle(file):MarmaladeMkvAudio.handleNative({url,name:'hevc.mkv',size:bytes.length});
+      const ok=await Promise.race([init,new Promise((_,reject)=>setTimeout(()=>reject(Error('HEVC initialization deadline: '+MarmaladeAddonBridge.el.fileInfo.textContent)),90000))]);
       return {ok,info:MarmaladeAddonBridge.el.fileInfo.textContent,errors:window.errors,duration:MarmaladeMkvAudio.getDuration()};
     },{kind,bytes:[...bytes],forceWebm});
     assert(ready.ok,JSON.stringify(ready));assert.match(ready.info,forceWebm?/Compatible VP8 video/:/Compatible (H\.264|VP8) video/);
     assert(ready.duration>=12.5);
-    await page.evaluate(()=>document.querySelector('video').play());
-    await page.waitForFunction(()=>document.querySelector('video').currentTime>1,{},{timeout:60000});
+    console.log('HEVC initialized',kind,JSON.stringify(ready));
+    await page.evaluate(()=>{const v=document.querySelector('video');void v.play().catch(e=>{window.errors.push(String(e));});});
+    await page.waitForFunction(()=>document.querySelector('video').currentTime>1,{},{timeout:30000}).catch(async e=>{console.error('HEVC play diagnostic',await page.evaluate(()=>{const v=document.querySelector('video');return {errors:window.errors,ready:v.readyState,error:v.error?.message,network:v.networkState,buffered:Array.from({length:v.buffered.length},(_,i)=>[v.buffered.start(i),v.buffered.end(i)])};}));throw e;});
+    console.log('HEVC playback advanced',kind,{forceWebm});
     await page.evaluate(()=>{const v=document.querySelector('video');v.pause();v.currentTime=10;});
     await page.waitForFunction(()=>{const v=document.querySelector('video');return !v.seeking&&v.readyState>=2&&v.currentTime>=9.9;},{},{timeout:90000});
     const actual=await page.evaluate(()=>({width:document.querySelector('video').videoWidth,duration:document.querySelector('video').duration}));
@@ -64,6 +71,6 @@ try{
   console.log('Real HEVC Main10 fallback: local File and loopback range, playback and seek passed');
 }finally{
   await browser?.close();
-  if(server)await new Promise(r=>server.close(r));
+  if(server)await new Promise(r=>{server.close(r);server.closeAllConnections();});
   rmSync(tmp,{recursive:true,force:true});
 }

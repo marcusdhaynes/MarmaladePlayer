@@ -255,6 +255,10 @@ try {
     assert.equal(await page.locator('#volumeMark').textContent(),'100%','Soft 100% volume detent');
     await page.evaluate(()=>{const el=document.querySelector('#volume');el.value='200';el.dispatchEvent(new Event('input',{bubbles:true}));});
     assert.equal(await page.locator('#volumeMark').textContent(),'200%','Moving away from the detent reaches 200%');
+    // A guest waiting for a movie deliberately has no playback controls. Test
+    // the controls on the host stage rather than fabricating a joined guest.
+    await page.locator('#hostTab').evaluate(el=>el.click());
+    await page.locator('#dropZone').evaluate(el=>el.classList.add('has-video'));
     // Visible controls must be exposed before a physical click. A forced
     // click through a faded, pointer-events:none overlay hits the movie!
     await page.locator('#dropZone').evaluate(stage=>stage.classList.add('controls-visible'));

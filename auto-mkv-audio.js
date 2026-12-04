@@ -168,7 +168,9 @@
 
   function waitForUpdate(buffer, write) {
     return new Promise((resolve, reject) => {
+      const timer=setTimeout(()=>fail(),15000);
       const clear = () => {
+        clearTimeout(timer);
         buffer.removeEventListener('updateend', ok);
         buffer.removeEventListener('error', fail);
         buffer.removeEventListener('abort', fail);
@@ -372,8 +374,9 @@
       const mediaSource = new MediaSource();
       session.mediaSource = mediaSource;
       const opened = new Promise((resolve, reject) => {
-        mediaSource.addEventListener('sourceopen', resolve, { once: true });
-        mediaSource.addEventListener('sourceclose', () => reject(new Error('MediaSource closed')), { once: true });
+        const timer=setTimeout(()=>reject(new Error('MediaSource open timed out')),15000);
+        mediaSource.addEventListener('sourceopen',()=>{clearTimeout(timer);resolve();}, { once: true });
+        mediaSource.addEventListener('sourceclose', () => {clearTimeout(timer);reject(new Error('MediaSource closed'));}, { once: true });
       });
       // The video and audio are in the SAME MSE timeline: host, guests, and
       // subtitles remain synchronized; no separate audio player is necessary.

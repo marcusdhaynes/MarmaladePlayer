@@ -7,13 +7,13 @@ export async function revealSetting(page, selector) {
     const ancestors=await target.evaluate(el=>{
       const nodes=[];
       for(let p=el.parentElement;p;p=p.parentElement)
-        if(p.tagName==='DETAILS'&&!p.open)nodes.unshift(p);
+        if(p.tagName==='DETAILS'&&!p.open&&!(el.tagName==='SUMMARY'&&el.parentElement===p))nodes.unshift(p);
       return nodes.map(p=>p.id? '#'+CSS.escape(p.id):null);
     });
     if(!ancestors.length)break;
     const summary=await target.evaluateHandle(el=>{
       let closed=null;
-      for(let p=el.parentElement;p;p=p.parentElement)if(p.tagName==='DETAILS'&&!p.open)closed=p;
+      for(let p=el.parentElement;p;p=p.parentElement)if(p.tagName==='DETAILS'&&!p.open&&!(el.tagName==='SUMMARY'&&el.parentElement===p))closed=p;
       return closed?.querySelector(':scope > summary');
     });
     const element=summary.asElement();

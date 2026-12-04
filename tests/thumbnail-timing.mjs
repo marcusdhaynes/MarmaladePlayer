@@ -249,8 +249,7 @@ try{
  await page.evaluate(async()=>{const v=document.querySelector('#player');v.pause();v.currentTime=1;await new Promise(r=>v.addEventListener('seeked',r,{once:true}));});
  await page.locator('#settingsBtn').click({force:true});
  await page.locator('#settingsTabControls').click();
- await revealSetting(page,'#timelineScenes > summary');
- await page.locator('#timelineScenes > summary').click();
+ await revealSetting(page,'#sceneNext');
  await page.locator('#sceneNext').click();
  await page.waitForFunction(()=>document.querySelector('#sceneStatus').textContent.includes('estimated')&&Math.abs(document.querySelector('#player').currentTime-4)<.3&&!document.querySelector('#player').seeking,null,{timeout:18000});
  assert.equal(await page.locator('#player').evaluate(v=>v.paused),true);
