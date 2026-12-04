@@ -35,10 +35,13 @@ cd ..
 measure regression_test node tests/standalone-pip.test.mjs
 cd desktop
 for phase in cold warm; do
-  # First compile uses an empty target and resolved registry index; second retains the same
-  # toolchain, locks, payload and target cache. Tauri bundles in both runs.
-  build_native(){ timeout --kill-after=15s 1200s npx --no-install tauri build --bundles appimage 2>&1 | tee "$root/evidence/$phase-build.log"; }
-  measure "${phase}_compile_and_package" build_native
+  # Tauri's documented separate build and bundle commands permit independent
+  # measurements. Same two phases run for each cache condition.
+  compile_native(){ timeout --kill-after=15s 1200s npx --no-install tauri build --no-bundle 2>&1 | tee "$root/evidence/$phase-compile.log"; }
+  package_native(){ timeout --kill-after=15s 600s npx --no-install tauri bundle --bundles appimage 2>&1 | tee "$root/evidence/$phase-package.log"; }
+  measure "${phase}_compile" compile_native
+  sha256sum -c "$root/evidence/inputs.sha256"
+  measure "${phase}_package" package_native
   sha256sum -c "$root/evidence/inputs.sha256"
   shopt -s nullglob
   files=(src-tauri/target/release/bundle/appimage/*.AppImage)
@@ -48,8 +51,13 @@ for phase in cold warm; do
   sha256sum "${files[0]}" > "$root/evidence/$phase-package.sha256"
   stat -c '%s' "${files[0]}" > "$root/evidence/$phase-package-size.txt"
   # Remove only the produced installer so the warm build must bundle anew.
-  rm -- "${files[0]}"
+  if [[ "$phase" == cold ]]; then
+    rm -- "${files[0]}"
+  else
+    mkdir -p "$root/package"
+    cp -- "${files[0]}" "$root/package/"
+  fi
 done
 git diff --exit-code -- package.json src-tauri/Cargo.toml
 cat "$root/evidence/timings.csv"
-echo 'PASS same-lock native cold/warm compile-and-package benchmark; installer byte equality not asserted'
+echo 'PASS same-lock native cold/warm separate compile and package benchmark; installer byte equality not asserted'

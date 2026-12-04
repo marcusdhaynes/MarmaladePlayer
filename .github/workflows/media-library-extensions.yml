@@ -9,6 +9,7 @@ on:
       - 'tests/extension-bridge.mjs'
       - '.github/workflows/media-library-extensions.yml'
       - '.github/scripts/ci-extension-verify.py'
+      - '.github/scripts/ci-extension-download.sh'
       - '.github/scripts/ci-publication-guard.sh'
   pull_request:
     branches: [main]
@@ -19,6 +20,7 @@ on:
       - 'tests/extension-bridge.mjs'
       - '.github/workflows/media-library-extensions.yml'
       - '.github/scripts/ci-extension-verify.py'
+      - '.github/scripts/ci-extension-download.sh'
       - '.github/scripts/ci-publication-guard.sh'
   workflow_dispatch:
 permissions:
@@ -83,9 +85,24 @@ jobs:
           path: dist/extension-checksums.txt
           if-no-files-found: error
           retention-days: 90
+  verify-packages:
+    needs: package
+    runs-on: ubuntu-22.04
+    timeout-minutes: 5
+    permissions:
+      contents: read
+      actions: read
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4, observed and upstream verified
+        with:
+          persist-credentials: false
+      - name: Independently retrieve and verify the exact current-run extension packages
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: bash .github/scripts/ci-extension-download.sh
   publish:
     if: github.ref == 'refs/heads/main' && github.event_name != 'pull_request'
-    needs: package
+    needs: verify-packages
     runs-on: ubuntu-22.04
     timeout-minutes: 8
     permissions:
@@ -99,12 +116,7 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
-          set -euo pipefail
-          mkdir -p dist/extension-packages
-          timeout 90s gh run download "$GITHUB_RUN_ID" --repo "$GITHUB_REPOSITORY" --name marmalade-library-extensions-v0.2.0 --dir dist/extension-packages
-          timeout 60s gh run download "$GITHUB_RUN_ID" --repo "$GITHUB_REPOSITORY" --name marmalade-library-extension-checksums --dir dist
-          python3 .github/scripts/ci-extension-verify.py dist/extension-packages "$RUNNER_TEMP/actual-checksums.txt"
-          cmp dist/extension-checksums.txt "$RUNNER_TEMP/actual-checksums.txt"
+          bash .github/scripts/ci-extension-download.sh
           bash .github/scripts/ci-publication-guard.sh
       - name: Publish downloadable prerelease
         if: github.ref == 'refs/heads/main'
@@ -125,9 +137,28 @@ jobs:
           node-version: '22'
       - run: node scripts/build-media-extensions.mjs
       - name: Generate unsigned Safari macOS Xcode wrapper
+        timeout-minutes: 10
         run: |
           mkdir -p dist/safari-xcode
-          xcrun safari-web-extension-packager --copy-resources --no-open --no-prompt --swift --macos-only --app-name 'Marmalade Library' --bundle-identifier com.somniel.marmaladelibrary --project-location "$PWD/dist/safari-xcode" "$PWD/dist/media-extensions/safari"
+          set -euo pipefail
+          xcodebuild -version
+          # Xcode 16 has the older converter name. Select by availability,
+          # not by retrying a deterministic packaging failure.
+          if xcrun --find safari-web-extension-packager >/dev/null 2>&1; then
+            utility=safari-web-extension-packager
+          elif xcrun --find safari-web-extension-converter >/dev/null 2>&1; then
+            utility=safari-web-extension-converter
+          else
+            echo 'Neither supported Safari packaging utility is installed' >&2
+            exit 1
+          fi
+          echo "Using $utility"
+          xcrun "$utility" --copy-resources --no-open --no-prompt --swift --macos-only --app-name 'Marmalade Library' --bundle-identifier com.somniel.marmaladelibrary --project-location "$PWD/dist/safari-xcode" "$PWD/dist/media-extensions/safari"
+          project="$(find dist/safari-xcode -name '*.xcodeproj' -type d -print)"
+          test -d "$project"
+          test -s "$project/project.pbxproj"
+          xcodebuild -list -json -project "$project" > "$RUNNER_TEMP/safari-project.json"
+          python3 -c 'import json,sys; p=json.load(open(sys.argv[1]))["project"]; assert len(p["targets"]) >= 2 and p["schemes"]; print("PASS generated Safari wrapper project targets and schemes:", p["targets"])' "$RUNNER_TEMP/safari-project.json"
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4, observed and upstream verified
         with:
           name: marmalade-library-safari-xcode-unsigned

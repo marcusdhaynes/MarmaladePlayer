@@ -35,3 +35,11 @@ jobs:
           path: ${{ runner.temp }}/native-build-benchmark/evidence/
           if-no-files-found: warn
           retention-days: 14
+      - name: Retain actual successful warm installer for independent integrity verification
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4, observed and upstream verified
+        with:
+          name: linux-native-benchmark-installer-${{ github.run_id }}-${{ github.run_attempt }}
+          path: ${{ runner.temp }}/native-build-benchmark/package/*.AppImage
+          if-no-files-found: error
+          retention-days: 1
+          compression-level: 0
