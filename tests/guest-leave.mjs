@@ -78,7 +78,7 @@ const base = 'http://127.0.0.1:' + WEB_PORT + '/';
 const view = page => page.evaluate(() => {
   const s = window.MarmaladeAddonBridge.state;
   return {role: s.role, open: !!s.guestConn?.open, connecting: !!s.connecting, source: s.source || '',
-    joinActive: !document.querySelector('#joinActive').hidden, href: location.href,
+    code: s.code || '', peerOpen: !!s.peer?.open, joinActive: !document.querySelector('#joinActive').hidden, href: location.href,
     saved: localStorage.getItem('marmalade:guest-room-session'),
     title: document.querySelector('#stageTitle')?.textContent || ''};
 });
@@ -150,7 +150,26 @@ try {
         'Leave room is not available to the guest');
     }
     await act();
-    await staysOnStart(guest, label);
+    if(label==='Host in Settings'){
+      // Host now deliberately creates a NEW room; connecting as its host is
+      // not reconnection to the old guest room. Require a distinct ready room.
+      await guest.waitForFunction(old=>{const s=window.MarmaladeAddonBridge.state;return s.role==='host'&&s.peer?.open&&s.code&&s.code!==old&&!s.connecting;},room,{timeout:35000});
+      const newCode=(await view(guest)).code;
+      assert.match(newCode,/^[A-Z2-9]{12}$/);
+      assert.notEqual(newCode,room);
+      const deadline=Date.now()+12000;
+      while(Date.now()<deadline){
+        const v=await view(guest),url=new URL(v.href);
+        assert(v.role==='host'&&v.peerOpen&&!v.open&&!v.connecting&&v.code===newCode&&v.source!=='remote'&&v.source!=='buffered-guest',label+': old guest connection or new host instability '+JSON.stringify(v));
+        assert.equal(v.saved,null,label+': old guest session retained');
+        assert.equal(url.searchParams.get('room'),null,label+': old guest URL retained');
+        assert.notEqual(url.searchParams.get('host'),room,label+': old room reused');
+        await guest.waitForTimeout(1000);
+      }
+      console.log('PASS Host in Settings creates independent room',room,'->',newCode);
+      await guest.evaluate(()=>document.querySelector('#rapidLeaveRoom').click());
+      await staysOnStart(guest,'Leave newly created host room');
+    }else await staysOnStart(guest, label);
   }
 
   // Within the rejoin window a fresh visit rejoins a host that is still there.

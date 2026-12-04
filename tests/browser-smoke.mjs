@@ -98,6 +98,20 @@ const server = createServer((req,res) => {
 });
 await new Promise(resolve=>server.listen(port,'127.0.0.1',resolve));
 const browser = await chromium.launch({headless:true,args:['--no-sandbox']});
+// Player indicator visibility is now a real Settings preference, not a default overlay.
+async function enablePlayerDisplays(page,labels){
+  if(!await page.locator('#settingsPanel').isVisible())await page.locator('#settingsBtn').click({force:true});
+  await page.locator('#settingsTabVideo').click();
+  const group=page.locator('.settings-group > summary').filter({hasText:'Player Displays'});
+  if(!await group.evaluate(el=>el.parentElement.open))await group.click();
+  for(const label of labels){
+    const setting=page.locator('#display'+label);
+    await setting.check();
+    assert.equal(await page.locator('#dropZone').getAttribute('data-show-'+label.toLowerCase()),'true');
+  }
+  await page.locator('#closeSettingsPanel').click();
+}
+
 try {
   for(const viewport of [{width:1366,height:900},{width:390,height:844}]) {
     const page = await browser.newPage({viewport});
@@ -244,6 +258,8 @@ try {
     assert.equal(await page.locator('#volumeMark').textContent(),'200%','Moving away from the detent reaches 200%');
     // Visible controls must be exposed before a physical click. A forced
     // click through a faded, pointer-events:none overlay hits the movie!
+    await page.locator('#dropZone').evaluate(stage=>stage.classList.add('controls-visible'));
+    await enablePlayerDisplays(page,['Buffer','FPS','Status']);
     await page.locator('#dropZone').evaluate(stage=>stage.classList.add('controls-visible'));
     const previousBufferState=await page.locator('#bufferToggle').getAttribute('aria-pressed');
     await page.locator('#bufferToggle').click();
@@ -537,6 +553,8 @@ try {
       Object.defineProperty(video,'currentTime',{configurable:true,value:10});
       Object.defineProperty(video,'duration',{configurable:true,value:100});
     });
+    await enablePlayerDisplays(page,['Buffer']);
+    await page.locator('#dropZone').evaluate(stage=>stage.classList.add('controls-visible'));
     await page.locator('#bufferToggle').click({force:true});
     await page.waitForFunction(()=>document.querySelector('#bufferReadout')?.textContent === '8.0s',null,{timeout:3000});
     assert.equal(await page.locator('#bufferedFill').isVisible(),true,
