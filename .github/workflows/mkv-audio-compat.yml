@@ -7,6 +7,8 @@ on:
       - 'auto-mkv-audio.js'
       - 'mkv-decoder-io.js'
       - 'mkv-asyncify-worker.js'
+      - 'mkv-transcode-worker.js'
+      - 'tests/mkv-hevc-fallback.mjs'
       - 'tests/mkv-compatibility.test.cjs'
       - 'tests/mkv-playback-pipeline.test.cjs'
       - 'scripts/install-mkv-decoder.mjs'
@@ -19,6 +21,8 @@ on:
       - 'auto-mkv-audio.js'
       - 'mkv-decoder-io.js'
       - 'mkv-asyncify-worker.js'
+      - 'mkv-transcode-worker.js'
+      - 'tests/mkv-hevc-fallback.mjs'
       - 'tests/mkv-compatibility.test.cjs'
       - 'tests/mkv-playback-pipeline.test.cjs'
       - 'watch-sync-subtitles.js'
@@ -33,7 +37,7 @@ permissions:
 jobs:
   mkv-audio:
     runs-on: ubuntu-22.04
-    timeout-minutes: 12
+    timeout-minutes: 20
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-node@v4
@@ -53,3 +57,5 @@ jobs:
           node --test tests/mkv-compatibility.test.cjs tests/mkv-playback-pipeline.test.cjs
       - name: Verify real audible E-AC-3 to AAC video playback and Stop
         run: node tests/mkv-audio-compat.mjs
+      - name: Verify actual HEVC Main10 fallback with local File and native HTTP range
+        run: node tests/mkv-hevc-fallback.mjs

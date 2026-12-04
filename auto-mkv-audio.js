@@ -18,7 +18,7 @@
   function compatibleOutput(header){
     const video=header.info?.output?.videoMimeType||'';
     const audio=header.info?.output?.audioMimeType||'';
-    if(!audio)throw new Error('The decoder did not produce a playable audio track for this MKV.');
+    if(!video&&!audio)throw new Error('The decoder did not produce playable tracks for this MKV.');
     const mime=codecs=>'video/mp4; codecs="'+codecs.filter(Boolean).join(',')+'"';
     const original=mime([video,audio]);
     if(MediaSource.isTypeSupported(original))return {mime:original,data:header.data};
@@ -48,10 +48,79 @@
         }
         if(changed===1)return {mime:hvc1,data:rewritten};
       }
-      throw new Error('HEVC/H.265 video is unsupported by this browser or device. Audio conversion alone cannot decode HEVC video; use an HEVC-capable browser/device or an H.264 copy.');
+      throw new Error('HEVC/H.265 video is unsupported by the native media pipeline; local video transcoding is required.');
     }
     throw new Error('This browser cannot play the remuxed video format: '+original);
   }
+
+  // Bounded, local H.264/AAC recovery. The worker owns all codec state.
+  // Every clip is independently decodable and lives on the original timeline.
+  async function makeVideoFallback(session, duration) {
+    const worker = new Worker(new URL('./mkv-transcode-worker.js',document.baseURI),{type:'module'});
+    let closed=false, pending=null, position=0, first=null, total=Number(duration)||0;
+    const stop=error=>{
+      if(closed)return;
+      closed=true; worker.terminate();
+      if(pending){clearTimeout(pending.timer);pending.reject(error);pending=null;}
+    };
+    const request=(type, payload={})=>new Promise((resolve,reject)=>{
+      if(closed||pending){reject(new Error('Transcoder is unavailable or busy'));return;}
+      const timer=setTimeout(()=>stop(new Error('Local video transcoder timed out')),120000);
+      pending={resolve,reject,timer};
+      try{worker.postMessage({type,...payload});}catch(error){stop(error);}
+    });
+    worker.onmessage=({data})=>{
+      if(!pending)return;
+      const task=pending;pending=null;clearTimeout(task.timer);
+      if(data.error)task.reject(new Error(data.error));else task.resolve(data);
+    };
+    worker.onerror=event=>stop(new Error(event.message||'Local video worker failed'));
+    const step=6;
+    const clip=async start=>{
+      const result=await request('clip',{start,seconds:total>0?Math.min(step,total-start):step});
+      position=start+step;
+      return {data:result.data,timestampOffset:start,finished:total>0&&position>=total-.05};
+    };
+    const api={
+      async init(){
+        const info=await request('open',{file:session.file,url:session.source.url,length:session.source.length,duration:total});
+        total=Number(info.duration)||total;
+        if(!(total>0))throw new Error('Could not determine original media duration');
+        const result=await clip(0);
+        const bytes=result.data;
+        let offset=0,split=0,video='',audio='';
+        while(offset+8<=bytes.length){
+          const size=new DataView(bytes.buffer,bytes.byteOffset+offset,4).getUint32(0);
+          if(size<8||offset+size>bytes.length)break;
+          const type=String.fromCharCode(...bytes.subarray(offset+4,offset+8));
+          if(type==='moof'){split=offset;break;}
+          offset+=size;
+        }
+        if(!split)throw new Error('Transcoder did not produce fragmented MP4');
+        for(let i=4;i+8<split;i++){
+          if(bytes[i]===97&&bytes[i+1]===118&&bytes[i+2]===99&&bytes[i+3]===67&&bytes[i+4]===1)
+            video='avc1.'+Array.from(bytes.subarray(i+5,i+8),x=>x.toString(16).padStart(2,'0')).join('');
+          if(bytes[i]===109&&bytes[i+1]===112&&bytes[i+2]===52&&bytes[i+3]===97)audio='mp4a.40.2';
+        }
+        if(!video)throw new Error('Transcoder did not produce H.264 configuration');
+        first={...result,data:bytes.slice(split)};
+        return {data:bytes.slice(0,split),timestampOffset:0,info:{input:{duration:total},output:{videoMimeType:video,audioMimeType:audio}}};
+      },
+      async read(){
+        if(first){const value=first;first=null;return value;}
+        if(position>=total-.05)return {finished:true};
+        return clip(position);
+      },
+      async seek(time){
+        first=null;
+        return clip(Math.max(0,Math.min(Math.floor(time/step)*step,Math.max(0,Math.ceil(total/step)*step-step))));
+      },
+      async destroy(){stop(new Error('Cancelled'));}
+    };
+    session.remuxer=api; // cleanup can terminate even during worker initialization
+    return api;
+  }
+
   const isCurrent = session => {
     const state=bridge()?.state;
     return current===session&&!session.closed&&!!state&&(
@@ -90,8 +159,9 @@
     });
   }
 
-  async function append(session, data) {
+  async function append(session, data, timestampOffset) {
     if (!isCurrent(session) || !data?.byteLength) return;
+    if(Number.isFinite(timestampOffset))session.buffer.timestampOffset=timestampOffset;
     await waitForUpdate(session.buffer, () => session.buffer.appendBuffer(data));
   }
 
@@ -136,11 +206,11 @@
         const time = session.seekTo;
         session.seekTo = null;
         const chunk = await session.remuxer.seek(time);
-        await append(session, chunk?.data);
+        await append(session, chunk?.data, chunk?.timestampOffset);
         session.finished = !!chunk?.finished;
       } else {
         const chunk = await session.remuxer.read();
-        await append(session, chunk?.data);
+        await append(session, chunk?.data, chunk?.timestampOffset);
         session.finished = !!chunk?.finished || !chunk?.data?.byteLength;
       }
       if (!isCurrent(session)) return;
@@ -251,9 +321,28 @@
           session.remuxer=null;
         }
       }
-      if(!header)throw new Error('Both MKV decoding engines failed. '+failures.join(' | '));
       if(!isCurrent(session))return false;
-      const compatible=compatibleOutput(header);
+      let compatible, remuxFailure;
+      try{
+        if(!header)throw new Error('Both MKV decoding engines failed. '+failures.join(' | '));
+        compatible=compatibleOutput(header);
+      }catch(error){
+        remuxFailure=error;
+        session.stage='Preparing local H.264 video and AAC audio';
+        app.el.fileInfo.textContent=source.name+' · Preparing compatible video locally';
+        try{await session.remuxer?.destroy?.();}catch{}
+        session.remuxer=null;
+        if(!isCurrent(session))return false;
+        try{
+          const transcoder=await makeVideoFallback(session,header?.info?.input?.duration);
+          header=await transcoder.init();
+          if(!isCurrent(session))return false;
+          compatible=compatibleOutput(header);
+          session.videoTranscode=true;
+        }catch(fallbackError){
+          throw new Error(String(remuxFailure.message||remuxFailure)+' | Local video recovery: '+String(fallbackError.message||fallbackError));
+        }
+      }
       const mime=compatible.mime;
 
       session.stage='Opening MediaSource stream';
@@ -313,8 +402,9 @@
         if(resume?.catch)void resume.catch(()=>app.notify?.(
           'Compatible audio is ready. Press Play once to enable sound.'));
       }
-      app.el.fileInfo.textContent = source.name +
-        ' · Compatible AAC audio (automatic; local FFmpeg)';
+      app.el.fileInfo.textContent = source.name + (session.videoTranscode ?
+        ' · Compatible H.264 video / AAC audio (automatic; local FFmpeg)' :
+        ' · Compatible AAC audio (automatic; local FFmpeg)');
       return true;
     } catch (error) {
       console.warn('Automatic MKV audio compatibility failed at '+session.stage,error);
@@ -326,8 +416,8 @@
           try{app.media.src=original;app.media.load();}catch{}
         }
         const reason=String(error?.message||error||'unknown error').slice(0,220);
-        const message='MKV audio conversion failed ('+session.stage+'): '+reason;
-        app.el.fileInfo.textContent=source.name+' · Audio conversion unavailable';
+        const message='MKV playback recovery failed ('+session.stage+'): '+reason;
+        app.el.fileInfo.textContent=source.name+' · Playback recovery unavailable';
         app.notify?.(message);
         // Keep the native file or loopback stream playable when the optional
         // decoder fails. Never leave the <video> element on a dead MSE blob.
