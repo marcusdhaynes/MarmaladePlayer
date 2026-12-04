@@ -105,8 +105,12 @@ try{
       const p=document.getElementById('settingsPanel'),r=p.getBoundingClientRect();
       const vis=[...p.querySelectorAll('.settings-page')].filter(el=>!el.hidden);
       const rows=[...vis[0].querySelectorAll('.settings-row,.settings-action-row')].filter(el=>
-        !el.hidden&&getComputedStyle(el).display!=='none');
-      const positions=rows.map(el=>{const q=el.getBoundingClientRect();return {top:q.top,bottom:q.bottom,left:q.left,right:q.right};});
+        !el.hidden&&getComputedStyle(el).display!=='none'&&el.getClientRects().length>0);
+      // Closed accordion descendants have no layout boxes; measure only visible rows.
+      // Also include the visible accordion summaries in DOM order.
+      const visibleItems=[...vis[0].querySelectorAll('.settings-group > summary,.settings-row,.settings-action-row')]
+        .filter(el=>!el.hidden&&el.getClientRects().length>0&&getComputedStyle(el).visibility!=='hidden');
+      const positions=visibleItems.map(el=>{const q=el.getBoundingClientRect();return {top:q.top,bottom:q.bottom,left:q.left,right:q.right};});
       return {panel:{top:r.top,left:r.left,right:r.right,bottom:r.bottom,width:r.width,height:r.height},
         viewport:{width:innerWidth,height:innerHeight},visible:vis.map(el=>el.dataset.settingsPage),
         positions,scrollHeight:p.scrollHeight,clientHeight:p.clientHeight,

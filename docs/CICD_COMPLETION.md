@@ -1,0 +1,203 @@
+# CI/CD completion register — Marmaladeum
+
+Round 2 | 2026-12-03 (America/New_York) | repository: marcusdhaynes/MarmaladePlayer
+
+## Scoring and evidence rules
+
+This register implements both Universal GitHub CI/CD directives. Each category has equal-weight tasks within its prescribed category weight. Only V (verified) earns credit; U = unverified/open, P = implemented or queued with verification incomplete, B = blocked. No task is deleted or marked not applicable without evidence and documented rationale. New requirements can be appended with a documented denominator change. Baseline previous percentage is reconstructed conservatively from evidence available at the end of round 1, since no prior register existed. V+ in the authoring data is recorded as V in this file and represents newly verified this round. Final qualification remains mandatory even where a bounded baseline task passed. Historical checks do not imply current candidate release qualification.
+
+Baseline main/checkpoint SHA: `a9d63ff7780f11efa3c8102abb7e60e3acca6527`. Round 1 repair SHA: `8f403870d14807ce40266fe2487b0115484485ec`. Round 2 candidate: commit containing this document (resolve via Git history); never substitute the checkpoint branch. Run numbers link to repository Actions. All pending candidates are unqualified; no publication authorized by this register. The PR #37 head remains unchanged to avoid interrupting active checks.
+
+Previous verified: **8.95%**. Current verified: **15.18%**. Delta: **+6.23 percentage points**. Total 82; verified 13, unverified 60, pending 8, blocked 1.
+
+| Category | Weight | Previous verified | Current verified | Completion |
+|---|---:|---:|---:|---:|
+| Comprehensive Infrastructure Audit | 5% | 1/6 | 1/6 | 16.67% |
+| Root-Cause Failure Resolution | 15% | 0/11 | 2/11 | 18.18% |
+| Build Speed Optimization | 15% | 0/9 | 0/9 | 0.00% |
+| Independent Platform Qualification | 10% | 3/7 | 3/7 | 42.86% |
+| Test Reliability and Coverage | 10% | 0/6 | 1/6 | 16.67% |
+| Infrastructure Resilience and Recovery | 10% | 0/7 | 0/7 | 0.00% |
+| Dependency and Toolchain Stability | 5% | 0/5 | 0/5 | 0.00% |
+| Queue and Concurrency Management | 5% | 0/4 | 0/4 | 0.00% |
+| Artifact and Release Management | 5% | 0/6 | 1/6 | 16.67% |
+| Live Deployment and Cache Verification | 5% | 0/5 | 1/5 | 20.00% |
+| Security and Permission Integrity | 5% | 1/5 | 1/5 | 20.00% |
+| Application Preservation Verification | 5% | 2/5 | 2/5 | 40.00% |
+| Rollback and Regression Prevention | 5% | 1/6 | 1/6 | 16.67% |
+
+## Task register
+
+Each task records priority, independently verifiable acceptance, current status, implementation and verification evidence, relevant revision/run, and remaining blockers. Baseline SHA applies to existing infrastructure; round 1 SHA to round 1 changes; round 2 candidate denotes the commit containing this document. A dash denotes no qualifying evidence, not a waiver.
+
+### Comprehensive Infrastructure Audit (5%)
+
+| ID | Priority | Requirement | Acceptance criteria | Status | Implementation | Verification | Commit | Workflow run | Remaining issue |
+|---|---|---|---|---|---|---|---|---|---|
+| A-01 | P0 | Inventory workflow files and triggers | Enumerate all workflow files at baseline, inspect trigger/job configuration | U | 25 files enumerated; 19 summaries and several full workflows inspected | Remaining workflows and full configurations not audited | — | — | Complete full inventory inspection |
+| A-02 | P0 | Inspect recent run history and failure logs | Record representative success, failure and cancellation results and inspect failed jobs at baseline | V | Baseline review | 22 runs; seven failed, one cancelled; failed job logs retrieved | a9d63ff7780f11efa3c8102abb7e60e3acca6527 | [47043889129](https://github.com/marcusdhaynes/MarmaladePlayer/actions/runs/47043889129), [47043888975](https://github.com/marcusdhaynes/MarmaladePlayer/actions/runs/47043888975), [47043889032](https://github.com/marcusdhaynes/MarmaladePlayer/actions/runs/47043889032) | Broader historical review remains in A-03 |
+| A-03 | P1 | Audit workflow DAG and execution history | Map dependencies, jobs, stalled runs, cancellations and repeated failures across all workflows | U | Recent run sample and audit matrix inspected | Full DAG/history not complete | — | — | Map all jobs |
+| A-04 | P0 | Audit build and dependency manifests | Inspect build scripts, lockfiles, compiler/SDKs and packaging configs across every platform | U | Workflow summaries inspected | Manifest and lockfile review incomplete | — | — | Inspect platform directories |
+| A-05 | P0 | Audit deployment and permissions | Inspect Pages, DreamHost, release, artifact, permissions and external dependencies | U | Pages and DreamHost workflows inspected | Full permissions, settings and release audit incomplete | — | — | Repository settings and external host access |
+| A-06 | P1 | Audit tests and acceptance coverage | Map every test to current intended behavior and classify failures | U | Failed test logs and targeted source review | Full test inventory not complete | — | — | Map complete test suite |
+
+### Root-Cause Failure Resolution (15%)
+
+| ID | Priority | Requirement | Acceptance criteria | Status | Implementation | Verification | Commit | Workflow run | Remaining issue |
+|---|---|---|---|---|---|---|---|---|---|
+| R-01 | P0 | Cross-browser audit hidden controls | Open current accordions; preserve export/import/reset assertions; pass all three engines | V | Round 1 test navigation repair | All three browser jobs passed | 8f403870d14807ce40266fe2487b0115484485ec | [47251132958](https://github.com/marcusdhaynes/MarmaladePlayer/actions/runs/47251132958) | Repeat qualification remains |
+| R-02 | P0 | Rapid UI obsolete copy selector | Verify current Host copy control and all tested viewports | V | Round 1 Host selector and label assertions | Rapid UI passes at 1280x850, 390x844, 320x568; separate thumbnail test fails | 8f403870d14807ce40266fe2487b0115484485ec | [47251109188](https://github.com/marcusdhaynes/MarmaladePlayer/actions/runs/47251109188) | Thumbnail failure tracked separately |
+| R-03 | P0 | Settings visual layout | Verify actual visible row and accordion non-overlap, navigation and accessibility on all viewports | P | Round 1 accordion fix; round 2 visible-geometry correction | Latest test fails overlap assertion; candidate not executed | Round 2 candidate | [47251109179](https://github.com/marcusdhaynes/MarmaladePlayer/actions/runs/47251109179) | Hidden category jump and other outdated paths still need review |
+| R-04 | P0 | Browser smoke toolbar and controls | Verify exact current toolbar and all player controls without weakened assertions | U | Round 1 toolbar order fixed | Next failure: hidden bufferToggle | 8f403870d14807ce40266fe2487b0115484485ec | [47251132972](https://github.com/marcusdhaynes/MarmaladePlayer/actions/runs/47251132972) | Inspect current Player Displays interaction |
+| R-05 | P0 | Scene and frame navigation | Open Timeline accordion and pass all original scene/frame assertions | P | Round 2 Timeline navigation fix | Prior failure hidden timelineScenes | Round 2 candidate | [47251109188](https://github.com/marcusdhaynes/MarmaladePlayer/actions/runs/47251109188) | Candidate test pending |
+| R-06 | P0 | WebRTC test server | Serve real JS/modules with correct MIME and retain nonblack video plus no-error assertions | P | Round 2 replaces stale fixture route allowlist; missing script HTTP failures recorded | Earlier script syntax error; cause candidate supported by HTML fallback source | Round 2 candidate | [47251132972](https://github.com/marcusdhaynes/MarmaladePlayer/actions/runs/47251132972) | Run Chromium and Firefox |
+| R-07 | P0 | Games and scoreboard | Pass layout, game session and all local file coverage | P | Round 1 opens Library & Games | Latest run in progress | 8f403870d14807ce40266fe2487b0115484485ec | [47251132939](https://github.com/marcusdhaynes/MarmaladePlayer/actions/runs/47251132939) | Wait for results |
+| R-08 | P0 | Guest room connection | Identify click timeout and verify real guest joins | U | Baseline log inspected | Timeout unresolved | a9d63ff7780f11efa3c8102abb7e60e3acca6527 | [47043889124](https://github.com/marcusdhaynes/MarmaladePlayer/actions/runs/47043889124) | Determine selector versus application defect |
+| R-09 | P0 | Room leave/rejoin defect | Resolve infrastructure cause if proven; otherwise document application defect without modifying source; pass original test before final gate | B | Original assertion retained | Host reconnects to exited room after leave; requires investigation or application authorization if genuine | a9d63ff7780f11efa3c8102abb7e60e3acca6527 | [47043889237](https://github.com/marcusdhaynes/MarmaladePlayer/actions/runs/47043889237) | Potential application defect; no app code edits authorized |
+| R-10 | P0 | Live subtitle diagnostic installation | Bound installation and verify complete diagnostic | P | Round 1 installation deadline | Baseline apt mirror stalled/cancelled | 8f403870d14807ce40266fe2487b0115484485ec | [47043889032](https://github.com/marcusdhaynes/MarmaladePlayer/actions/runs/47043889032) | Push-only workflow not yet qualified |
+| R-11 | P1 | Other failures and regressions | Classify and resolve every remaining relevant failed/cancelled workflow with logs | U | Initial triage | Full history unresolved | — | — | Review after current checks |
+
+### Build Speed Optimization (15%)
+
+| ID | Priority | Requirement | Acceptance criteria | Status | Implementation | Verification | Commit | Workflow run | Remaining issue |
+|---|---|---|---|---|---|---|---|---|---|
+| S-01 | P0 | Representative baseline | Record elapsed baseline for applicable build/deploy/test workflows, distinguish queue time | U | Baseline wall-clock durations recorded below | Queue/start and phase timings unavailable in returned job summaries | — | — | Collect exact job and step timestamps |
+| S-02 | P1 | Parallel independent jobs and suites | Demonstrate independent matrix/test jobs without reducing coverage | U | Desktop and audit matrices present | Broader DAG and redundant setup not evaluated | a9d63ff7780f11efa3c8102abb7e60e3acca6527 | [47043890177](https://github.com/marcusdhaynes/MarmaladePlayer/actions/runs/47043890177), [47251132958](https://github.com/marcusdhaynes/MarmaladePlayer/actions/runs/47251132958) | Measure runner usage |
+| S-03 | P1 | Dependency and compiler caches | Verify content-addressed cache keys and cold/warm reproducibility | U | Rust cache present in workflow summary | Hit rates, invalidation and npm/Gradle caches unverified | — | — | Audit caches |
+| S-04 | P1 | Build once and reuse artifacts | Reuse verified identical output across compatible targets; avoid duplicate generation/installation | U | Pages and DreamHost independently stage identical web assets | No shared artifact implementation | — | — | Design qualified artifact reuse |
+| S-05 | P1 | Changed-file/dependency-aware execution | Prove changes trigger all affected platforms and shared security gates | U | Existing paths in selected workflows | Coverage not proven | — | — | Dependency map and trigger tests |
+| S-06 | P1 | Incremental builds and checkout/network economy | Measure safe incremental compilation and avoid unnecessary checkout/download | U | Not implemented | No benchmark | — | — | Audit build scripts |
+| S-07 | P1 | Artifact compression and runner selection | Benchmark transfer/compression and runner size without reducing checks | U | Not implemented | No benchmark | — | — | Collect sizes and timings |
+| S-08 | P1 | Early deterministic failures | Run relevant syntax/contract checks before expensive work; verify no regression | U | Existing syntax checks in games and audit | Full coverage not verified | a9d63ff7780f11efa3c8102abb7e60e3acca6527 | [47251132958](https://github.com/marcusdhaynes/MarmaladePlayer/actions/runs/47251132958) | Map ordering across platforms |
+| S-09 | P0 | Measured optimized speed and resource use | Compare repeated cold/warm, queue, tests, packaging, deployment and runner consumption under equivalent conditions | U | Baseline elapsed only | No comparable optimized benchmark | — | — | Collect phase timestamps and cache states |
+
+### Independent Platform Qualification (10%)
+
+| ID | Priority | Requirement | Acceptance criteria | Status | Implementation | Verification | Commit | Workflow run | Remaining issue |
+|---|---|---|---|---|---|---|---|---|---|
+| P-01 | P0 | Desktop build matrix | Windows/macOS/Linux independent matrix jobs all build successfully at baseline | V | Existing desktop matrix | All three jobs successful | a9d63ff7780f11efa3c8102abb7e60e3acca6527 | [47043890177](https://github.com/marcusdhaynes/MarmaladePlayer/actions/runs/47043890177) | Install/runtime/release qualification separate |
+| P-02 | P0 | Android build and emulator | APK and independent emulator runs succeed at baseline | V | Existing APK and smoke workflows | APK and two emulator runs successful | a9d63ff7780f11efa3c8102abb7e60e3acca6527 | [47043889989](https://github.com/marcusdhaynes/MarmaladePlayer/actions/runs/47043889989), [47044413084](https://github.com/marcusdhaynes/MarmaladePlayer/actions/runs/47044413084), [47044146367](https://github.com/marcusdhaynes/MarmaladePlayer/actions/runs/47044146367) | Physical device qualification separate |
+| P-03 | P0 | iOS simulator build | Existing simulator build succeeds at baseline | V | Existing native iOS simulator workflow | Simulator workflow success | a9d63ff7780f11efa3c8102abb7e60e3acca6527 | [47043889251](https://github.com/marcusdhaynes/MarmaladePlayer/actions/runs/47043889251) | Signing/device and distribution scope to audit |
+| P-04 | P0 | Web platform qualification | Relevant browser, security, release gates and live revision all pass | U | Audit browser matrix passes on candidate | Browser smoke and room suites unresolved | a9d63ff7780f11efa3c8102abb7e60e3acca6527 | [47251132958](https://github.com/marcusdhaynes/MarmaladePlayer/actions/runs/47251132958), [47251132972](https://github.com/marcusdhaynes/MarmaladePlayer/actions/runs/47251132972) | Complete shared qualification |
+| P-05 | P0 | Browser extension qualification | Build/test/verify all supported extension packages and distribution | U | Extension workflow inventoried | No qualified run evidence | — | — | Inspect .mext and extension targets |
+| P-06 | P0 | Independent publication gates | Prove unrelated platform failure cannot block qualified release and shared gates cannot be bypassed | U | Separate workflows present | Gate mapping and negative tests absent | — | — | Audit all deployment dependencies |
+| P-07 | P0 | Coordinated and native release qualification | Determine supported channels, signing requirements, physical/runtime tests and aggregate gate where required | U | Simulator and desktop build baseline | No end-to-end release qualification | — | — | Inspect distribution requirements |
+
+### Test Reliability and Coverage (10%)
+
+| ID | Priority | Requirement | Acceptance criteria | Status | Implementation | Verification | Commit | Workflow run | Remaining issue |
+|---|---|---|---|---|---|---|---|---|---|
+| T-01 | P0 | Current intended UI contract | Verify all updated selectors/flows and regression assertions across supported sizes | P | Round 1/2 targeted test updates | Rapid UI and audit passed; other visual suites not qualified | 8f403870d14807ce40266fe2487b0115484485ec | [47251109188](https://github.com/marcusdhaynes/MarmaladePlayer/actions/runs/47251109188), [47251132958](https://github.com/marcusdhaynes/MarmaladePlayer/actions/runs/47251132958) | Remaining failures |
+| T-02 | P0 | Cross-browser audit coverage | All existing audit browser jobs pass without deleting assertions | V | Round 1 repair; diff reviewed | Chromium, Firefox, WebKit successful | 8f403870d14807ce40266fe2487b0115484485ec | [47251132958](https://github.com/marcusdhaynes/MarmaladePlayer/actions/runs/47251132958) | Repeat in final gate |
+| T-03 | P1 | Deterministic fixtures | Audit external dependencies and fixture correctness, verify realistic test fixtures | P | Round 2 WebRTC static fixture repair | Not executed | Round 2 candidate | [47251132972](https://github.com/marcusdhaynes/MarmaladePlayer/actions/runs/47251132972) | Inspect remaining servers and external mocks |
+| T-04 | P1 | Event-driven waits | Replace unjustified sleeps with bounded event or readiness conditions | U | Round 1 server readiness corrected | Other arbitrary sleeps remain | 8f403870d14807ce40266fe2487b0115484485ec | — | Audit suite |
+| T-05 | P1 | Deduplication without coverage loss | Map duplicate assertions, preserve independent platform/security coverage | U | No deletions of meaningful tests in candidate | Full coverage inventory absent | — | — | Compare suites |
+| T-06 | P0 | Repeated qualification | Repeat representative mandatory suites and record reliability, failures and rerun policy | U | One audit pass | No repeated candidate qualification | a9d63ff7780f11efa3c8102abb7e60e3acca6527 | [47251132958](https://github.com/marcusdhaynes/MarmaladePlayer/actions/runs/47251132958) | Wait for full suite, repeat |
+
+### Infrastructure Resilience and Recovery (10%)
+
+| ID | Priority | Requirement | Acceptance criteria | Status | Implementation | Verification | Commit | Workflow run | Remaining issue |
+|---|---|---|---|---|---|---|---|---|---|
+| I-01 | P0 | Bounded jobs and timeouts | All jobs and potentially hanging stages have appropriate explicit deadlines | U | Round 1 audit job and subtitle install deadlines | Other workflows not comprehensively reviewed | 8f403870d14807ce40266fe2487b0115484485ec | — | Audit deadline coverage |
+| I-02 | P0 | Server readiness and cleanup | Positive and negative readiness paths terminate and report useful diagnostics | P | Round 1 loop, process check and cleanup trap | Positive path passed on all engines; negative path not exercised | 8f403870d14807ce40266fe2487b0115484485ec | [47251132958](https://github.com/marcusdhaynes/MarmaladePlayer/actions/runs/47251132958) | Test failure path |
+| I-03 | P1 | Network/registry/apt recovery | Bounded retry with backoff and jitter only for transient failures | U | Existing apt retries and new install deadline | Failure classification/recovery not complete | a9d63ff7780f11efa3c8102abb7e60e3acca6527 | [47043889032](https://github.com/marcusdhaynes/MarmaladePlayer/actions/runs/47043889032) | Implement evidence-based retries |
+| I-04 | P1 | API limits and artifact propagation | Bounded API retries, artifact readiness and rate limit handling | U | Pages polls artifact visibility | No rate limit or failure-path qualification | a9d63ff7780f11efa3c8102abb7e60e3acca6527 | [47043889194](https://github.com/marcusdhaynes/MarmaladePlayer/actions/runs/47043889194) | Audit retry semantics |
+| I-05 | P1 | Runner, emulator and cache recovery | Test bounded recovery for verified transient runner/emulator/cache faults | U | Android emulator success baseline | No fault injection/recovery evidence | — | — | Audit |
+| I-06 | P0 | Deployment recovery | Prove bounded retries and preserve known-good publication under transient failure | U | Pages retry steps present | Recovery/atomicity not verified | — | — | Design safe publication |
+| I-07 | P0 | Deterministic failure handling | No retry masks deterministic app/security/test failures; incomplete artifacts cannot publish | U | Known failing assertions retained | End-to-end negative gate unverified | — | — | Qualify release failures |
+
+### Dependency and Toolchain Stability (5%)
+
+| ID | Priority | Requirement | Acceptance criteria | Status | Implementation | Verification | Commit | Workflow run | Remaining issue |
+|---|---|---|---|---|---|---|---|---|---|
+| D-01 | P0 | Manifest/lock consistency | All applicable dependency manifests and locks support reproducible installation | U | Workflow npm install patterns observed | Lockfile audit incomplete | — | — | Audit npm, Rust, Gradle, iOS |
+| D-02 | P1 | Runtime/compiler/SDK pinning | Pin compatible supported versions, verify local/CI parity | U | Node 22 and selected browser versions observed | Full toolchain pinning unverified | — | — | Inventory exact versions |
+| D-03 | P0 | Immutable action revisions and deprecations | Verify upstream commit SHAs and replace obsolete actions without breaking builds | U | Node 20 action warnings confirmed in baseline logs | No immutable pinning implemented | a9d63ff7780f11efa3c8102abb7e60e3acca6527 | [47043889862](https://github.com/marcusdhaynes/MarmaladePlayer/actions/runs/47043889862) | Verify upstream revisions |
+| D-04 | P0 | Vulnerability scanning and safe remediation | Audit dependencies and preserve behavior, report unsafely remediable findings | U | No dependency changes | No complete scan evidence | — | — | Run ecosystem scans |
+| D-05 | P1 | Dependency minimization | Identify/remove only proven unused build dependencies and verify compatibility | U | No changes | Not audited | — | — | Compare dependency graph |
+
+### Queue and Concurrency Management (5%)
+
+| ID | Priority | Requirement | Acceptance criteria | Status | Implementation | Verification | Commit | Workflow run | Remaining issue |
+|---|---|---|---|---|---|---|---|---|---|
+| Q-01 | P1 | Development cancellation | Prove superseded development runs cancel safely while current relevant checks remain | U | Audit concurrency cancel enabled | Full trigger/concurrency mapping incomplete | — | — | Measure duplicate runs |
+| Q-02 | P0 | Publication non-interruption | Prevent active production publication cancellation and stale overwrite | U | Pages/DreamHost currently cancel in progress | Risk not resolved | — | — | Design safe ordering |
+| Q-03 | P0 | Release serialization | Prevent overlapping publication, mismatched revision and release metadata corruption | U | Backup per-SHA concurrency | Cross-workflow release integrity not verified | — | — | Audit release jobs |
+| Q-04 | P1 | Commit consolidation and queue measurements | Avoid superseding active runs and measure queue/runner consumption | U | Round 2 staged separately; PR #37 not modified | Longitudinal measurements absent | Round 2 candidate | — | Collect timings |
+
+### Artifact and Release Management (5%)
+
+| ID | Priority | Requirement | Acceptance criteria | Status | Implementation | Verification | Commit | Workflow run | Remaining issue |
+|---|---|---|---|---|---|---|---|---|---|
+| F-01 | P0 | Baseline artifact inventory | Confirm native and Pages artifacts exist, nonempty, nonexpired and have digest metadata | V | Existing artifact uploads | Three desktop, Android, iOS simulator and Pages artifacts returned with sizes and SHA-256 metadata | a9d63ff7780f11efa3c8102abb7e60e3acca6527 | [47043890177](https://github.com/marcusdhaynes/MarmaladePlayer/actions/runs/47043890177), [47043889989](https://github.com/marcusdhaynes/MarmaladePlayer/actions/runs/47043889989), [47043889251](https://github.com/marcusdhaynes/MarmaladePlayer/actions/runs/47043889251), [47043889194](https://github.com/marcusdhaynes/MarmaladePlayer/actions/runs/47043889194) | Actual download and hash verification separate |
+| F-02 | P0 | Artifact integrity and reproducibility | Download and independently verify exact bytes, contents, version, commit linkage and repeatability | U | Metadata digests present | Bytes not downloaded/verified | — | — | Download and compare |
+| F-03 | P0 | Release publication and availability | Verify intended download/update channel and release metadata including signing | U | Native workflow success | Release availability/metadata not verified | — | — | Audit releases |
+| F-04 | P0 | Artifact availability before deploy | Verify artifact identity, visibility and failure handling before publication | U | Pages visibility check executed | Negative cases and exact digest link not qualified | a9d63ff7780f11efa3c8102abb7e60e3acca6527 | [47043889194](https://github.com/marcusdhaynes/MarmaladePlayer/actions/runs/47043889194) | Test propagation/failure |
+| F-05 | P1 | Naming, retention and race safety | Verify unique artifact naming, retention and collision-free association | U | Existing names observed | Policy audit incomplete | — | — | Review artifact lifecycle |
+| F-06 | P0 | Automatic update compatibility | Verify update metadata, package installation and original update mechanisms end to end | U | Baseline web update identity tests exist | End-to-end updates unverified | — | — | Test distribution clients |
+
+### Live Deployment and Cache Verification (5%)
+
+| ID | Priority | Requirement | Acceptance criteria | Status | Implementation | Verification | Commit | Workflow run | Remaining issue |
+|---|---|---|---|---|---|---|---|---|---|
+| L-01 | P0 | Baseline production revision and hashes | Historical actual deployed baseline identity and all stamped asset hashes verified for both domains | V | Existing release stamping and verification steps | Logs confirm exact baseline SHA and 37 live asset hashes at both sites | a9d63ff7780f11efa3c8102abb7e60e3acca6527 | [47043889147](https://github.com/marcusdhaynes/MarmaladePlayer/actions/runs/47043889147), [47043889194](https://github.com/marcusdhaynes/MarmaladePlayer/actions/runs/47043889194) | Current candidate publication separate |
+| L-02 | P0 | Current live version and assets | Independently verify actual current deployed revision and all required asset bytes after qualified publication | U | No candidate publication | Historical baseline logs only | — | — | Verify after qualified release |
+| L-03 | P0 | Pages configuration and routing | Confirm source/output, domain, base paths, permissions and routing | U | Existing deployments succeeded | Settings and routing coverage incomplete | — | — | Inspect Pages configuration |
+| L-04 | P0 | Cache and service worker correctness | Verify cache invalidation and offline/local data without destructive resets | U | Offline shell contract tests present | Full live stale-cache test absent | — | — | Test update path |
+| L-05 | P0 | Live functionality and data preservation | Verify live essential features, links, active operations and user preferences/data unchanged | U | Domain health baseline success | Full independent verification absent | a9d63ff7780f11efa3c8102abb7e60e3acca6527 | [47102141127](https://github.com/marcusdhaynes/MarmaladePlayer/actions/runs/47102141127) | Live smoke without production mutation |
+
+### Security and Permission Integrity (5%)
+
+| ID | Priority | Requirement | Acceptance criteria | Status | Implementation | Verification | Commit | Workflow run | Remaining issue |
+|---|---|---|---|---|---|---|---|---|---|
+| X-01 | P0 | Least privilege and credentials | Audit all workflow permissions, secret scope, checkout persistence and repository rules | U | Selected permissions read | Full audit not complete; DreamHost host-key checking disabled in existing workflow | — | — | Verify trusted host key and permissions before changing |
+| X-02 | P0 | Supply-chain and vulnerability protections | Verify scanners, immutable actions and dependency remediation without suppression | U | No security checks removed | Full scan/pinning unverified | — | — | Audit and run scanners |
+| X-03 | P0 | Signing and artifact privacy | Confirm signing, sensitive file exclusions and scoped publication | U | No changes to signing | Artifact privacy/signing unverified | — | — | Audit package contents and web staging |
+| X-04 | P0 | Branch protections and release safeguards | Verify no weakening and qualify relevant protection settings | U | No protection changes made | Actual branch settings not fully inspected | — | — | Read rules and permissions |
+| X-05 | P0 | No unauthorized costs or secrets | Infrastructure-only candidate adds no paid service or credential and no secret-bearing diff | V | Round 1 diff verified; round 2 planned tests/docs only | No service/billing/secret changes in reviewed round 1 diff | Round 2 candidate | — | Recheck every subsequent diff |
+
+### Application Preservation Verification (5%)
+
+| ID | Priority | Requirement | Acceptance criteria | Status | Implementation | Verification | Commit | Workflow run | Remaining issue |
+|---|---|---|---|---|---|---|---|---|---|
+| C-01 | P0 | Infrastructure-only diff | Verify exact baseline-to-candidate paths are exclusively tests/workflows/docs | V | Round 1 GitHub compare | Seven changed paths confined to tests/workflows | 8f403870d14807ce40266fe2487b0115484485ec | — | Recheck round 2 compare before accepting |
+| C-02 | P0 | Checkpoint and production ref unchanged | Verify main and checkpoint remain at baseline until qualification | V | Round 1 refs verified again in round 2 | main and checkpoint/002 resolve to baseline | Round 2 candidate | — | Recheck each round |
+| C-03 | P0 | Application behavior and appearance | All required runtime and visual tests pass without modifications | U | No application source changes | Several runtime suites fail | — | — | Full qualification |
+| C-04 | P0 | Data, security, integrations and architecture | Verify no changes to source/config/data and live integrity | U | Candidate scope limited to infrastructure | No external state verification | — | — | Final diff plus live verification |
+| C-05 | P0 | Pre-commit and final verification | Syntax, dependencies, build, tests, artifacts, cache/security and complete diff reviewed; record limits | U | GitHub diff review completed for round 1 | No local full execution; candidate tests pending | 8f403870d14807ce40266fe2487b0115484485ec | — | Qualify via CI |
+
+### Rollback and Regression Prevention (5%)
+
+| ID | Priority | Requirement | Acceptance criteria | Status | Implementation | Verification | Commit | Workflow run | Remaining issue |
+|---|---|---|---|---|---|---|---|---|---|
+| B-01 | P0 | Preserve Checkpoint 002 | Verify exact immutable baseline SHA remains reachable via checkpoint branch | V | Checkpoint branch created prior to directive | Ref verified at exact baseline SHA | a9d63ff7780f11efa3c8102abb7e60e3acca6527 | — | Maintain indefinitely |
+| B-02 | P0 | Inventory all known-good releases and checkpoints | Record all branches/tags, backups, integrity and restore references | U | Existing permanent backup workflow success | Full inventory not yet verified | a9d63ff7780f11efa3c8102abb7e60e3acca6527 | [47043889177](https://github.com/marcusdhaynes/MarmaladePlayer/actions/runs/47043889177) | Inspect releases/tags |
+| B-03 | P0 | Verified rollback artifact and procedure | Verify restoration and exact publication in safe non-production rehearsal | U | Existing rollback_ref mechanism and backup workflow | No restore rehearsal | — | — | Test safe restore |
+| B-04 | P0 | Atomic safe publication | Demonstrate failed deployment cannot damage functioning production; safe ordering and recovery | U | Existing rsync deployment and Pages publication | Atomicity not verified | — | — | Audit and test |
+| B-05 | P1 | Permanent regression prevention | Add/verify relevant regression tests, diagnostics, config/cache/permission checks for resolved failures | U | Round 1/2 targeted assertions and diagnostics | Comprehensive prevention not qualified | 8f403870d14807ce40266fe2487b0115484485ec | — | Verify candidate and add coverage |
+| B-06 | P0 | Final comprehensive acceptance | Every applicable criterion verified, repeated runs, live and download qualification, no unapproved cost and exact infra diff | U | Register created this round | Final gate not met | — | — | No completion declaration until all verified |
+
+## Baseline performance (wall time, includes queue; seconds)
+
+| Workflow | Baseline run | Elapsed seconds | Candidate evidence |
+|---|---:|---:|---|
+| DreamHost | 47043889147 | 202 | Not deployed |
+| Pages | 47043889194 | 315 | Not deployed |
+| Desktop matrix | 47043890177 | 518 | Not requalified |
+| Android APK | 47043889989 | 258 | Not requalified |
+| iOS simulator | 47043889251 | 260 | Not requalified |
+| Permanent backup | 47043889177 | 281 | Not requalified |
+| Host/guest media | 47043889237 | 2149 | 47251132962 in progress at observation |
+| Cross-browser audit | 47043888975 | 496 | 47251132958: 173 seconds, successful vs baseline failed |
+
+The audit wall time decreased 65.12% on these observed runs; differing failure outcomes, queue and cache conditions make it **not** a qualified speed improvement. Queue time, cold/warm builds, test/packaging/deploy phases, commit-to-publication and aggregate runner consumption require detailed step timestamps and comparable repeat runs. No benchmark fabricated.
+
+## Round 2 changes and remaining gates
+
+- Cross-browser audit verified; rapid UI subtest verified, while its thumbnail suite remains failing.
+- Baseline artifact digest metadata and historical live revision/37 asset hashes recorded for both hosts.
+- Candidate changes: test WebRTC fixture server serves actual checkout and records missing scripts; timeline test opens current accordion; visual geometry excludes collapsed rows and includes visible summaries. Existing assertions retained. Candidate not qualified. PR #37 remains active, no production merge.
+- Remaining critical: guest leave/rejoin assertion, guest connection timeout, browser smoke hidden buffer control, settings category jump, scene/frame and games qualification, dependency and deployment security audit (existing DreamHost host-key checking disabled), shared release gates, artifact reuse, comparable performance benchmarks.
+- No application source, production data, checkpoint or main branch change authorized. No new paid service. Local full browser tests unavailable via connector; use GitHub Actions for runtime verification. Next priority: finish active PR verification, diagnose genuine app defects without altering source, then qualify candidate and harden production publication before merge.
+
+**INCOMPLETE — 15.18%**
