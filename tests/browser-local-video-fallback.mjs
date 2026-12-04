@@ -12,7 +12,7 @@ mkdirSync(join(directory,'Season 1'));
 writeFileSync(join(directory,'Movie.mp4'),'test movie');
 writeFileSync(join(directory,'Season 1','Episode.mkv'),'test episode');
 writeFileSync(join(directory,'desktop.ini'),'not video');
-const types={'.html':'text/html','.js':'application/javascript',
+const types={'.html':'text/html','.js':'application/javascript','.mjs':'application/javascript','.json':'application/json','.wasm':'application/wasm',
   '.css':'text/css','.svg':'image/svg+xml'};
 const server=createServer((req,res)=>{
   const file=resolve(root,decodeURIComponent(new URL(req.url,'http://localhost').pathname.slice(1)||'index.html'));
@@ -29,6 +29,10 @@ const browser=await browserType.launch({headless:true,
 try{
   const page=await browser.newPage({viewport:{width:390,height:844}});
   const errors=[];page.on('pageerror',error=>errors.push(String(error)));
+  page.on('response',response=>{
+    const u=new URL(response.url());
+    if(u.hostname==='127.0.0.1'&&/\.(?:m?js)$/.test(u.pathname)&&(!response.ok()||!/(?:java|ecma)script/i.test(response.headers()['content-type']||'')))errors.push('Local script response '+response.status()+' '+u.pathname+' '+(response.headers()['content-type']||''));
+  });
   await page.route('**/peerjs@*/**',route=>route.fulfill({status:200,
     contentType:'application/javascript',body:'window.Peer=class {on(){} destroy(){}};'}));
   await page.goto('http://127.0.0.1:'+server.address().port+'/',{waitUntil:'domcontentloaded'});

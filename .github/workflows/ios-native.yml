@@ -31,12 +31,12 @@ jobs:
     runs-on: macos-latest
     timeout-minutes: 55
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4, observed and upstream verified
       - name: Normalize shared app icons before packaging
         run: |
           python -m pip install --quiet pillow
           python scripts/build_icon_assets.py
-      - uses: actions/setup-node@v4
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4, observed and upstream verified
         with:
           node-version: '22'
       - uses: actions/setup-python@v5
@@ -67,7 +67,7 @@ jobs:
         run: |
           test -d ios-build/Build/Products/Debug-iphonesimulator/App.app
           ditto -c -k --sequesterRsrc --keepParent ios-build/Build/Products/Debug-iphonesimulator/App.app MarmaladePlayer-iOS-Simulator.zip
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4, observed and upstream verified
         with:
           name: MarmaladePlayer-iOS-Simulator
           path: mobile/MarmaladePlayer-iOS-Simulator.zip

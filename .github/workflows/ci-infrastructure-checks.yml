@@ -14,7 +14,8 @@ on:
       - '.github/scripts/ci-pages-artifact.mjs'
       - 'tests/ci-pages-artifact.test.mjs'
       - 'tests/ci-publication-guard.test.cjs'
-      - '.github/workflows/ci-infrastructure-checks.yml'
+      - '.github/workflows/**'
+      - 'tests/ci-workflow-policy.test.mjs'
       - '.github/workflows/pages.yml'
       - '.github/workflows/deploy-dreamhost.yml'
   pull_request:
@@ -31,12 +32,14 @@ on:
       - '.github/scripts/ci-pages-artifact.mjs'
       - 'tests/ci-pages-artifact.test.mjs'
       - 'tests/ci-publication-guard.test.cjs'
-      - '.github/workflows/ci-infrastructure-checks.yml'
+      - '.github/workflows/**'
+      - 'tests/ci-workflow-policy.test.mjs'
       - '.github/workflows/pages.yml'
       - '.github/workflows/deploy-dreamhost.yml'
   workflow_dispatch:
 permissions:
   contents: read
+  actions: read
 jobs:
   guard-contract:
     runs-on: ubuntu-24.04
@@ -52,4 +55,27 @@ jobs:
           bash -n .github/scripts/ci-publication-guard.sh
           bash -n .github/scripts/ci-linux-deps.sh
           bash -n .github/scripts/ci-network-retry.sh
-      - run: node --test tests/ci-publication-guard.test.cjs tests/ci-atomic-publication.test.mjs tests/ci-live-retry.test.mjs tests/ci-network-retry.test.cjs tests/ci-pages-artifact.test.mjs
+      - run: node --test tests/ci-publication-guard.test.cjs tests/ci-atomic-publication.test.mjs tests/ci-live-retry.test.mjs tests/ci-network-retry.test.cjs tests/ci-pages-artifact.test.mjs tests/ci-workflow-policy.test.mjs
+      - name: Prepare non-production artifact readiness fixture
+        run: |
+          mkdir -p "$RUNNER_TEMP/artifact-readiness-fixture"
+          printf '%s\n' "$GITHUB_SHA" > "$RUNNER_TEMP/artifact-readiness-fixture/revision.txt"
+      - name: Upload isolated artifact using the Pages readiness contract name
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        with:
+          name: github-pages
+          path: ${{ runner.temp }}/artifact-readiness-fixture/revision.txt
+          retention-days: 1
+          if-no-files-found: error
+      - name: Qualify actual artifact API readiness and independent download
+        env:
+          GH_TOKEN: ${{ github.token }}
+          EXPECTED_HEAD_SHA: ${{ github.event.pull_request.head.sha || github.sha }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          GITHUB_SHA="$EXPECTED_HEAD_SHA" timeout --kill-after=5s 150s node .github/scripts/ci-pages-artifact.mjs
+          mkdir -p "$RUNNER_TEMP/artifact-readiness-download"
+          timeout --kill-after=5s 60s gh run download "$GITHUB_RUN_ID" --repo "$GITHUB_REPOSITORY" --name github-pages --dir "$RUNNER_TEMP/artifact-readiness-download"
+          cmp "$RUNNER_TEMP/artifact-readiness-fixture/revision.txt" "$RUNNER_TEMP/artifact-readiness-download/revision.txt"
+          echo 'PASS actual current-run artifact visibility and downloaded fixture bytes; no deployment'
