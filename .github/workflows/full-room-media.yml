@@ -23,9 +23,10 @@ jobs:
           node-version: '22'
       - name: Install test-only browser and local PeerJS signaling
         run: npm install --no-save --no-package-lock playwright@1.56.1 peerjs@1.5.5 peer@1.0.2
-      - run: npx playwright install --with-deps chromium
+      - name: Install browser and signed system dependencies with bounded network waits
+        run: bash .github/scripts/ci-linux-deps.sh browsers chromium
       - name: Install sample movie encoder
-        run: sudo apt-get update -qq && sudo apt-get install -y -qq ffmpeg iproute2
+        run: bash .github/scripts/ci-linux-deps.sh packages ffmpeg iproute2
       - name: Test real Marmalade room media flow
         env:
           MARMALADE_NETEM: ${{ matrix.scenario == 'network' && '1' || '0' }}
@@ -41,9 +42,10 @@ jobs:
           node-version: '22'
       - name: Install test-only browser and local PeerJS signaling
         run: npm install --no-save --no-package-lock playwright@1.56.1 peerjs@1.5.5 peer@1.0.2
-      - run: npx playwright install --with-deps chromium
+      - name: Install browser and signed system dependencies with bounded network waits
+        run: bash .github/scripts/ci-linux-deps.sh browsers chromium
       - name: Install sample movie encoder
-        run: sudo apt-get update -qq && sudo apt-get install -y -qq ffmpeg
+        run: bash .github/scripts/ci-linux-deps.sh packages ffmpeg
       - name: Measure guest frame continuity on direct and relay paths
         run: node tests/guest-playback-continuity.mjs
   long-playback:
@@ -57,9 +59,10 @@ jobs:
           node-version: '22'
       - name: Install test-only browser and local PeerJS signaling
         run: npm install --no-save --no-package-lock playwright@1.56.1 peerjs@1.5.5 peer@1.0.2
-      - run: npx playwright install --with-deps chromium
+      - name: Install browser and signed system dependencies with bounded network waits
+        run: bash .github/scripts/ci-linux-deps.sh browsers chromium
       - name: Install sample movie encoder and original-file decoder
-        run: sudo apt-get update -qq && sudo apt-get install -y -qq ffmpeg && node scripts/install-mkv-decoder.mjs
+        run: bash .github/scripts/ci-linux-deps.sh packages ffmpeg && node scripts/install-mkv-decoder.mjs
       - name: Play a long movie on a direct path and through TURN
         env:
           MARMALADE_LONG_MS: '90000'
@@ -75,9 +78,10 @@ jobs:
           node-version: '22'
       - name: Install test-only browser and local PeerJS signaling
         run: npm install --no-save --no-package-lock playwright@1.56.1 peerjs@1.5.5 peer@1.0.2
-      - run: npx playwright install --with-deps chromium
+      - name: Install browser and signed system dependencies with bounded network waits
+        run: bash .github/scripts/ci-linux-deps.sh browsers chromium
       - name: Install sample movie encoder and original-file decoder
-        run: sudo apt-get update -qq && sudo apt-get install -y -qq ffmpeg && node scripts/install-mkv-decoder.mjs
+        run: bash .github/scripts/ci-linux-deps.sh packages ffmpeg && node scripts/install-mkv-decoder.mjs
       - name: Watch a multi-gigabyte 1080p file for ten minutes
         env:
           MARMALADE_REAL_MS: '600000'
@@ -93,9 +97,10 @@ jobs:
           node-version: '22'
       - name: Install test-only browser and local PeerJS signaling
         run: npm install --no-save --no-package-lock playwright@1.56.1 peerjs@1.5.5 peer@1.0.2
-      - run: npx playwright install --with-deps chromium
+      - name: Install browser and signed system dependencies with bounded network waits
+        run: bash .github/scripts/ci-linux-deps.sh browsers chromium
       - name: Install sample movie encoder and original-file decoder
-        run: sudo apt-get update -qq && sudo apt-get install -y -qq ffmpeg && node scripts/install-mkv-decoder.mjs
+        run: bash .github/scripts/ci-linux-deps.sh packages ffmpeg && node scripts/install-mkv-decoder.mjs
       - name: Play guest sound with and without a Join click
         run: node tests/guest-join-audio.mjs
   background-tab-sync:
@@ -109,9 +114,10 @@ jobs:
           node-version: '22'
       - name: Install test-only browser and local PeerJS signaling
         run: npm install --no-save --no-package-lock playwright@1.56.1 peerjs@1.5.5 peer@1.0.2
-      - run: npx playwright install --with-deps chromium
+      - name: Install browser and signed system dependencies with bounded network waits
+        run: bash .github/scripts/ci-linux-deps.sh browsers chromium
       - name: Install sample movie encoder and original-file decoder
-        run: sudo apt-get update -qq && sudo apt-get install -y -qq ffmpeg && node scripts/install-mkv-decoder.mjs
+        run: bash .github/scripts/ci-linux-deps.sh packages ffmpeg && node scripts/install-mkv-decoder.mjs
       - name: Keep the guest with a hidden, frozen host
         run: node tests/background-tab-sync.mjs
   large-file-memory:
@@ -125,9 +131,10 @@ jobs:
           node-version: '22'
       - name: Install test-only browser and local PeerJS signaling
         run: npm install --no-save --no-package-lock playwright@1.56.1 peerjs@1.5.5 peer@1.0.2
-      - run: npx playwright install --with-deps chromium
+      - name: Install browser and signed system dependencies with bounded network waits
+        run: bash .github/scripts/ci-linux-deps.sh browsers chromium
       - name: Install sample movie encoder and original-file decoder
-        run: sudo apt-get update -qq && sudo apt-get install -y -qq ffmpeg && node scripts/install-mkv-decoder.mjs
+        run: bash .github/scripts/ci-linux-deps.sh packages ffmpeg && node scripts/install-mkv-decoder.mjs
       - name: Play a multi-gigabyte file and bound both heaps
         run: node tests/large-file-memory.mjs
   host-room-stability:
@@ -141,9 +148,10 @@ jobs:
           node-version: '22'
       - name: Install test-only browser and local PeerJS signaling
         run: npm install --no-save --no-package-lock playwright@1.56.1 peerjs@1.5.5 peer@1.0.2
-      - run: npx playwright install --with-deps chromium
+      - name: Install browser and signed system dependencies with bounded network waits
+        run: bash .github/scripts/ci-linux-deps.sh browsers chromium
       - name: Install sample movie encoder and original-file decoder
-        run: sudo apt-get update -qq && sudo apt-get install -y -qq ffmpeg && node scripts/install-mkv-decoder.mjs
+        run: bash .github/scripts/ci-linux-deps.sh packages ffmpeg && node scripts/install-mkv-decoder.mjs
       - name: Keep one room id through signaling loss, reload, and a long soak
         env:
           MARMALADE_SOAK_MS: '1200000'
@@ -161,9 +169,10 @@ jobs:
           node-version: '22'
       - name: Install test-only browser and local PeerJS signaling
         run: npm install --no-save --no-package-lock playwright@1.56.1 peerjs@1.5.5 peer@1.0.2
-      - run: npx playwright install --with-deps chromium
+      - name: Install browser and signed system dependencies with bounded network waits
+        run: bash .github/scripts/ci-linux-deps.sh browsers chromium
       - name: Install sample movie encoder
-        run: sudo apt-get update -qq && sudo apt-get install -y -qq ffmpeg
+        run: bash .github/scripts/ci-linux-deps.sh packages ffmpeg
       - name: Reopen a movie at the saved time
         run: node tests/resume-position.mjs
   far-host-quality:
@@ -177,8 +186,9 @@ jobs:
           node-version: '22'
       - name: Install test-only browser and local PeerJS signaling
         run: npm install --no-save --no-package-lock playwright@1.56.1 peerjs@1.5.5 peer@1.0.2
-      - run: npx playwright install --with-deps chromium
+      - name: Install browser and signed system dependencies with bounded network waits
+        run: bash .github/scripts/ci-linux-deps.sh browsers chromium
       - name: Install sample movie encoder, traffic control, and original-file decoder
-        run: sudo apt-get update -qq && sudo apt-get install -y -qq ffmpeg iproute2 && node scripts/install-mkv-decoder.mjs
+        run: bash .github/scripts/ci-linux-deps.sh packages ffmpeg iproute2 && node scripts/install-mkv-decoder.mjs
       - name: Measure 1080p recovery across a 300 ms link
         run: node tests/far-host-quality.mjs

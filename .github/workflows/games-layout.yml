@@ -34,7 +34,8 @@ jobs:
           node --check games.js
           node --check tests/games-ui.mjs
       - run: npm install --no-save --no-package-lock playwright@1.56.1
-      - run: npx playwright install --with-deps chromium firefox webkit
+      - name: Install browser and signed system dependencies with bounded network waits
+        run: bash .github/scripts/ci-linux-deps.sh browsers chromium firefox webkit
       - name: Check Games window height and scoreboard alignment
         run: node tests/games-ui.mjs
       - name: Verify OnlyFrames session, random videos, timestamp picker and End Game

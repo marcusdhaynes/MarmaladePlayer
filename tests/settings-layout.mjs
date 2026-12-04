@@ -107,7 +107,19 @@ try{
       // Closed accordion descendants have no layout boxes; measure only visible rows.
       // Also include the visible accordion summaries in DOM order.
       const visibleItems=[...vis[0].querySelectorAll('.settings-group > summary,.settings-row,.settings-action-row')]
-        .filter(el=>!el.hidden&&el.getClientRects().length>0&&getComputedStyle(el).visibility!=='hidden');
+        .filter(el=>{
+        // Chromium can expose rectangles of closed-details contents even
+        // when those contents are not painted. Walk every ancestor explicitly.
+        for(let node=el;node&&node!==vis[0];node=node.parentElement){
+          const style=getComputedStyle(node);
+          if(node.hidden||style.display==='none'||style.visibility==='hidden'||style.contentVisibility==='hidden')return false;
+          if(node.tagName==='DETAILS'&&!node.open&&node!==el){
+            const summary=node.querySelector(':scope > summary');
+            if(!summary?.contains(el))return false;
+          }
+        }
+        return el.getClientRects().length>0;
+      });
       const positions=visibleItems.flatMap((el,i)=>{const q=el.getBoundingClientRect();return q.width>0&&q.height>0?[{i,label:el.id||el.textContent.trim().slice(0,80),top:q.top,bottom:q.bottom,left:q.left,right:q.right,ancestors:visibleItems.flatMap((parent,j)=>parent!==el&&parent.contains(el)?[j]:[])}]:[];});
       return {panel:{top:r.top,left:r.left,right:r.right,bottom:r.bottom,width:r.width,height:r.height},
         viewport:{width:innerWidth,height:innerHeight},visible:vis.map(el=>el.dataset.settingsPage),

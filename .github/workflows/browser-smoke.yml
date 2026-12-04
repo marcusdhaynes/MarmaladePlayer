@@ -21,9 +21,10 @@ jobs:
           node --check media-library.js
           node --check tests/media-library.mjs
       - run: npm install --no-save --no-package-lock playwright@1.56.1
-      - run: npx playwright install --with-deps chromium firefox
+      - name: Install browser and signed system dependencies with bounded network waits
+        run: bash .github/scripts/ci-linux-deps.sh browsers chromium firefox
       - name: Prepare local-video verification fixture encoder
-        run: sudo apt-get update -qq && sudo apt-get install -y -qq ffmpeg
+        run: bash .github/scripts/ci-linux-deps.sh packages ffmpeg
       - name: Verify fixed duration and caption seek regressions
         run: node tests/media-timeline-regression.mjs
       - run: node tests/browser-smoke.mjs
