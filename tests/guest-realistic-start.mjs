@@ -190,6 +190,8 @@ try {
       return {
         t: performance.now(), time: visible?.currentTime || 0, paused: !!(visible && visible.paused),
         h: visible?.videoHeight || 0, cover: !!(cover && !cover.hidden),
+        readyState: visible?.readyState ?? null, playbackRate: visible?.playbackRate ?? null,
+        bufferedAhead: visible?.buffered?.length ? Math.max(0,visible.buffered.end(visible.buffered.length-1)-visible.currentTime) : 0,
         source: state?.source || '', muted: !!(player && player.muted),
         audio: state?.guestAudioContext?.state || '', relay: !!state?.guestAudioFallback,
         unlock: !!state?.audioUnlockRequired
@@ -209,6 +211,19 @@ try {
     await new Promise(resolve => setTimeout(resolve, 250));
   }
   const summary = summarize(rows);
+  if(summary.worstStall >= .5 || summary.firstMinuteStalls > 0){
+    // Diagnostic only. Preserve every original sample and assertion.
+    // Record the measured wall intervals and media clock deltas around
+    // each suspected stall without disclosing room or signaling secrets.
+    const spans=[];
+    for(let i=1;i<rows.length;i++){
+      const a=rows[i-1],b=rows[i],wall=(b.t-a.t)/1000,moved=b.time-a.time;
+      if(moved<Math.min(.08,wall*.3)&&a.cover===b.cover&&Math.abs(moved)<=3){
+        spans.push({at:Math.round(b.t-rows[0].t),wall,moved,cover:b.cover,source:b.source,paused:b.paused,h:b.h,readyState:b.readyState,bufferedAhead:b.bufferedAhead,playbackRate:b.playbackRate});
+      }
+    }
+    console.log('REALISTIC STALL DIAGNOSTICS',JSON.stringify({count:spans.length,first:spans.slice(0,24),last:spans.slice(-12)}));
+  }
   console.log('GUEST', JSON.stringify(summary));
   console.log('MEMORY SERIES', JSON.stringify(memory));
   const endRoom = await host.evaluate(() => window.MarmaladeAddonBridge.state.code);

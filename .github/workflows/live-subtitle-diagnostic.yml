@@ -1,7 +1,7 @@
 name: Live subtitle window diagnostic
 on:
   push:
-    branches: [main, ci/completion-register]
+    branches: [main, ci/completion-register, ci/round-018-staging]
   workflow_dispatch:
 permissions:
   contents: read

@@ -17,8 +17,18 @@ try{
     page.on('response',r=>{if(/watch-sync-subtitles|subtitle-search|\/index.html/.test(r.url()))
       console.log('RESOURCE',r.status(),r.url());});
     const response=await page.goto(url,{waitUntil:'domcontentloaded',timeout:30000});
-    assert(response?.ok(),'Navigation did not return success');
     console.log('NAV',url,{status:response?.status(),landed:page.url(),title:await page.title()});
+    // GitHub project Pages uses the repository's canonical case-sensitive
+    // /MarmaladePlayer/ path. Preserve the old lowercase probe as an
+    // explicit routing observation, not a required distribution destination.
+    // A 404 is the only accepted negative response, not a timeout or 5xx.
+    if(url==='https://marcusdhaynes.github.io/marmaladeplayer/' && response?.status()===404){
+      assert.equal(new URL(page.url()).pathname,'/marmaladeplayer/');
+      assert.equal(await page.locator('#dropZone').count(),0,'Unexpected player on missing path');
+      console.log('LOWERCASE ROUTING PROBE: HTTP 404; canonical Pages and production must independently pass');
+      continue;
+    }
+    assert(response?.ok(),'Navigation did not return success: HTTP '+response?.status());
     await page.waitForFunction(()=>!!window.MarmaladeAddonBridge&&!!window.MarmaladeSubtitleFinder&&!!window.MarmaladeSubtitleClock,{},{timeout:15000});
     const initial=await page.evaluate(()=>({
       stage:!!document.getElementById('dropZone'),buttons:document.querySelectorAll('#subtitlesBtn').length,

@@ -2,7 +2,7 @@ name: Publish Marmalade Player web
 
 on:
   push:
-    branches: [main, ci/completion-register]
+    branches: [main, ci/completion-register, ci/round-018-staging]
   workflow_dispatch:
 
 permissions:
@@ -117,7 +117,7 @@ jobs:
         run: node scripts/stamp-web-release.mjs verify "$PAGE_URL"
 
   qualify-web:
-    if: github.ref == 'refs/heads/ci/completion-register'
+    if: github.ref == 'refs/heads/ci/completion-register' || github.ref == 'refs/heads/ci/round-018-staging'
     runs-on: ubuntu-latest
     timeout-minutes: 15
     permissions:
@@ -174,4 +174,9 @@ jobs:
       - name: Verify exact staged web identity without production credentials
         run: |
           node scripts/stamp-web-release.mjs verify-local "$GITHUB_SHA"
-          node --test tests/web-release.test.mjs tests/update-identity.test.mjs tests/native-package-assets.test.mjs
+          node --test tests/web-release.test.mjs tests/update-identity.test.mjs
+      - name: Prepare and verify native payload fixtures using the existing audit sequence
+        run: |
+          node desktop/scripts/prepare-web.mjs
+          node mobile/scripts/prepare-web.mjs
+          node --test tests/native-package-assets.test.mjs
