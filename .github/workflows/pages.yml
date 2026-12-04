@@ -13,11 +13,13 @@ permissions:
 
 concurrency:
   group: marmalade-pages
-  cancel-in-progress: true
+  cancel-in-progress: false
 
 jobs:
   deploy:
+    if: github.ref == 'refs/heads/main'
     runs-on: ubuntu-latest
+    timeout-minutes: 20
     environment:
       name: github-pages
       url: ${{ steps.deployment.outputs.page_url || steps.retry1.outputs.page_url || steps.retry2.outputs.page_url }}
@@ -86,12 +88,29 @@ jobs:
           exit 1
       - name: Allow Pages artifact service to converge
         run: sleep 15
+      - name: Reject stale Pages publication
+        env:
+          GH_TOKEN: ${{ github.token }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          latest="$(timeout 30s gh api "repos/$GITHUB_REPOSITORY/git/ref/heads/main" --jq '.object.sha')"
+          test "$latest" = "$GITHUB_SHA" || { echo 'Refusing stale Pages publication' >&2; exit 1; }
       - id: deployment
         uses: actions/deploy-pages@v4
         continue-on-error: true
       - name: Wait before retrying deployment
         if: steps.deployment.outcome == 'failure'
         run: sleep 20
+      - name: Recheck revision before retry
+        if: steps.deployment.outcome == 'failure'
+        env:
+          GH_TOKEN: ${{ github.token }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          latest="$(timeout 30s gh api "repos/$GITHUB_REPOSITORY/git/ref/heads/main" --jq '.object.sha')"
+          test "$latest" = "$GITHUB_SHA" || { echo 'Refusing stale Pages publication' >&2; exit 1; }
       - id: retry1
         if: steps.deployment.outcome == 'failure'
         uses: actions/deploy-pages@v4
@@ -99,6 +118,15 @@ jobs:
       - name: Wait before final deployment attempt
         if: steps.retry1.outcome == 'failure'
         run: sleep 40
+      - name: Recheck revision before final retry
+        if: steps.retry1.outcome == 'failure'
+        env:
+          GH_TOKEN: ${{ github.token }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          latest="$(timeout 30s gh api "repos/$GITHUB_REPOSITORY/git/ref/heads/main" --jq '.object.sha')"
+          test "$latest" = "$GITHUB_SHA" || { echo 'Refusing stale Pages publication' >&2; exit 1; }
       - id: retry2
         if: steps.retry1.outcome == 'failure'
         uses: actions/deploy-pages@v4

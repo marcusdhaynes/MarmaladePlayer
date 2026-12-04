@@ -10,14 +10,20 @@ on:
         required: false
         type: string
 
-# Prevent a superseded deploy from replacing a newer production release.
+# Never interrupt an active production transfer. Reject stale revisions before publication.
 concurrency:
   group: marmaladeum-dreamhost-main
-  cancel-in-progress: true
+  cancel-in-progress: false
+
+permissions:
+  contents: read
 
 jobs:
   build-and-deploy:
+    # Only main may publish, including explicit rollback dispatches.
+    if: github.ref == 'refs/heads/main'
     runs-on: ubuntu-latest
+    timeout-minutes: 20
     steps:
       - name: Validate requested rollback version
         if: ${{ github.event_name == 'workflow_dispatch' && inputs.rollback_ref != '' }}
@@ -83,6 +89,16 @@ jobs:
           git fetch --depth=1 origin "$GITHUB_SHA"
           git show "$GITHUB_SHA:scripts/stamp-web-release.mjs" > "$RUNNER_TEMP/stamp-web-release.mjs"
           node "$RUNNER_TEMP/stamp-web-release.mjs" stamp "$(git rev-parse HEAD)"
+
+      - name: Reject stale automatic publication
+        if: ${{ inputs.rollback_ref == '' || github.event_name != 'workflow_dispatch' }}
+        env:
+          GH_TOKEN: ${{ github.token }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          latest="$(timeout 30s gh api "repos/$GITHUB_REPOSITORY/git/ref/heads/main" --jq '.object.sha')"
+          test "$latest" = "$GITHUB_SHA" || { echo 'Refusing stale production publication' >&2; exit 1; }
 
       # Same deploy mechanism as somniel.com (Oct 31, 2026): rsync over SSH
       # using a dedicated deploy key (DREAMHOST_SSH_KEY secret). Password-based

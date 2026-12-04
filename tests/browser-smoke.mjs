@@ -1,13 +1,13 @@
 import assert from 'node:assert/strict';
 import { readFileSync, mkdtempSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
-import { join } from 'node:path';
+import { join, resolve, sep, extname } from 'node:path';
+import { fileURLToPath } from 'node:url';
 import { execFileSync } from 'node:child_process';
 import { createHash } from 'node:crypto';
 import { createServer } from 'node:http';
 import { chromium } from 'playwright';
 
-const html = readFileSync(new URL('../index.html', import.meta.url), 'utf8');
 const infoJs = readFileSync(new URL('../movie-info.js', import.meta.url), 'utf8');
 const parserStart = infoJs.indexOf('function parseFilename(name) {');
 assert(parserStart >= 0, 'The filename parser must remain available');
@@ -24,77 +24,30 @@ assert.deepEqual(parseMovieFilename('Oz.S02E02.WEBRip.mkv'),
 assert.deepEqual(parseMovieFilename('The.Last.of.Us.1x03.720p.mp4'),
   {title:'The Last of Us',year:null,kind:'tv',season:1,episode:3});
 const port = 38817;
-const server = createServer((req,res) => {
-  const pathname=new URL(req.url,'http://localhost').pathname;
-  if(['/games.js','/games.css','/updates-ui.css',
-      '/assets/onlyframes-logo.svg','/assets/onlyframes-poster.svg','/rolling-buffer.js'].includes(pathname)){
-    const contentType=pathname.endsWith('.js')?'application/javascript':
-      pathname.endsWith('.css')?'text/css':'image/svg+xml';
-    res.writeHead(200,{'content-type':contentType});
-    res.end(readFileSync(new URL('..'+pathname,import.meta.url)));
-    return;
+// Serve the actual checkout, including newly added scripts and modules.
+const root=resolve(fileURLToPath(new URL('../',import.meta.url)));
+const mime={'.html':'text/html;charset=utf-8','.js':'application/javascript','.mjs':'application/javascript',
+  '.css':'text/css','.json':'application/json','.webmanifest':'application/manifest+json',
+  '.svg':'image/svg+xml','.png':'image/png','.webp':'image/webp','.ico':'image/x-icon',
+  '.wasm':'application/wasm','.woff2':'font/woff2','.woff':'font/woff'};
+const server=createServer((req,res)=>{
+  let pathname;
+  try{pathname=decodeURIComponent(new URL(req.url,'http://localhost').pathname);}
+  catch{res.writeHead(400);res.end();return;}
+  if(pathname==='/manifest.webmanifest'){
+    res.writeHead(200,{'content-type':'application/manifest+json'});
+    res.end('{"name":"Marmalade","start_url":"./"}');return;
   }
-
-  if (req.url?.startsWith('/rapid-controls.js') || req.url?.startsWith('/subtitle-compact.js') || req.url?.startsWith('/seek-preview.js') || req.url?.startsWith('/adaptive-brightness.js') || req.url?.startsWith('/standalone-pip.js') || req.url?.startsWith('/updates.js')) {
-    const name=req.url.split('?')[0];
-    res.writeHead(200,{'content-type':'application/javascript'});
-    res.end(readFileSync(new URL('..'+name,import.meta.url),'utf8'));
-  } else if (req.url?.startsWith('/rapid-controls.css')) {
-    res.writeHead(200,{'content-type':'text/css'});
-    res.end(readFileSync(new URL('../rapid-controls.css',import.meta.url),'utf8'));
-  } else if (req.url?.startsWith('/settings-layout.js')) {
-    res.writeHead(200, {'content-type':'application/javascript'});
-    res.end(readFileSync(new URL('../settings-layout.js', import.meta.url), 'utf8'));
-  } else if (req.url?.startsWith('/settings-layout.css')) {
-    res.writeHead(200, {'content-type':'text/css'});
-    res.end(readFileSync(new URL('../settings-layout.css', import.meta.url), 'utf8'));
-  } else if (req.url?.startsWith('/subtitle-archive.js')) {
-    res.writeHead(200, {'content-type':'application/javascript'});
-    res.end(readFileSync(new URL('../subtitle-archive.js', import.meta.url), 'utf8'));
-  } else if (req.url?.startsWith('/subtitle-codec.js')) {
-    res.writeHead(200, {'content-type':'application/javascript'});
-    res.end(readFileSync(new URL('../subtitle-codec.js', import.meta.url), 'utf8'));
-  } else if (req.url?.startsWith('/subtitle-search.js')) {
-    res.writeHead(200, {'content-type':'application/javascript'});
-    res.end(readFileSync(new URL('../subtitle-search.js', import.meta.url), 'utf8'));
-  } else if (req.url?.startsWith('/subtitle-match.js')) {
-    res.writeHead(200, {'content-type':'application/javascript'});
-    res.end(readFileSync(new URL('../subtitle-match.js', import.meta.url), 'utf8'));
-  } else if (req.url?.startsWith('/mkv-decoder-io.js') || req.url?.startsWith('/mkv-asyncify-worker.js')) {
-    const file=req.url.split('?')[0];
-    res.writeHead(200,{'content-type':'application/javascript'});
-    res.end(readFileSync(new URL('..'+file,import.meta.url)));
-  } else if (req.url?.startsWith('/auto-mkv-audio.js')) {
-    res.writeHead(200, {'content-type':'application/javascript'});
-    res.end(readFileSync(new URL('../auto-mkv-audio.js', import.meta.url), 'utf8'));
-  } else if (req.url?.startsWith('/watch-sync-subtitles.js')) {
-    res.writeHead(200, {'content-type':'application/javascript'});
-    res.end(readFileSync(new URL('../watch-sync-subtitles.js', import.meta.url), 'utf8'));
-  } else if (req.url?.startsWith('/manifest.webmanifest')) {
-    res.writeHead(200, {'content-type':'application/manifest+json'});
-    res.end('{"name":"Marmalade","start_url":"./"}');
-  } else if (req.url?.startsWith('/favicon.svg')) {
-    res.writeHead(200, {'content-type':'image/svg+xml'}); res.end('<svg xmlns="http://www.w3.org/2000/svg"></svg>');
-  } else if (req.url?.startsWith('/public-movie-info.js')) {
-    res.writeHead(200, {'content-type':'application/javascript'});
-    res.end(readFileSync(new URL('../public-movie-info.js', import.meta.url), 'utf8'));
-  } else if (req.url?.startsWith('/movie-info.js')) {
-    res.writeHead(200, {'content-type':'application/javascript'});
-    res.end(readFileSync(new URL('../movie-info.js', import.meta.url), 'utf8'));
-  } else if (req.url?.startsWith('/movie-info.css')) {
-    res.writeHead(200, {'content-type':'text/css'});
-    res.end(readFileSync(new URL('../movie-info.css', import.meta.url), 'utf8'));
-  } else if (req.url?.startsWith('/media-library.js')) {
-    res.writeHead(200, {'content-type':'application/javascript'});
-    res.end(readFileSync(new URL('../media-library.js', import.meta.url), 'utf8'));
-  } else if (req.url?.startsWith('/media-library.css')) {
-    res.writeHead(200, {'content-type':'text/css'});
-    res.end(readFileSync(new URL('../media-library.css', import.meta.url), 'utf8'));
-  } else if (req.url?.startsWith('/sw.js')) {
-    res.writeHead(200, {'content-type':'application/javascript'}); res.end('');
-  } else {
-    res.writeHead(200, {'content-type':'text/html;charset=utf-8'});res.end(html);
+  if(pathname==='/sw.js'){
+    res.writeHead(200,{'content-type':'application/javascript'});res.end('');return;
   }
+  const file=resolve(root,'.'+(pathname==='/'?'/index.html':pathname));
+  if(!file.startsWith(root+sep)){res.writeHead(403);res.end();return;}
+  try{
+    const data=readFileSync(file);
+    res.writeHead(200,{'content-type':mime[extname(file)]||'application/octet-stream'});
+    res.end(data);
+  }catch{res.writeHead(404);res.end();}
 });
 await new Promise(resolve=>server.listen(port,'127.0.0.1',resolve));
 const browser = await chromium.launch({headless:true,args:['--no-sandbox']});
@@ -117,6 +70,10 @@ try {
     const page = await browser.newPage({viewport});
     const errors=[];
     page.on('pageerror', error => errors.push(error.stack || String(error)));
+    page.on('response',response=>{
+      if(response.url().startsWith('http://127.0.0.1:'+port+'/')&&response.request().resourceType()==='script'&&response.status()>=400)
+        errors.push('Local script HTTP '+response.status()+': '+response.url());
+    });
     await page.route('**/npm/peerjs@*/**', route=>route.fulfill({status:200,contentType:'application/javascript',body:'window.Peer = function(){};'}));
     await page.route('**/mediainfo.js@*', route=>route.fulfill({status:200,contentType:'application/javascript',body:'window.MediaInfo = async () => ({analyzeData:async()=>({media:{track:[]}})});'}));
     await page.goto('http://127.0.0.1:'+port+'/',{waitUntil:'domcontentloaded'});
@@ -431,6 +388,10 @@ try {
     });
     const errors=[];
     page.on('pageerror',e=>errors.push(e.stack||String(e)));
+    page.on('response',response=>{
+      if(response.url().startsWith('http://127.0.0.1:'+port+'/')&&response.request().resourceType()==='script'&&response.status()>=400)
+        errors.push('Local script HTTP '+response.status()+': '+response.url());
+    });
     await page.route('**/npm/peerjs@*/**',route=>route.fulfill({
       status:200,contentType:'application/javascript',body:fakePeer}));
     await page.route('**/mediainfo.js@*', route=>route.fulfill({status:200,contentType:'application/javascript',body:'window.MediaInfo = async () => ({analyzeData:async()=>({media:{track:[]}})});'}));
