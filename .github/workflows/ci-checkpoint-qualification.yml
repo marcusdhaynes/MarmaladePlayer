@@ -1,0 +1,64 @@
+name: CI Checkpoint 002 Download and Restore Qualification
+on:
+  pull_request:
+    branches: [main]
+    paths:
+      - '.github/fixtures/checkpoint-002-release.json'
+      - '.github/scripts/verify-checkpoint-assets.py'
+      - '.github/workflows/ci-checkpoint-qualification.yml'
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  restore:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+      - name: Download exact immutable checkpoint release assets
+        env:
+          GH_TOKEN: ${{ github.token }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          mkdir "$RUNNER_TEMP/checkpoint-download"
+          timeout --kill-after=5s 180s gh release download marmalade-backup-a9d63ff7780f --repo "$GITHUB_REPOSITORY" --dir "$RUNNER_TEMP/checkpoint-download"
+      - name: Verify pinned sizes and SHA256 and extract web snapshot
+        run: python3 .github/scripts/verify-checkpoint-assets.py .github/fixtures/checkpoint-002-release.json "$RUNNER_TEMP/checkpoint-download" "$RUNNER_TEMP/checkpoint-web"
+      - name: Verify complete source bundle and exact checkpoint checkout
+        shell: bash
+        run: |
+          set -euo pipefail
+          expected=a9d63ff7780f11efa3c8102abb7e60e3acca6527
+          bundle="$RUNNER_TEMP/checkpoint-download/Marmaladeum-Git-History-a9d63ff7780f.bundle"
+          git bundle verify "$bundle"
+          git clone --no-checkout "$bundle" "$RUNNER_TEMP/checkpoint-source"
+          git -C "$RUNNER_TEMP/checkpoint-source" checkout --detach "$expected"
+          test "$(git -C "$RUNNER_TEMP/checkpoint-source" rev-parse HEAD)" = "$expected"
+          test -z "$(git -C "$RUNNER_TEMP/checkpoint-source" status --porcelain)"
+          git -C "$RUNNER_TEMP/checkpoint-source" fsck --full
+          echo "PASS restored exact checkpoint $expected"
+      - name: Verify restored web release identity and all stamped assets
+        shell: bash
+        run: |
+          set -euo pipefail
+          cd "$RUNNER_TEMP/checkpoint-web"
+          node "$GITHUB_WORKSPACE/scripts/stamp-web-release.mjs" verify-local a9d63ff7780f11efa3c8102abb7e60e3acca6527
+      - name: Verify current live DreamHost revision against restored release
+        shell: bash
+        run: |
+          set -euo pipefail
+          cd "$RUNNER_TEMP/checkpoint-web"
+          node "$GITHUB_WORKSPACE/scripts/stamp-web-release.mjs" verify https://marmaladeum.com/
+      - name: Verify current live GitHub Pages revision against restored release
+        if: success() || failure()
+        shell: bash
+        run: |
+          set -euo pipefail
+          cd "$RUNNER_TEMP/checkpoint-web"
+          node "$GITHUB_WORKSPACE/scripts/stamp-web-release.mjs" verify https://marcusdhaynes.github.io/MarmaladePlayer/

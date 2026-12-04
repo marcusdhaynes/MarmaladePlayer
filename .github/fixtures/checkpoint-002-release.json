@@ -1,0 +1,46 @@
+{
+  "commit": "a9d63ff7780f11efa3c8102abb7e60e3acca6527",
+  "tag": "marmalade-backup-a9d63ff7780f",
+  "assets": [
+    {
+      "name": "Marmaladeum-Android-a9d63ff7780f.apk",
+      "size": 19346083,
+      "sha256": "18f68b2bdaec5d654dfbd8749e518682e97622ea292d6d71977d0439af6022de"
+    },
+    {
+      "name": "Marmaladeum-Git-History-a9d63ff7780f.bundle",
+      "size": 6932946,
+      "sha256": "3a785f3a88c42a8b988a6a3af047b7924f0e0b54d0183df74d153beb2e848023"
+    },
+    {
+      "name": "Marmaladeum-iOS-Simulator-a9d63ff7780f.zip",
+      "size": 18105991,
+      "sha256": "5e242d7ee7d4802c7e42c02ba786395b287665b1a65bf453bcaac4d1709e43f4"
+    },
+    {
+      "name": "Marmaladeum-Linux-a9d63ff7780f.AppImage",
+      "size": 93669880,
+      "sha256": "445df7da88503cfe67a0160445b5b4754df3ddee21b05b5daaece9a1cbe9b945"
+    },
+    {
+      "name": "Marmaladeum-macOS-a9d63ff7780f.dmg",
+      "size": 18187430,
+      "sha256": "ff0e816d74e9d8a15ee4f9ba96fdd3f841d0a71ce7d57c66139ef39b7e0cb4f1"
+    },
+    {
+      "name": "Marmaladeum-Web-a9d63ff7780f.tar.gz",
+      "size": 14327712,
+      "sha256": "6e03efa1f43fe145b0c941420b5109f1fa081b83bee24619f656c8e4d302d38d"
+    },
+    {
+      "name": "Marmaladeum-Windows-a9d63ff7780f.exe",
+      "size": 14269284,
+      "sha256": "ed518bcc9a147d80fef7d661716dd2156528bcc830f4b80b40ed52255395091d"
+    },
+    {
+      "name": "SHA256SUMS-a9d63ff7780f.txt",
+      "size": 212,
+      "sha256": "68afd92ba92a862c9d26feb9d043d6ebfd4bf262b7b14164d306ce3686d9a371"
+    }
+  ]
+}
