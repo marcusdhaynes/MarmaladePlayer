@@ -1210,7 +1210,10 @@ try {
       const joined=Date.now();
       await Promise.all(guests.map(page=>page.goto(invite)));
       await Promise.all(guests.map(page=>page.locator('#guestWelcomeJoin').click()));
-      await Promise.all(guests.map(page=>full(page)));
+      await Promise.all(guests.map((page,i)=>full(page).catch(async error=>{
+        console.error('MULTI guest failure',i,await page.evaluate(()=>{const s=window.MarmaladeAddonBridge.state,v=document.querySelector('#player');return {source:s.source,time:v.currentTime,paused:v.paused,buffered:Array.from({length:v.buffered.length},(_,i)=>[v.buffered.start(i),v.buffered.end(i)]),status:window.MarmaladeRollingBuffer.getStatus()};}).catch(()=>null));
+        throw error;
+      })));
       await sender.waitForFunction(()=>{
         const s=window.MarmaladeAddonBridge.state;
         return [...s.connections.values()].filter(e=>e.conn.open&&e.bufferedFile).length===3;

@@ -1,3 +1,4 @@
+import {revealSetting} from './lib/settings-accordion.mjs';
 import assert from 'node:assert/strict';
 import {createServer} from 'node:http';
 import {readFileSync,mkdtempSync,mkdirSync,writeFileSync,rmSync} from 'node:fs';
@@ -52,6 +53,8 @@ try{
   assert.equal(await page.locator('#mediaLibraryPanel').isVisible(),false,
     'Media library is disabled by default');
   await page.locator('#settingsBtn').click();
+  await page.locator('#settingsTabVideo').click();
+  await revealSetting(page,'#mlVisibilityToggle');
   await page.locator('#mlVisibilityToggle').check();
   assert.equal(await page.locator('#mediaLibraryPanel').isVisible(),true);
   assert.equal(await page.locator('#mediaInfoPanel').isVisible(),true);

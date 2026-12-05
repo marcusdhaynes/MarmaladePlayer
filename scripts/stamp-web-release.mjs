@@ -35,6 +35,10 @@ async function stamp(commit){
   if(!sw.includes("const CACHE = 'marmalade-shell-"+commit+"';"))throw Error('Unknown cache declaration');
   await writeFile('index.html',html);await writeFile('sw.js',sw);
   files['index.html']=hash(html);files['sw.js']=hash(sw);
+  for(const path of ['mkv-transcode-worker.js','vendor/libav-wasm/ffmpeg-core/ffmpeg-core.js','vendor/libav-wasm/ffmpeg-core/ffmpeg-core.wasm']){
+    // Older rollback snapshots do not have the video fallback.
+    if(html.includes('auto-mkv-audio.js'))try{files[path]=hash(await readFile(path));}catch(error){if(error.code!=='ENOENT')throw error;}
+  }
   const info={commit,files:Object.fromEntries(Object.entries(files).sort(([a],[b])=>a.localeCompare(b,'en')))};
   await writeFile('build-info.json',JSON.stringify(info,null,2)+'\n');
   console.log('Stamped '+commit+' with '+Object.keys(files).length+' hashed assets');

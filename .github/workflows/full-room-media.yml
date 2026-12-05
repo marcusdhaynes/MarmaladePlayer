@@ -5,8 +5,13 @@ on:
   pull_request:
     branches: [main]
   workflow_dispatch:
+
 permissions:
   contents: read
+# Cancel obsolete revisions of the same branch/PR, not unrelated suites.
+concurrency:
+  group: ${{ github.workflow }}-${{ github.event.pull_request.number || github.ref }}
+  cancel-in-progress: true
 jobs:
   full-media-flow:
     strategy:
@@ -182,3 +187,17 @@ jobs:
         run: sudo apt-get update -qq && sudo apt-get install -y -qq ffmpeg iproute2 && node scripts/install-mkv-decoder.mjs
       - name: Measure 1080p recovery across a 300 ms link
         run: node tests/far-host-quality.mjs
+  mobile-guest-quality:
+    name: Mobile guest quality
+    runs-on: ubuntu-22.04
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+      - run: npm install --no-save --no-package-lock playwright@1.56.1 peerjs@1.5.5 peer@1.0.2
+      - run: npx playwright install --with-deps chromium webkit
+      - run: sudo apt-get update -qq && sudo apt-get install -y -qq ffmpeg iproute2 && node scripts/install-mkv-decoder.mjs
+      - name: Measure mobile guest quality without conflating memory results
+        run: node tests/mobile-guest-quality.mjs

@@ -1,3 +1,4 @@
+import {revealSetting} from './lib/settings-accordion.mjs';
 import assert from 'node:assert/strict';
 import {createServer} from 'node:http';
 import {readFileSync} from 'node:fs';
@@ -25,11 +26,13 @@ try{
  assert.equal(await page.locator('#gamesPanel').isVisible(),false);
  assert.equal(await page.locator('#gameScoreboard').isVisible(),false);
  await page.locator('#settingsBtn').click();
+ await revealSetting(page,'#gamesVisibilityToggle');
  await page.locator('#gamesVisibilityToggle').check();
  assert.equal(await page.locator('#settingsPageVideo #gamesVisibilitySetting').count(),1);
  assert.equal(await page.locator('#settingsPageVideo #mlAutomaticPostersSetting').count(),0);
  assert.equal(await page.locator('#settingsPageVideo #mlPosterColumnsSetting').count(),0);
  assert.equal(await page.locator('#movieInfoRow').getAttribute('data-panel-count'),'2');
+ await revealSetting(page,'#mlVisibilityToggle');
  await page.locator('#mlVisibilityToggle').check();
  assert.equal(await page.locator('#movieInfoRow').getAttribute('data-panel-count'),'3');
  const three=await page.locator('#movieInfoRow').evaluate(row=>{

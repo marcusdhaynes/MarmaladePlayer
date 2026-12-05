@@ -51,6 +51,7 @@
    if(state.role!=='host'){
      el.hostTab.click();
      requestAnimationFrame(()=>{if(el.settingsPanel.hidden)el.settingsBtn.click();layout.activate('party');update();});
+     return; // Role switching leaves the old guest session; opening a room is a separate action.
    }
    // Use the established room creation path; never regenerate an active code.
    if(!state.peer&&!state.connecting)el.createRoom.click();

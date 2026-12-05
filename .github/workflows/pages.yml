@@ -16,7 +16,19 @@ concurrency:
   cancel-in-progress: true
 
 jobs:
+  qualify:
+    runs-on: ubuntu-latest
+    timeout-minutes: 52
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+      - run: node scripts/verify-release-qualification.mjs
+        env:
+          GITHUB_TOKEN: ${{ github.token }}
   deploy:
+    needs: qualify
     runs-on: ubuntu-latest
     environment:
       name: github-pages

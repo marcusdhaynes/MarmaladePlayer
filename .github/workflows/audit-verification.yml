@@ -1,14 +1,16 @@
 name: Marmaladeum audit verification
 on:
-  pull_request:
-    branches: [main]
   push:
     branches: [main]
+  pull_request:
+    branches: [main]
   workflow_dispatch:
+
 permissions:
   contents: read
+# Cancel obsolete revisions of the same branch/PR, not unrelated suites.
 concurrency:
-  group: marmalade-audit-${{ github.ref }}
+  group: ${{ github.workflow }}-${{ github.event.pull_request.number || github.ref }}
   cancel-in-progress: true
 jobs:
   contracts:
@@ -18,6 +20,7 @@ jobs:
       - uses: actions/setup-node@v4
         with:
           node-version: '22'
+      - run: node --test tests/release-qualification.test.mjs
       - run: node --check rolling-buffer.js && node --check sw.js && node --check settings-layout.js
       - run: node --test tests/rolling-buffer.test.cjs tests/offline-shell.test.cjs tests/library-reconcile.test.mjs tests/game-randomization.test.mjs tests/web-release.test.mjs tests/update-identity.test.mjs
       - run: node scripts/install-mkv-decoder.mjs

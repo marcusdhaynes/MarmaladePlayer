@@ -1,3 +1,4 @@
+import {revealSetting} from './lib/settings-accordion.mjs';
 import assert from 'node:assert/strict';
 import {readFileSync} from 'node:fs';
 const html=readFileSync(new URL('../index.html',import.meta.url),'utf8');
@@ -43,18 +44,23 @@ try{
   await page.evaluate(()=>{localStorage.setItem('marmalade:last-joined-room-code','PRIVATE-ROOM');localStorage.setItem('marmalade:window-theme','glass');});
   await openSettings(page);
   await page.locator('#settingsTabVideo').click();
+  await revealSetting(page,'#preferredSubtitleLanguage');
   await page.locator('#preferredSubtitleLanguage').selectOption('ar');
   assert.equal(await page.locator('#subSearchLanguage').inputValue(),'ar');
   await page.locator('#settingsTabControls').click();
+  await revealSetting(page,'#miniPlayerFadeDelay');
   await page.locator('#miniPlayerFadeDelay').selectOption('8');
   await page.locator('#settingsTabParty').click();
   await page.locator('#settingsAdvanced > summary').click();
   await page.locator('#diagnosticsToggle').click();
   assert.equal(await page.locator('#diagnosticsToggle').getAttribute('aria-expanded'),'true');
+  await revealSetting(page,'#rememberLastRoom');
   await page.locator('#rememberLastRoom').uncheck();
   assert.equal(await page.evaluate(()=>localStorage.getItem('marmalade:last-joined-room-code')),null);
+  await revealSetting(page,'#rememberLastRoom');
   await page.locator('#rememberLastRoom').check();
   await page.evaluate(()=>localStorage.setItem('marmalade:last-joined-room-code','PRIVATE-ROOM'));
+  await revealSetting(page,'#automaticUpdateChecks');
   await page.locator('#automaticUpdateChecks').uncheck();
   await page.waitForFunction(()=>document.querySelector('#updatesSection').textContent.includes('Automatic checks off.'));
   await page.locator('#settingsBackup > summary').click();

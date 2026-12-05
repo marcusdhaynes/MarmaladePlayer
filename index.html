@@ -4621,7 +4621,7 @@ html[data-reduce-transparency="true"] .guest-welcome-card{background:var(--surfa
       if(typeof window.MarmaladeMkvAudio?.handleNative==='function'){
         void window.MarmaladeMkvAudio.handleNative({url,name,size}).then(ok=>{
           if(!ok&&state.source==='native'&&state.nativeStreamUrl===url)
-            notify('This MKV audio track could not be converted. The decoder reported its precise failure above.');
+            console.warn('MKV compatibility pipeline exhausted its playback routes');
         });
       }else{
         notify('MKV audio support was not loaded. Reload Marmaladeum to install the decoder resources.');
@@ -4753,9 +4753,9 @@ html[data-reduce-transparency="true"] .guest-welcome-card{background:var(--surfa
         // Windows. Prefer the bundled decoder for ALL local MKV files inside
         // Minternet, even when an unfamiliar Matroska codec string did not
         // appear in the first two megabytes.
-        if(!match&&!window.MinternetMediaLibrary)return;
+        // Probe all MKVs: compatible audio does not imply compatible video.
         const label=match?match[1].toUpperCase().replace('EAC3','E-AC-3'):'MKV';
-        el.fileInfo.textContent += ' · Preparing '+label+' audio automatically';
+        el.fileInfo.textContent += ' · Preparing '+label+' playback automatically';
         if(window.MarmaladeMkvAudio?.handle)
           void window.MarmaladeMkvAudio.handle(file);
         else
@@ -5216,7 +5216,7 @@ html[data-reduce-transparency="true"] .guest-welcome-card{background:var(--surfa
         const transferPressure=loss>.03;
         entry.liveTransferHealth={at:now,pressure:transferPressure,healthy:!transferPressure,local:Number.isFinite(rtt)&&rtt<.05};
         const roomBelow=LEVELS.filter(level=>level.height<height).length;
-        if(entry.holdLive&&!entry.slowLink){
+        if(entry.holdLive){
           // Phone guest: keep 1080p and trim bitrate only on real loss or a
           // full link. Encoder blockiness is not answered with fewer bits.
           entry.congestedWindows=0;
@@ -5227,7 +5227,8 @@ html[data-reduce-transparency="true"] .guest-welcome-card{background:var(--surfa
         }else if(entry.slowLink){
           entry.congestedWindows=0;
           const prior=entry.slowFactor||1;
-          entry.slowFactor=pressure?Math.max(.45,prior*.85):loss<.01&&!networkLimited?Math.min(1,prior+.05):prior;
+          const linkPressure=!starting&&(loss>.015||networkLimited)||starting&&loss>.08;
+          entry.slowFactor=linkPressure?Math.max(.45,prior*.85):loss<.01&&!networkLimited?Math.min(1,prior+.05):prior;
           if(entry.slowFactor!==prior){entry.applied='';void tuneGuest(entry);}
         }else if(pressure){
           entry.clearQualityWindows=0;
@@ -7870,13 +7871,18 @@ html[data-reduce-transparency="true"] .guest-welcome-card{background:var(--surfa
     return true;
   };
   window.MarmaladeAnchorPlayerPanel=panel=>{
-    const box=el.stage.getBoundingClientRect();
-    panel.style.setProperty('max-height',Math.max(1,Math.min(box.height,window.visualViewport?.height||innerHeight))+'px','important');
-    panel.style.setProperty('max-width',Math.max(1,box.width)+'px','important');
+    const box=el.stage.getBoundingClientRect(),vv=window.visualViewport;
+    const left=vv?.offsetLeft||0,top=vv?.offsetTop||0;
+    const right=left+(vv?.width||innerWidth),bottom=top+(vv?.height||innerHeight);
+    // Stage may be above or below the viewport after opening a library or
+    // scrolling to a game. A floating palette must still be fully reachable.
+    panel.style.setProperty('max-height',Math.max(1,Math.min(Math.max(box.height,160),bottom-top))+'px','important');
+    panel.style.setProperty('max-width',Math.max(1,Math.min(box.width,right-left))+'px','important');
     const rect=panel.getBoundingClientRect();
+    const x=Math.max(left,Math.min(box.right-rect.width,right-rect.width));
+    const y=Math.max(top,Math.min(box.bottom-rect.height,bottom-rect.height));
     panel.style.setProperty('right','auto','important');panel.style.setProperty('bottom','auto','important');
-    panel.style.setProperty('left',(box.right-rect.width)+'px','important');
-    panel.style.setProperty('top',(box.bottom-rect.height)+'px','important');
+    panel.style.setProperty('left',x+'px','important');panel.style.setProperty('top',y+'px','important');
   };
   function placeSettingsPalette() {
     if(window.MarmaladeDockPlayerPanel(el.settingsPanel))return;
@@ -10036,7 +10042,7 @@ html[data-reduce-transparency="true"] .guest-welcome-card{background:var(--surfa
 
 </script>
 <script src="./mkv-decoder-io.js?v=20261120-webview-range-audio-v2"></script>
-<script src="./auto-mkv-audio.js?v=20261120-hevc-mse-compat-v1"></script>
+<script src="./auto-mkv-audio.js?v=20261204-isolated-codec-recovery"></script>
 <script src="./rolling-buffer.js?v=20261202-phone-copy"></script>
 <script src="./public-movie-info.js?v=20261120-metascore-lookup-v1" defer></script>
 <script src="./movie-info.js?v=20261120-metascore-lookup-v1" defer></script>

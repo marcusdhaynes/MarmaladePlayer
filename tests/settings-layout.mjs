@@ -1,3 +1,4 @@
+import {revealSetting} from './lib/settings-accordion.mjs';
 import assert from 'node:assert/strict';
 import {createServer} from 'node:http';
 import {readFileSync,mkdirSync} from 'node:fs';
@@ -37,6 +38,7 @@ try{
   // Whole-section interface acceptance: actual theme materials, opt-in
   // accessibility settings, keyboard focus restoration and OS preference.
   await page.locator('#settingsTabVideo').click();
+  await revealSetting(page,'#windowTheme');
   await page.locator('#windowTheme').selectOption('glass');
   // Compare actual computed glass materials across all primary surfaces,
   // including hidden windows (computed styles are available while hidden).
@@ -44,7 +46,9 @@ try{
   const materials=await page.evaluate(ids=>ids.map(id=>{const el=document.getElementById(id),s=getComputedStyle(el);return {id,bg:s.backgroundImage,blur:s.backdropFilter};}),surfaces);
   assert(materials.every(v=>v.bg===materials[0].bg&&v.blur===materials[0].blur),JSON.stringify(materials));
   assert(materials[0].bg.includes('gradient')&&materials[0].blur.includes('blur'));
+  await revealSetting(page,'#reduceTransparency');
   await page.locator('#reduceTransparency').check();
+  await revealSetting(page,'#reduceMotion');
   await page.locator('#reduceMotion').check();
   const accessible=await page.evaluate(()=>{
     const panel=document.getElementById('settingsPanel'),style=getComputedStyle(panel);
@@ -73,8 +77,11 @@ try{
   await page.keyboard.press('Escape');await tooltip.waitFor({state:'hidden'});
   assert.equal(await page.locator('#settingsBtn').getAttribute('title'),'Settings');
   await page.locator('#settingsBtn').click({force:true});
+  await revealSetting(page,'#reduceTransparency');
   await page.locator('#reduceTransparency').uncheck();
+  await revealSetting(page,'#reduceMotion');
   await page.locator('#reduceMotion').uncheck();
+  await revealSetting(page,'#windowTheme');
   await page.locator('#windowTheme').selectOption('classic');
   await page.emulateMedia({reducedMotion:'reduce'});
   await page.waitForFunction(()=>document.documentElement.dataset.reduceMotion==='true');
@@ -100,8 +107,8 @@ try{
       const p=document.getElementById('settingsPanel'),r=p.getBoundingClientRect();
       const vis=[...p.querySelectorAll('.settings-page')].filter(el=>!el.hidden);
       const rows=[...vis[0].querySelectorAll('.settings-row,.settings-action-row')].filter(el=>
-        !el.hidden&&getComputedStyle(el).display!=='none');
-      const positions=rows.map(el=>{const q=el.getBoundingClientRect();return {top:q.top,bottom:q.bottom,left:q.left,right:q.right};});
+        !el.hidden&&el.getClientRects().length>0&&getComputedStyle(el).display!=='none'&&!el.closest('details:not([open])'));
+      const positions=rows.filter(el=>!rows.some(other=>other!==el&&el.contains(other))).map(el=>{const q=el.getBoundingClientRect();return {id:el.id||el.textContent.trim().slice(0,60),top:q.top,bottom:q.bottom,left:q.left,right:q.right};}).filter(r=>r.bottom>r.top&&r.right>r.left).sort((a,b)=>a.top-b.top||a.left-b.left);
       return {panel:{top:r.top,left:r.left,right:r.right,bottom:r.bottom,width:r.width,height:r.height},
         viewport:{width:innerWidth,height:innerHeight},visible:vis.map(el=>el.dataset.settingsPage),
         positions,scrollHeight:p.scrollHeight,clientHeight:p.clientHeight,
@@ -128,22 +135,26 @@ try{
     assert.deepEqual(boxes.visible,[which]);
     assert.equal(boxes.tabCount,3);
     assert(boxes.background.includes('linear-gradient'),'Dark Marmalade glass gradient retained');
-    for(let j=1;j<positions.length;j++){
-      assert(positions[j].top>=positions[j-1].bottom-1,
-        'Settings rows must never overlap: '+which+' '+j);
+    for(let j=0;j<positions.length;j++)for(let k=j+1;k<positions.length;k++){
+      const a=positions[j],b=positions[k];
+      assert(Math.min(a.bottom,b.bottom)-Math.max(a.top,b.top)<=1||
+        Math.min(a.right,b.right)-Math.max(a.left,b.left)<=1,
+        'Settings rows must never overlap: '+which+' '+JSON.stringify([a,b]));
     }
     const filename='settings-'+viewport.width+'x'+viewport.height+'-'+which+(variant?'-'+variant:'')+'.png';
     await page.screenshot({path:resolve(capture,filename),animations:'disabled'});
     return boxes;
   }
   await layout('video');
+  assert.equal(await page.locator('#settingsPanel details.settings-group:not([open]) > .settings-group-body:visible').count(),0,'Collapsed accordion body must never remain visible');
   // Every original audit category can be reached directly without changing
   // the compact three-tab architecture or duplicating actual inputs.
   const jumpTargets={video:'qualitySelect',audio:'volumeIncrement',subtitles:'preferredSubtitleLanguage',party:'stabilityMode',buffering:'allowOriginalBuffer',library:'mlVisibilityToggle',games:'gamesVisibilityToggle',controls:'skipInterval',miniPlayer:'miniPlayerFadeDelay',appearance:'backgroundTheme',privacy:'rememberLastRoom',performance:'diagnosticsToggle',updates:'automaticUpdateChecks'};
   await page.waitForFunction(()=>document.querySelector('#mlVisibilityToggle')&&document.querySelector('#gamesVisibilityToggle'));
   assert.deepEqual(await page.locator('#settingsCategoryJump option').evaluateAll(options=>options.slice(1).map(o=>o.value)),Object.keys(jumpTargets));
   for(const [category,id] of Object.entries(jumpTargets)){
-    await page.locator('#settingsCategoryJump').selectOption(category);
+    // Retained compatibility API; the compact UI uses search and accordions.
+    await page.locator('#settingsCategoryJump').evaluate((el,key)=>{el.value=key;el.dispatchEvent(new Event('change',{bubbles:true}));},category);
     await page.waitForFunction(id=>{const target=document.getElementById(id),active=document.activeElement;return active===target||(target.disabled&&active?.dataset.categoryFocus===id);},id);
     assert.equal(await page.locator('#'+id).isVisible(),true,category+' target is visible');
     assert.equal(await page.locator('#'+id).count(),1,category+' target remains unique');
@@ -158,7 +169,7 @@ try{
   await page.locator('#settingsBackup > summary').click();
   // Restore the baseline state for the original layout assertions.
   await page.locator('#settingsTabParty').click();
-  await page.locator('#settingsAdvanced > summary').click();
+  if(await page.locator('#settingsAdvanced').evaluate(el=>el.open))await page.locator('#settingsAdvanced > summary').click();
   await layout('video');
   assert.equal(await page.locator('#settingsTabVideo').getAttribute('aria-selected'),'true');
   await page.locator('#settingsTabVideo').focus();
@@ -167,12 +178,15 @@ try{
     'Arrow keys cycle settings tabs instead of seeking video');
   await layout('controls');
   if(viewport.width===1366){
+    await revealSetting(page,'#skipInterval');
     await page.locator('#skipInterval').selectOption('30');
     assert.equal(await page.evaluate(()=>localStorage.getItem('marmalade:skip-interval-seconds')),'30');
+    await revealSetting(page,'#controlFadeDelay');
     await page.locator('#controlFadeDelay').selectOption('8');
     assert.equal(await page.evaluate(()=>localStorage.getItem('marmalade:control-fade-seconds')),'8');
   }
   await layout('party');
+  await revealSetting(page,'#stabilityMode');
   const activeHost=await page.evaluate(()=>window.MarmaladeAddonBridge.state.role==='host');
   assert.equal(await page.locator('#hostMatchRow').isVisible(),activeHost,
     'Host-only Match timing must follow the current role');
@@ -182,11 +196,13 @@ try{
   await layout('party','advanced');
   if(viewport.width===1366){
     const prior=await page.locator('#strictSync').isChecked();
+    await revealSetting(page,'#strictSync');
     await page.locator('#strictSync').click();
     assert.equal(await page.locator('#strictSync').isChecked(),!prior);
     assert.equal(await page.evaluate(()=>localStorage.getItem('marmalade:strict-sync')),String(!prior));
   }
   await page.locator('#settingsTabVideo').click();
+  await revealSetting(page,'#settingsSubtitleShortcut');
   await page.locator('#settingsSubtitleShortcut').click();
   assert.equal(await page.locator('#settingsPanel').isVisible(),false);
   assert.equal(await page.locator('#subtitlePanel').isVisible(),true,
@@ -249,6 +265,8 @@ try{
         textSize:32,textAlpha:80,outlineColor:'#123456',outlineSize:3,outlineAlpha:70,glowColor:'#112233',
         glowSize:8,glowAlpha:50,shadowColor:'#222222',shadowSize:4,shadowAlpha:65,position:'top-right',alignment:'right'})},
       party:{'stability-mode':'smooth'},buffering:{'peer-assist':'false'},
+      performance:{'show-player-status':'true','show-player-rotate':'true','show-player-fps':'true','show-player-buffer':'true'},
+      privacy:{'resume-playback':'false','guest-rejoin-minutes':'15'},
       library:{'media-library:visible':'true','media-library:auto-posters':'false','media-library:poster-columns':'7','media-library:list':'true'},
       controls:{'control-fade-seconds':'8','tap-video-playback':'false'},
       appearance:{'background-theme':'cosmic02','cosmic-background':'false','reduce-transparency':'true','reduce-motion':'true'}
@@ -258,7 +276,7 @@ try{
       [category,Object.fromEntries(Object.entries({[key]:value,...extras[category]}).map(([k,v])=>[storageKey(k),v]))]));
     const preferences=Object.assign({},...Object.values(groups));
     const keys=Object.keys(preferences);
-    assert.equal(keys.length,40,'Explicit fixture for each portable preference');
+    assert.equal(keys.length,46,'Explicit fixture for each portable preference');
     // Guard against schema drift: a new portable setting must get a fixture.
     const schemaSource=readFileSync(resolve(root,'settings-layout.js'),'utf8');
     const schemaText=schemaSource.slice(schemaSource.indexOf(' const schema={'),schemaSource.indexOf(' const validators='));

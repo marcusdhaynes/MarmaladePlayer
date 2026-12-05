@@ -34,6 +34,7 @@ function createRuntime(failures=1,codecOptions={}){
   class MediaSourceShim {
     constructor(){this.listeners=new Map();this.readyState='open';this.duration=42;}
     static isTypeSupported(type){
+      if(type.includes('avc1'))return codecOptions.avcSupported!==false;
       if(type.includes('hev1'))return codecOptions.hev1Supported!==false;
       if(type.includes('hvc1'))return codecOptions.hvc1Supported!==false;
       return true;
@@ -69,8 +70,24 @@ function createRuntime(failures=1,codecOptions={}){
       destroy:async()=>{}
     };
   };
-  vm.runInNewContext(code,{window,document:{baseURI:'https://marmaladeum.com/'},
-    URL:URLShim,MediaSource:MediaSourceShim,clearInterval(){},setInterval:()=>1,
+  class WorkerShim {
+    constructor(){attempts.push('local-video-transcoder');}
+    terminate(){}
+    postMessage(message){queueMicrotask(()=>{
+      if(!codecOptions.transcode){this.onmessage({data:{error:'Simulated unavailable fallback'}});return;}
+      if(message.type==='open'){this.onmessage({data:{duration:42}});return;}
+      if(message.format==='webm'){
+        const bytes=new Uint8Array(32);bytes.set([0x1a,0x45,0xdf,0xa3],0);bytes.set([65,95,79,80,85,83],8);bytes.set([0x1f,0x43,0xb6,0x75],24);
+        this.onmessage({data:{data:bytes}});return;
+      }
+      const bytes=new Uint8Array(40);bytes[3]=32;bytes.set([109,111,111,118],4);
+      bytes.set([97,118,99,67,1,66,224,30],12);bytes.set([109,112,52,97],22);
+      bytes[35]=8;bytes.set([109,111,111,102],36);
+      this.onmessage({data:{data:bytes}});
+    });}
+  }
+  vm.runInNewContext(code,{Worker:WorkerShim,window,document:{baseURI:'https://marmaladeum.com/'},
+    URL:URLShim,MediaSource:MediaSourceShim,clearInterval(){},setInterval:()=>1,setTimeout,clearTimeout,
     __fakeImport:async()=>({makeRemuxer}),console:{warn(){},error(){}}});
   return {window,app,attempts,notifications,get mediaSource(){return lastSource},get plays(){return plays}};
 }
@@ -97,7 +114,7 @@ test('Both worker failures report the actual errors and leave original video URL
     url:NATIVE,name:'Unsupported.mkv',size:1024
   });
   assert.equal(ready,false);
-  assert.equal(env.attempts.length,2);
+  assert.equal(env.attempts.length,3);
   assert.equal(env.app.media.src,NATIVE);
   assert.ok(env.notifications.some(x=>x.includes('Both MKV decoding engines failed')));
 });
@@ -122,7 +139,7 @@ test('HEVC uses supported hvc1 sample-entry variant when hev1 is rejected',async
   assert.equal(env.plays,1);
   env.window.MarmaladeMkvAudio.cleanup();
 });
-test('HEVC reports true device incompatibility instead of switching to dead MSE',async()=>{
+test('HEVC preserves original source if both native and software paths fail',async()=>{
   const env=createRuntime(0,{
     videoCodec:'hev1.2.4.L120.90',hev1Supported:false,hvc1Supported:false,
     initData:hevcInit()
@@ -132,4 +149,23 @@ test('HEVC reports true device incompatibility instead of switching to dead MSE'
   }),false);
   assert.equal(env.app.media.src,NATIVE);
   assert.ok(env.notifications.some(x=>x.includes('HEVC/H.265 video is unsupported')));
+});
+
+test('HEVC with neither native sample entry supported automatically opens H.264 fallback',async()=>{
+  const env=createRuntime(0,{videoCodec:'hev1.2.4.L120.90',hev1Supported:false,hvc1Supported:false,
+    initData:hevcInit(),transcode:true});
+  assert.equal(await env.window.MarmaladeMkvAudio.handleNative({url:NATIVE,name:'HEVC.mkv',size:1024}),true);
+  assert.ok(env.attempts.includes('local-video-transcoder'));
+  assert.match(env.app.el.fileInfo.textContent,/Compatible H.264 video/);
+  assert.equal(env.window.MarmaladeMkvAudio.getDuration(),42);
+  assert.equal(env.app.media.src,'blob:compat-mkv');
+  assert.equal(env.plays,1);
+  env.window.MarmaladeMkvAudio.cleanup();
+});
+
+test('HEVC and H.264 rejection selects real WebM output route',async()=>{
+  const env=createRuntime(0,{videoCodec:'hev1.2.4.L120.90',hev1Supported:false,hvc1Supported:false,avcSupported:false,transcode:true});
+  assert.equal(await env.window.MarmaladeMkvAudio.handleNative({url:NATIVE,name:'HEVC.mkv',size:1024}),true);
+  assert.match(env.app.el.fileInfo.textContent,/Compatible VP8 video/);
+  env.window.MarmaladeMkvAudio.cleanup();
 });

@@ -1,15 +1,17 @@
 name: Marmalade Settings Layout
 on:
   push:
-    paths:
-      - index.html
-      - settings-layout.js
-      - settings-layout.css
-      - tests/settings-layout.mjs
-      - .github/workflows/settings-layout.yml
+    branches: [main]
+  pull_request:
+    branches: [main]
   workflow_dispatch:
+
 permissions:
   contents: read
+# Cancel obsolete revisions of the same branch/PR, not unrelated suites.
+concurrency:
+  group: ${{ github.workflow }}-${{ github.event.pull_request.number || github.ref }}
+  cancel-in-progress: true
 jobs:
   visual-layout:
     runs-on: ubuntu-22.04

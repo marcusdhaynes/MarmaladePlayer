@@ -1,17 +1,17 @@
 name: Verify approved full-bleed icon
 on:
+  push:
+    branches: [main]
   pull_request:
     branches: [main]
-    paths:
-      - 'assets/approved-fullbleed-icon.webp'
-      - 'scripts/build_icon_assets.py'
-      - 'manifest.webmanifest'
-      - 'index.html'
-      - 'sw.js'
-      - '.github/workflows/verify-fullbleed-icon.yml'
   workflow_dispatch:
+
 permissions:
   contents: read
+# Cancel obsolete revisions of the same branch/PR, not unrelated suites.
+concurrency:
+  group: ${{ github.workflow }}-${{ github.event.pull_request.number || github.ref }}
+  cancel-in-progress: true
 jobs:
   icon-check:
     runs-on: ubuntu-latest

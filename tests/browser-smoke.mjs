@@ -1,3 +1,4 @@
+import {revealSetting} from './lib/settings-accordion.mjs';
 import assert from 'node:assert/strict';
 import { readFileSync, mkdtempSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
@@ -93,6 +94,19 @@ const server = createServer((req,res) => {
   } else if (req.url?.startsWith('/sw.js')) {
     res.writeHead(200, {'content-type':'application/javascript'}); res.end('');
   } else {
+    // Unknown asset requests must never receive index.html as JavaScript.
+    if(pathname!=='/'&&pathname!=='/index.html'){
+      if(!/^\/(?:[\w.-]+\/)*[\w.-]+$/.test(pathname)||pathname.split('/').includes('..')){
+        res.writeHead(404);res.end();return;
+      }
+      try{
+        const mime=pathname.endsWith('.js')||pathname.endsWith('.mjs')?'application/javascript':
+          pathname.endsWith('.css')?'text/css':pathname.endsWith('.json')?'application/json':
+          pathname.endsWith('.wasm')?'application/wasm':'application/octet-stream';
+        const data=readFileSync(new URL('..'+pathname,import.meta.url));
+        res.writeHead(200,{'content-type':mime});res.end(data);return;
+      }catch{res.writeHead(404);res.end();return;}
+    }
     res.writeHead(200, {'content-type':'text/html;charset=utf-8'});res.end(html);
   }
 });
@@ -162,7 +176,7 @@ try {
         'User can still override the default filter when needed');
     }
     assert.deepEqual(await page.locator('.stage-quick-actions button').evaluateAll(buttons=>buttons.map(b=>b.id)),
-      ['broadcastToggle','localCopyButton','copyLink'],'Broadcast, Local, Share order');
+      ['broadcastToggle','localCopyButton','copyLink','marmaladeAccount'],'Broadcast, Local, Share, Account order');
     assert.equal(await page.locator('#mediaInfoToggle').count(),1,'Information available via movie title');
     assert.equal(await page.locator('#broadcastToggle').getAttribute('aria-pressed'),'false');
     const order = await page.locator('.theater-bottom button').evaluateAll(buttons=>buttons.map(b=>b.id));
@@ -242,9 +256,21 @@ try {
     assert.equal(await page.locator('#volumeMark').textContent(),'100%','Soft 100% volume detent');
     await page.evaluate(()=>{const el=document.querySelector('#volume');el.value='200';el.dispatchEvent(new Event('input',{bubbles:true}));});
     assert.equal(await page.locator('#volumeMark').textContent(),'200%','Moving away from the detent reaches 200%');
+    // A guest waiting for a movie deliberately has no playback controls. Test
+    // the controls on the host stage rather than fabricating a joined guest.
+    await page.locator('#hostTab').evaluate(el=>el.click());
+    await page.locator('#dropZone').evaluate(el=>el.classList.add('has-video'));
     // Visible controls must be exposed before a physical click. A forced
     // click through a faded, pointer-events:none overlay hits the movie!
     await page.locator('#dropZone').evaluate(stage=>stage.classList.add('controls-visible'));
+    await page.locator('#settingsBtn').click({force:true});
+    await page.locator('#settingsTabVideo').click();
+    for(const id of ['displayBuffer','displayFPS','displayStatus']){
+      await revealSetting(page,'#'+id);
+      await page.locator('#'+id).check();
+    }
+    await page.locator('#closeSettingsPanel').click({force:true});
+    await page.locator('#dropZone').hover();
     const previousBufferState=await page.locator('#bufferToggle').getAttribute('aria-pressed');
     await page.locator('#bufferToggle').click();
     const newBufferState=await page.locator('#bufferToggle').getAttribute('aria-pressed');
@@ -537,7 +563,13 @@ try {
       Object.defineProperty(video,'currentTime',{configurable:true,value:10});
       Object.defineProperty(video,'duration',{configurable:true,value:100});
     });
-    await page.locator('#bufferToggle').click({force:true});
+    await page.locator('#settingsBtn').click({force:true});
+    await page.locator('#settingsTabVideo').click();
+    await revealSetting(page,'#displayBuffer');
+    await page.locator('#displayBuffer').check();
+    await page.locator('#closeSettingsPanel').click({force:true});
+    await page.locator('#dropZone').hover();
+    await page.locator('#bufferToggle').click();
     await page.waitForFunction(()=>document.querySelector('#bufferReadout')?.textContent === '8.0s',null,{timeout:3000});
     assert.equal(await page.locator('#bufferedFill').isVisible(),true,
       'Seekable movie must display a loaded-range bar like YouTube');

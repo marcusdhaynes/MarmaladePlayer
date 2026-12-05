@@ -362,7 +362,8 @@ test('initial source handoff requires a contiguous playable buffer, not disconne
  const ranges=(list)=>({length:list.length,start:i=>list[i][0],end:i=>list[i][1]});
  assert.equal(preflightPlayable(ranges([[0,0.1],[9,20]]),0,100),false);
  assert.equal(preflightPlayable(ranges([[0,2.2]]),0,100),false);
- assert.equal(preflightPlayable(ranges([[0,3.2]]),0,100),true);
+ assert.equal(preflightPlayable(ranges([[0,3.2]]),0,100),false);
+ assert.equal(preflightPlayable(ranges([[0,7.5]]),0,100),false);
  assert.equal(preflightPlayable(ranges([[0,8.2]]),0,100),true);
  assert.equal(preflightPlayable(ranges([[0,3.2]]),2,100),false);
  assert.equal(preflightPlayable(ranges([[98,100]]),98.5,100),true);

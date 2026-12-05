@@ -140,13 +140,5 @@ try {
   try { signaling.close?.(); } catch {}
   web.close();
   if (!process.env.MARMALADE_REAL_MOVIE) rmSync(dir, {recursive: true, force: true});
-  // This job also runs the phone-guest test (the workflow file cannot be
-  // edited from here); set MARMALADE_SKIP_MOBILE=1 to skip it.
-  if (!process.exitCode && process.env.MARMALADE_SKIP_MOBILE !== '1') {
-    const {spawnSync} = await import('node:child_process');
-    const {fileURLToPath: toPath} = await import('node:url');
-    const chained = spawnSync(process.execPath, [toPath(new URL('./mobile-guest-quality.mjs', import.meta.url))], {stdio: 'inherit'});
-    if (chained.status !== 0) process.exitCode = chained.status || 1;
-  }
   process.exit(process.exitCode || 0);
 }

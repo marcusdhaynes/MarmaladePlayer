@@ -1,3 +1,4 @@
+import {revealSetting} from './lib/settings-accordion.mjs';
 import assert from 'node:assert/strict';
 import {createServer} from 'node:http';
 import {readFileSync} from 'node:fs';
@@ -72,6 +73,8 @@ try{
   assert.equal(byId.get('addon:test').playableCount,0,
     'Minternet-only loopback URLs are not playable in other browsers');
   await page.locator('#settingsBtn').click();
+  await page.locator('#settingsTabVideo').click();
+  await revealSetting(page,'#gamesVisibilityToggle');
   await page.locator('#gamesVisibilityToggle').check();
   await page.locator('#closeSettingsPanel').click();
   await page.locator('#onlyFramesLaunch').click();
@@ -196,6 +199,7 @@ try{
     'Reauthorization after reload must reopen a real local File');
   await page.locator('#settingsBtn').click();
   await page.locator('#closeSettingsPanel').click();
+  assert.equal(await page.locator('#settingsPanel').isVisible(),false,'Settings close remains reachable after restoring a movie');
   await page.locator('#onlyFramesLaunch').click();
   await page.locator('#onlyFramesLibrary').selectOption('addon:test');
   assert.equal(await page.locator('#onlyFramesAction').isEnabled(),true,

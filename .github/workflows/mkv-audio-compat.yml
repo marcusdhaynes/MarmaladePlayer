@@ -2,38 +2,21 @@ name: MKV Dolby Audio Compatibility
 on:
   push:
     branches: [main]
-    paths:
-      - 'index.html'
-      - 'auto-mkv-audio.js'
-      - 'mkv-decoder-io.js'
-      - 'mkv-asyncify-worker.js'
-      - 'tests/mkv-compatibility.test.cjs'
-      - 'tests/mkv-playback-pipeline.test.cjs'
-      - 'scripts/install-mkv-decoder.mjs'
-      - 'tests/mkv-audio-compat.mjs'
-      - '.github/workflows/mkv-audio-compat.yml'
   pull_request:
     branches: [main]
-    paths:
-      - 'index.html'
-      - 'auto-mkv-audio.js'
-      - 'mkv-decoder-io.js'
-      - 'mkv-asyncify-worker.js'
-      - 'tests/mkv-compatibility.test.cjs'
-      - 'tests/mkv-playback-pipeline.test.cjs'
-      - 'watch-sync-subtitles.js'
-      - 'seek-preview.js'
-      - 'tests/mkv-audio-compat.mjs'
-      - '.github/workflows/mkv-audio-compat.yml'
   workflow_dispatch:
 
 permissions:
   contents: read
 
+# Cancel obsolete revisions of the same branch/PR, not unrelated suites.
+concurrency:
+  group: ${{ github.workflow }}-${{ github.event.pull_request.number || github.ref }}
+  cancel-in-progress: true
 jobs:
   mkv-audio:
     runs-on: ubuntu-22.04
-    timeout-minutes: 12
+    timeout-minutes: 20
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-node@v4
@@ -53,3 +36,5 @@ jobs:
           node --test tests/mkv-compatibility.test.cjs tests/mkv-playback-pipeline.test.cjs
       - name: Verify real audible E-AC-3 to AAC video playback and Stop
         run: node tests/mkv-audio-compat.mjs
+      - name: Verify actual HEVC Main10 fallback with local File and native HTTP range
+        run: node tests/mkv-hevc-fallback.mjs

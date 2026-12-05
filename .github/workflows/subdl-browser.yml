@@ -1,17 +1,17 @@
 name: SubDL Download and Subtitle Playback
 on:
   push:
-    paths:
-      - index.html
-      - subtitle-codec.js
-      - subtitle-archive.js
-      - subtitle-search.js
-      - watch-sync-subtitles.js
-      - tests/subdl-download-browser.mjs
-      - .github/workflows/subdl-browser.yml
+    branches: [main]
+  pull_request:
+    branches: [main]
   workflow_dispatch:
+
 permissions:
   contents: read
+# Cancel obsolete revisions of the same branch/PR, not unrelated suites.
+concurrency:
+  group: ${{ github.workflow }}-${{ github.event.pull_request.number || github.ref }}
+  cancel-in-progress: true
 jobs:
   chromium:
     runs-on: ubuntu-22.04
