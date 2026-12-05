@@ -1,19 +1,11 @@
 name: Subtitle Search Regression
 on:
   push:
-    paths:
-      - subtitle-match.js
-      - subtitle-codec.js
-      - subtitle-archive.js
-      - watch-sync-subtitles.js
-      - index.html
-      - tests/subtitle-codec.test.cjs
-      - tests/subtitle-archive.test.cjs
-      - subtitle-search.js
-      - tests/subtitle-search-regression.cjs
-      - tests/live-subtitle-fallback.mjs
-      - .github/workflows/subtitle-search-regression.yml
+    branches: [main]
+  pull_request:
+    branches: [main]
   workflow_dispatch:
+
 jobs:
   test:
     runs-on: ubuntu-latest

@@ -1,15 +1,11 @@
 name: SubDL Download and Subtitle Playback
 on:
   push:
-    paths:
-      - index.html
-      - subtitle-codec.js
-      - subtitle-archive.js
-      - subtitle-search.js
-      - watch-sync-subtitles.js
-      - tests/subdl-download-browser.mjs
-      - .github/workflows/subdl-browser.yml
+    branches: [main]
+  pull_request:
+    branches: [main]
   workflow_dispatch:
+
 permissions:
   contents: read
 jobs:

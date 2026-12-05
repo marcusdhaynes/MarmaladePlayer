@@ -15,8 +15,25 @@ concurrency:
   group: marmaladeum-dreamhost-main
   cancel-in-progress: true
 
+permissions:
+  contents: read
+  actions: read
 jobs:
+  qualify:
+    if: ${{ github.event_name != 'workflow_dispatch' || inputs.rollback_ref == '' }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 52
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+      - run: node scripts/verify-release-qualification.mjs
+        env:
+          GITHUB_TOKEN: ${{ github.token }}
   build-and-deploy:
+    needs: qualify
+    if: ${{ !cancelled() && (needs.qualify.result == 'success' || (needs.qualify.result == 'skipped' && github.event_name == 'workflow_dispatch' && inputs.rollback_ref != '')) }}
     runs-on: ubuntu-latest
     steps:
       - name: Validate requested rollback version

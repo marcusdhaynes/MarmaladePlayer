@@ -1,13 +1,11 @@
 name: Marmalade Settings Layout
 on:
   push:
-    paths:
-      - index.html
-      - settings-layout.js
-      - settings-layout.css
-      - tests/settings-layout.mjs
-      - .github/workflows/settings-layout.yml
+    branches: [main]
+  pull_request:
+    branches: [main]
   workflow_dispatch:
+
 permissions:
   contents: read
 jobs:

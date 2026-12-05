@@ -2,20 +2,10 @@ name: Guest Room Connection
 on:
   push:
     branches: [main]
-    paths:
-      - 'index.html'
-      - 'rapid-controls.js'
-      - 'relay-config.json'
-      - 'tests/guest-room-connect.mjs'
-      - '.github/workflows/guest-room-connect.yml'
   pull_request:
-    paths:
-      - 'index.html'
-      - 'rapid-controls.js'
-      - 'relay-config.json'
-      - 'tests/guest-room-connect.mjs'
-      - '.github/workflows/guest-room-connect.yml'
+    branches: [main]
   workflow_dispatch:
+
 permissions:
   contents: read
 jobs:

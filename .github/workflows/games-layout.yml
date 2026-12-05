@@ -2,22 +2,10 @@ name: Marmalade Games and Scoreboard Layout
 on:
   push:
     branches: [main]
-    paths:
-      - 'games.css'
-      - 'games.js'
-      - 'media-library.css'
-      - 'index.html'
-      - 'tests/games-ui.mjs'
-      - 'tests/onlyframes-game-flow.mjs'
-      - 'tests/game-no-autoplay.mjs'
-      - 'tests/game-loading-gate.mjs'
-      - 'tests/onlyframes-library-selector.mjs'
-      - 'tests/browser-local-video-fallback.mjs'
-      - 'media-library.js'
-      - '.github/workflows/games-layout.yml'
   pull_request:
     branches: [main]
   workflow_dispatch:
+
 permissions:
   contents: read
 jobs:

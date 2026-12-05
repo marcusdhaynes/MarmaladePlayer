@@ -2,33 +2,8 @@ name: MKV Dolby Audio Compatibility
 on:
   push:
     branches: [main]
-    paths:
-      - 'index.html'
-      - 'auto-mkv-audio.js'
-      - 'mkv-decoder-io.js'
-      - 'mkv-asyncify-worker.js'
-      - 'mkv-transcode-worker.js'
-      - 'tests/mkv-hevc-fallback.mjs'
-      - 'tests/mkv-compatibility.test.cjs'
-      - 'tests/mkv-playback-pipeline.test.cjs'
-      - 'scripts/install-mkv-decoder.mjs'
-      - 'tests/mkv-audio-compat.mjs'
-      - '.github/workflows/mkv-audio-compat.yml'
   pull_request:
     branches: [main]
-    paths:
-      - 'index.html'
-      - 'auto-mkv-audio.js'
-      - 'mkv-decoder-io.js'
-      - 'mkv-asyncify-worker.js'
-      - 'mkv-transcode-worker.js'
-      - 'tests/mkv-hevc-fallback.mjs'
-      - 'tests/mkv-compatibility.test.cjs'
-      - 'tests/mkv-playback-pipeline.test.cjs'
-      - 'watch-sync-subtitles.js'
-      - 'seek-preview.js'
-      - 'tests/mkv-audio-compat.mjs'
-      - '.github/workflows/mkv-audio-compat.yml'
   workflow_dispatch:
 
 permissions:

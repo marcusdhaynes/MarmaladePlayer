@@ -1,23 +1,11 @@
 name: Marmalade Rapid UX And Subtitle Clock
 on:
   push:
-    paths:
-      - index.html
-      - seek-preview.js
-      - standalone-pip.js
-      - rapid-controls.js
-      - adaptive-brightness.js
-      - rapid-controls.css
-      - subtitle-compact.js
-      - watch-sync-subtitles.js
-      - movie-info.js
-      - public-movie-info.js
-      - tests/rapid-ui.mjs
-      - tests/pip-controls.mjs
-      - mobile/scripts/patch-native.mjs
-      - tests/thumbnail-timing.mjs
-      - .github/workflows/rapid-ui.yml
+    branches: [main]
+  pull_request:
+    branches: [main]
   workflow_dispatch:
+
 permissions:
   contents: read
 jobs:
