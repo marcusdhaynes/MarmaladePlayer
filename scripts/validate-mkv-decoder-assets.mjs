@@ -5,7 +5,8 @@ import {resolve,join} from 'node:path';
 const root=resolve(import.meta.dirname,'..','vendor/libav-wasm');
 const expected=[
   ['index.js',1000],['worker.js',1000],
-  ['libav.wasm',100000],['libav-jspi.wasm',100000]
+  ['libav.wasm',100000],['libav-jspi.wasm',100000],
+  ['ffmpeg-core/ffmpeg-core.js',1000],['ffmpeg-core/ffmpeg-core.wasm',100000]
 ];
 for(const [name,minimum] of expected){
   const location=join(root,name);

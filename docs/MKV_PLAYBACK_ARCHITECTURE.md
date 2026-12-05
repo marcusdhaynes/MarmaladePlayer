@@ -1,0 +1,9 @@
+# Local MKV compatibility pipeline
+
+Native-compatible output uses the existing stream-copy video and AAC remux fast path. If the remux cannot initialize or its actual output MIME is rejected, the player starts a dedicated local FFmpeg H.264/AAC transcoder. The original media stays local. Browser File input uses WORKERFS; Minternet loopback reads use validated one-MiB byte ranges. Only a six-second clip is generated per request, with the original timeline supplied through MSE timestamp offsets. The existing player, subtitles, room synchronization and seek controls remain in use. Cleanup terminates the worker.
+
+The fallback uses pinned @ffmpeg/core 0.12.10 (single-thread build, includes GPL components); distribution must preserve upstream licensing notices and comply with source obligations. It is slower than stream-copy, can take time to start on slow devices, converts audio to stereo and video to 8-bit 4:2:0 H.264; HDR tone mapping, seamless transition after runtime MSE failure, full-speed 4K/60 and physical platform qualification are not claimed. Real-file regression testing must pass before production promotion. Do not treat a native HEVC rejection as a successful compatibility test.
+
+The software worker now validates the actual emitted H.264/AAC MIME and tries VP8/Opus WebM if the browser rejects it. Real-media qualification deliberately rejects both native HEVC entries and separately rejects H.264 to exercise WebM. Both local File and Minternet range inputs must play and seek. This does not remove the need to qualify real browsers, HDR, hardware performance or later runtime failures.
+
+The pinned FFmpeg WASM build has an upstream libopus 48-kHz crash report (https://github.com/ffmpegwasm/ffmpeg.wasm/issues/867). The WebM route uses FFmpeg's independent native Opus encoder at 48 kHz and bounded VP8 bitrate, rather than libopus. This change requires real playback and audible-audio verification.

@@ -8,11 +8,14 @@ const root = resolve(import.meta.dirname, '..');
 const installDir = join(root, '.marmalade-decoder-install');
 const destination = join(root, 'vendor', 'libav-wasm');
 const version = '0.8.14';
+const coreVersion = '0.12.10';
 
 if (existsSync(join(destination, 'index.js')) &&
     existsSync(join(destination, 'worker.js')) &&
     existsSync(join(destination, 'libav.wasm')) &&
-    existsSync(join(destination, 'libav-jspi.wasm'))) {
+    existsSync(join(destination, 'libav-jspi.wasm')) &&
+    existsSync(join(destination, 'ffmpeg-core', 'ffmpeg-core.js')) &&
+    existsSync(join(destination, 'ffmpeg-core', 'ffmpeg-core.wasm'))) {
   console.log('Using already-installed MKV decoder assets.');
   process.exit(0);
 }
@@ -20,7 +23,7 @@ rmSync(installDir, { recursive: true, force: true });
 mkdirSync(installDir, { recursive: true });
 try {
   const args=['install', '--ignore-scripts', '--no-audit', '--no-fund', '--no-save',
-      '--prefix', installDir, 'libav-wasm@' + version];
+      '--prefix', installDir, 'libav-wasm@' + version, '@ffmpeg/core@' + coreVersion];
   // Node's execFile cannot launch Windows .cmd shims without a shell.
   const npmCli=process.platform==='win32' ?
     [process.env.npm_execpath,join(dirname(process.execPath),'node_modules','npm','bin','npm-cli.js')]
@@ -36,6 +39,9 @@ try {
   rmSync(destination, { recursive: true, force: true });
   mkdirSync(resolve(destination, '..'), { recursive: true });
   cpSync(source, destination, { recursive: true });
+  const core=join(installDir,'node_modules','@ffmpeg','core');
+  cpSync(join(core,'dist','esm'),join(destination,'ffmpeg-core'),{recursive:true});
+  if(existsSync(join(core,'LICENSE')))cpSync(join(core,'LICENSE'),join(destination,'ffmpeg-core','LICENSE'));
   console.log('Installed streaming MKV decoder '+version, readdirSync(destination).join(', '));
 } finally {
   rmSync(installDir, { recursive: true, force: true });

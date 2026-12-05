@@ -4621,7 +4621,7 @@ html[data-reduce-transparency="true"] .guest-welcome-card{background:var(--surfa
       if(typeof window.MarmaladeMkvAudio?.handleNative==='function'){
         void window.MarmaladeMkvAudio.handleNative({url,name,size}).then(ok=>{
           if(!ok&&state.source==='native'&&state.nativeStreamUrl===url)
-            notify('This MKV audio track could not be converted. The decoder reported its precise failure above.');
+            console.warn('MKV compatibility pipeline exhausted its playback routes');
         });
       }else{
         notify('MKV audio support was not loaded. Reload Marmaladeum to install the decoder resources.');
@@ -4753,9 +4753,9 @@ html[data-reduce-transparency="true"] .guest-welcome-card{background:var(--surfa
         // Windows. Prefer the bundled decoder for ALL local MKV files inside
         // Minternet, even when an unfamiliar Matroska codec string did not
         // appear in the first two megabytes.
-        if(!match&&!window.MinternetMediaLibrary)return;
+        // Probe all MKVs: compatible audio does not imply compatible video.
         const label=match?match[1].toUpperCase().replace('EAC3','E-AC-3'):'MKV';
-        el.fileInfo.textContent += ' · Preparing '+label+' audio automatically';
+        el.fileInfo.textContent += ' · Preparing '+label+' playback automatically';
         if(window.MarmaladeMkvAudio?.handle)
           void window.MarmaladeMkvAudio.handle(file);
         else
@@ -10036,7 +10036,7 @@ html[data-reduce-transparency="true"] .guest-welcome-card{background:var(--surfa
 
 </script>
 <script src="./mkv-decoder-io.js?v=20261120-webview-range-audio-v2"></script>
-<script src="./auto-mkv-audio.js?v=20261120-hevc-mse-compat-v1"></script>
+<script src="./auto-mkv-audio.js?v=20261204-isolated-codec-recovery"></script>
 <script src="./rolling-buffer.js?v=20261202-phone-copy"></script>
 <script src="./public-movie-info.js?v=20261120-metascore-lookup-v1" defer></script>
 <script src="./movie-info.js?v=20261120-metascore-lookup-v1" defer></script>

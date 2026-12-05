@@ -49,6 +49,13 @@ jobs:
           node --input-type=module --check < somniel-login-template.js
           node --check mkv-decoder-io.js
           node --check mkv-asyncify-worker.js
+      - name: Gate codec release on real HEVC Main10 playback, audio and seeking
+        run: |
+          sudo apt-get update -qq && sudo apt-get install -y -qq ffmpeg
+          npm install --no-save --no-package-lock playwright@1.56.1
+          npx playwright install --with-deps chromium chrome
+          node tests/mkv-hevc-fallback.mjs
+          rm -rf node_modules
       - name: Validate static web app
         run: |
           test -s index.html
