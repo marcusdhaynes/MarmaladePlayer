@@ -8,6 +8,10 @@ on:
 
 permissions:
   contents: read
+# Cancel obsolete revisions of the same branch/PR, not unrelated suites.
+concurrency:
+  group: ${{ github.workflow }}-${{ github.event.pull_request.number || github.ref }}
+  cancel-in-progress: true
 jobs:
   full-media-flow:
     strategy:

@@ -7871,13 +7871,18 @@ html[data-reduce-transparency="true"] .guest-welcome-card{background:var(--surfa
     return true;
   };
   window.MarmaladeAnchorPlayerPanel=panel=>{
-    const box=el.stage.getBoundingClientRect();
-    panel.style.setProperty('max-height',Math.max(1,Math.min(box.height,window.visualViewport?.height||innerHeight))+'px','important');
-    panel.style.setProperty('max-width',Math.max(1,box.width)+'px','important');
+    const box=el.stage.getBoundingClientRect(),vv=window.visualViewport;
+    const left=vv?.offsetLeft||0,top=vv?.offsetTop||0;
+    const right=left+(vv?.width||innerWidth),bottom=top+(vv?.height||innerHeight);
+    // Stage may be above or below the viewport after opening a library or
+    // scrolling to a game. A floating palette must still be fully reachable.
+    panel.style.setProperty('max-height',Math.max(1,Math.min(Math.max(box.height,160),bottom-top))+'px','important');
+    panel.style.setProperty('max-width',Math.max(1,Math.min(box.width,right-left))+'px','important');
     const rect=panel.getBoundingClientRect();
+    const x=Math.max(left,Math.min(box.right-rect.width,right-rect.width));
+    const y=Math.max(top,Math.min(box.bottom-rect.height,bottom-rect.height));
     panel.style.setProperty('right','auto','important');panel.style.setProperty('bottom','auto','important');
-    panel.style.setProperty('left',(box.right-rect.width)+'px','important');
-    panel.style.setProperty('top',(box.bottom-rect.height)+'px','important');
+    panel.style.setProperty('left',x+'px','important');panel.style.setProperty('top',y+'px','important');
   };
   function placeSettingsPalette() {
     if(window.MarmaladeDockPlayerPanel(el.settingsPanel))return;
