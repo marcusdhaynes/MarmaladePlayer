@@ -1,3 +1,4 @@
+import {revealSetting} from './lib/settings-accordion.mjs';
 import assert from 'node:assert/strict';
 import { readFileSync, mkdtempSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
@@ -262,6 +263,14 @@ try {
     // Visible controls must be exposed before a physical click. A forced
     // click through a faded, pointer-events:none overlay hits the movie!
     await page.locator('#dropZone').evaluate(stage=>stage.classList.add('controls-visible'));
+    await page.locator('#settingsBtn').click({force:true});
+    await page.locator('#settingsTabVideo').click();
+    for(const id of ['displayBuffer','displayFPS','displayStatus']){
+      await revealSetting(page,'#'+id);
+      await page.locator('#'+id).check();
+    }
+    await page.locator('#closeSettingsPanel').click({force:true});
+    await page.locator('#dropZone').hover();
     const previousBufferState=await page.locator('#bufferToggle').getAttribute('aria-pressed');
     await page.locator('#bufferToggle').click();
     const newBufferState=await page.locator('#bufferToggle').getAttribute('aria-pressed');
@@ -554,7 +563,13 @@ try {
       Object.defineProperty(video,'currentTime',{configurable:true,value:10});
       Object.defineProperty(video,'duration',{configurable:true,value:100});
     });
-    await page.locator('#bufferToggle').click({force:true});
+    await page.locator('#settingsBtn').click({force:true});
+    await page.locator('#settingsTabVideo').click();
+    await revealSetting(page,'#displayBuffer');
+    await page.locator('#displayBuffer').check();
+    await page.locator('#closeSettingsPanel').click({force:true});
+    await page.locator('#dropZone').hover();
+    await page.locator('#bufferToggle').click();
     await page.waitForFunction(()=>document.querySelector('#bufferReadout')?.textContent === '8.0s',null,{timeout:3000});
     assert.equal(await page.locator('#bufferedFill').isVisible(),true,
       'Seekable movie must display a loaded-range bar like YouTube');

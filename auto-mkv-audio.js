@@ -102,7 +102,8 @@
         total=Number(info.duration)||total;
         if(!(total>0))throw new Error('Could not determine original media duration');
         const errors=[];
-        for(const candidate of ['mp4','webm']){
+        const avc=MediaSource.isTypeSupported('video/mp4; codecs="avc1.42E01E,mp4a.40.2"')||MediaSource.isTypeSupported('video/mp4; codecs="avc1.42E01E"');
+        for(const candidate of avc?['mp4','webm']:['webm','mp4']){
           format=candidate;
           if(format==='webm'&&!MediaSource.isTypeSupported('video/webm; codecs="vp8,opus"')&&!MediaSource.isTypeSupported('video/webm; codecs="vp8"'))continue;
           try{

@@ -527,3 +527,6 @@ html[data-reduce-transparency="true"] #mediaLibraryPanel #mlSettingsPanel{backgr
 #settingsPanel #settingsBackup>summary{padding:5px 8px;min-height:26px}
 #settingsPanel .settings-backup-group{min-width:0}
 @media(pointer:coarse){#settingsPanel .settings-group>summary{min-height:34px}#settingsPanel .settings-group-body>.settings-row{min-height:34px}}
+
+/* Explicitly hide collapsed content across engines, including nested grids. */
+#settingsPanel details.settings-group:not([open]) > :not(summary){display:none!important}

@@ -5216,7 +5216,7 @@ html[data-reduce-transparency="true"] .guest-welcome-card{background:var(--surfa
         const transferPressure=loss>.03;
         entry.liveTransferHealth={at:now,pressure:transferPressure,healthy:!transferPressure,local:Number.isFinite(rtt)&&rtt<.05};
         const roomBelow=LEVELS.filter(level=>level.height<height).length;
-        if(entry.holdLive&&!entry.slowLink){
+        if(entry.holdLive){
           // Phone guest: keep 1080p and trim bitrate only on real loss or a
           // full link. Encoder blockiness is not answered with fewer bits.
           entry.congestedWindows=0;
@@ -5227,7 +5227,8 @@ html[data-reduce-transparency="true"] .guest-welcome-card{background:var(--surfa
         }else if(entry.slowLink){
           entry.congestedWindows=0;
           const prior=entry.slowFactor||1;
-          entry.slowFactor=pressure?Math.max(.45,prior*.85):loss<.01&&!networkLimited?Math.min(1,prior+.05):prior;
+          const linkPressure=!starting&&(loss>.015||networkLimited)||starting&&loss>.08;
+          entry.slowFactor=linkPressure?Math.max(.45,prior*.85):loss<.01&&!networkLimited?Math.min(1,prior+.05):prior;
           if(entry.slowFactor!==prior){entry.applied='';void tuneGuest(entry);}
         }else if(pressure){
           entry.clearQualityWindows=0;
@@ -10036,7 +10037,7 @@ html[data-reduce-transparency="true"] .guest-welcome-card{background:var(--surfa
 
 </script>
 <script src="./mkv-decoder-io.js?v=20261120-webview-range-audio-v2"></script>
-<script src="./auto-mkv-audio.js?v=20261204-multi-codec-recovery"></script>
+<script src="./auto-mkv-audio.js?v=20261204-isolated-codec-recovery"></script>
 <script src="./rolling-buffer.js?v=20261202-phone-copy"></script>
 <script src="./public-movie-info.js?v=20261120-metascore-lookup-v1" defer></script>
 <script src="./movie-info.js?v=20261120-metascore-lookup-v1" defer></script>

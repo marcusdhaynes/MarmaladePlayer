@@ -3,7 +3,7 @@
  * bounded to a short clip, never an entire movie. No media leaves the device.
  */
 import createFFmpegCore from './vendor/libav-wasm/ffmpeg-core/ffmpeg-core.js';
-let core, input='/input/source.mkv', busy=false;
+let core, input='/input/source.mkv', busy=false, sourceOptions, activeFormat=null;
 const MiB=1024*1024;
 function mountNative(url,length){
   const address=new URL(url);
@@ -39,6 +39,8 @@ function mountNative(url,length){
     }};
 }
 async function open({file,url,length,duration}){
+  sourceOptions={file,url,length,duration};
+  activeFormat=null;
   const wasm=new URL('./vendor/libav-wasm/ffmpeg-core/ffmpeg-core.wasm',self.location.href).href;
   core=await createFFmpegCore({locateFile:path=>path.endsWith('.wasm')?wasm:path,
     mainScriptUrlOrBlob:new URL('./vendor/libav-wasm/ffmpeg-core/ffmpeg-core.js',self.location.href).href+'#'+btoa(JSON.stringify({wasmURL:wasm}))});
@@ -54,6 +56,7 @@ async function open({file,url,length,duration}){
     duration=logs.map(x=>Number(String(x).trim())).find(x=>Number.isFinite(x)&&x>0);
     if(ret!==0||!(duration>0))throw Error('Unable to probe media duration');
   }
+  sourceOptions.duration=duration;
   return {duration};
 }
 function clip({start,seconds,format='mp4'}){
@@ -81,7 +84,21 @@ self.onmessage=async({data})=>{
   if(busy){self.postMessage({error:'Transcoder busy'});return;}
   busy=true;
   try{
-    const response=data.type==='open'?await open(data):data.type==='clip'?clip(data):null;
+    let response;
+    if(data.type==='open')response=await open(data);
+    else if(data.type==='clip'){
+      // Encoder-global state must not survive a codec-family switch.
+      // Isolate WebM clips until repeat-exec stability is qualified.
+      if(activeFormat!==null&&(activeFormat!==data.format||data.format==='webm')){
+        core=null;await open(sourceOptions);
+      }
+      activeFormat=data.format;
+      try{response=clip(data);}
+      catch(error){
+        if(!/memory access|out of bounds|abort|unreachable/i.test(String(error)))throw error;
+        core=null;await open(sourceOptions);activeFormat=data.format;response=clip(data);
+      }
+    }else response=null;
     if(!response)throw Error('Unknown transcoder operation');
     self.postMessage(response,response.data?[response.data.buffer]:[]);
   }catch(error){self.postMessage({error:String(error?.message||error)});}

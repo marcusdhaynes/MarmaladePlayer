@@ -255,20 +255,24 @@
    // While the movie plays, its file only gets what the live picture leaves
    // (10% probe above the measured link so a faster link is discovered);
    // while paused the file runs at full speed.
-   const playing=bridge()?.media?.paused===false;
    // A phone on its buffered copy is exempt: its live picture is a 300 kbps
    // standby and the copy is already sized to its link. Capped at 1.1x its
    // own measured rate, the copy never measured more than about 1.3 Mbps on a
    // 3 Mbps link (weak link test), so its bitrate fell to the floor.
-   if(playing)for(const e of state?.connections?.values()||[]){
-     if(!fetching.has(e)||e.phoneOnCopy||!e.slowLink||!e.fileLink||Date.now()-e.fileLink.at>10000)continue;
-     const leftover=Math.max(256000,e.fileLink.linkBps*1.1-(e.liveTargetBps||e.fileLink.liveBps||0));
-     rate=Math.min(rate,Math.round(leftover/8));
-   }
+   // Per-guest link caps are enforced independently below.
    if(state)state.originalFileRateLimit=rate;
    return rate;
  }
  const scheduleHostPart=createTransferScheduler({rate:roomTransferRate,now:()=>root?.performance?.now?.()??Date.now()});
+ const guestSchedulers=new WeakMap();
+ function guestTransferRate(entry){
+   if(bridge()?.media?.paused!==false||entry.phoneOnCopy||!entry.slowLink||!entry.fileLink||Date.now()-entry.fileLink.at>10000)return 32*BLOCK;
+   return Math.max(PART,Math.round(Math.max(256000,entry.fileLink.linkBps*1.1-(entry.liveTargetBps||entry.fileLink.liveBps||0))/8));
+ }
+ function guestAdmission(entry){
+   if(!guestSchedulers.has(entry))guestSchedulers.set(entry,createTransferScheduler({rate:()=>guestTransferRate(entry),now:()=>root?.performance?.now?.()??Date.now()}));
+   return guestSchedulers.get(entry);
+ }
  const MAX_BULK_GUESTS=32;
  function hostSource(state){
    if(state?.source==='file'&&state.file?.size)return state.file;
@@ -361,6 +365,7 @@
        part=null;
        const offset=pos;
        pos+=count;
+       if(!await guestAdmission(entry)(payload.length,authorized,()=>{}))return false;
        if(!await scheduleHostPart(payload.length,authorized,()=>reply({type:'part',id:m.id,offset,bytes:payload})))return false;
      }
      reply({type:'done',id:m.id});

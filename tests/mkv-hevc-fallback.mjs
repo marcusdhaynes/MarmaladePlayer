@@ -65,6 +65,7 @@ try{
     await page.waitForFunction(()=>{const v=document.querySelector('video');return !v.seeking&&v.readyState>=2&&v.currentTime>=9.9;},{},{timeout:90000});
     const actual=await page.evaluate(()=>({width:document.querySelector('video').videoWidth,duration:document.querySelector('video').duration}));
     assert.equal(actual.width,320);assert(actual.duration>=12.5);
+    console.log('HEVC seek passed',kind,{forceWebm,...actual});
     await page.evaluate(()=>{MarmaladeMkvAudio.cleanup();document.querySelector('video').removeAttribute('src');});
     await page.close();
   }

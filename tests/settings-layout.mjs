@@ -107,7 +107,7 @@ try{
       const p=document.getElementById('settingsPanel'),r=p.getBoundingClientRect();
       const vis=[...p.querySelectorAll('.settings-page')].filter(el=>!el.hidden);
       const rows=[...vis[0].querySelectorAll('.settings-row,.settings-action-row')].filter(el=>
-        !el.hidden&&el.getClientRects().length>0&&getComputedStyle(el).display!=='none');
+        !el.hidden&&el.getClientRects().length>0&&getComputedStyle(el).display!=='none'&&!el.closest('details:not([open])'));
       const positions=rows.filter(el=>!rows.some(other=>other!==el&&el.contains(other))).map(el=>{const q=el.getBoundingClientRect();return {id:el.id||el.textContent.trim().slice(0,60),top:q.top,bottom:q.bottom,left:q.left,right:q.right};}).filter(r=>r.bottom>r.top&&r.right>r.left).sort((a,b)=>a.top-b.top||a.left-b.left);
       return {panel:{top:r.top,left:r.left,right:r.right,bottom:r.bottom,width:r.width,height:r.height},
         viewport:{width:innerWidth,height:innerHeight},visible:vis.map(el=>el.dataset.settingsPage),
@@ -146,13 +146,15 @@ try{
     return boxes;
   }
   await layout('video');
+  assert.equal(await page.locator('#settingsPanel details.settings-group:not([open]) > .settings-group-body:visible').count(),0,'Collapsed accordion body must never remain visible');
   // Every original audit category can be reached directly without changing
   // the compact three-tab architecture or duplicating actual inputs.
   const jumpTargets={video:'qualitySelect',audio:'volumeIncrement',subtitles:'preferredSubtitleLanguage',party:'stabilityMode',buffering:'allowOriginalBuffer',library:'mlVisibilityToggle',games:'gamesVisibilityToggle',controls:'skipInterval',miniPlayer:'miniPlayerFadeDelay',appearance:'backgroundTheme',privacy:'rememberLastRoom',performance:'diagnosticsToggle',updates:'automaticUpdateChecks'};
   await page.waitForFunction(()=>document.querySelector('#mlVisibilityToggle')&&document.querySelector('#gamesVisibilityToggle'));
   assert.deepEqual(await page.locator('#settingsCategoryJump option').evaluateAll(options=>options.slice(1).map(o=>o.value)),Object.keys(jumpTargets));
   for(const [category,id] of Object.entries(jumpTargets)){
-    await page.locator('#settingsCategoryJump').selectOption(category);
+    // Retained compatibility API; the compact UI uses search and accordions.
+    await page.locator('#settingsCategoryJump').evaluate((el,key)=>{el.value=key;el.dispatchEvent(new Event('change',{bubbles:true}));},category);
     await page.waitForFunction(id=>{const target=document.getElementById(id),active=document.activeElement;return active===target||(target.disabled&&active?.dataset.categoryFocus===id);},id);
     assert.equal(await page.locator('#'+id).isVisible(),true,category+' target is visible');
     assert.equal(await page.locator('#'+id).count(),1,category+' target remains unique');
@@ -167,7 +169,7 @@ try{
   await page.locator('#settingsBackup > summary').click();
   // Restore the baseline state for the original layout assertions.
   await page.locator('#settingsTabParty').click();
-  await page.locator('#settingsAdvanced > summary').click();
+  if(await page.locator('#settingsAdvanced').evaluate(el=>el.open))await page.locator('#settingsAdvanced > summary').click();
   await layout('video');
   assert.equal(await page.locator('#settingsTabVideo').getAttribute('aria-selected'),'true');
   await page.locator('#settingsTabVideo').focus();
