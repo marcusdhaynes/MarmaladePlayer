@@ -69,8 +69,10 @@ function clip({start,seconds,format='mp4'}){
       '-t',String(seconds),'-map','0:v:0','-map','0:a:0?',
       ...(format==='mp4'?['-c:v','libx264','-preset','ultrafast','-profile:v','baseline','-crf','18','-bf','0',
         '-c:a','aac','-b:a','192k','-movflags','+frag_keyframe+empty_moov+default_base_moof']:
-        ['-c:v','libvpx','-deadline','realtime','-cpu-used','6','-crf','10','-b:v','0',
-         '-c:a','libopus','-b:a','160k','-live','1','-cluster_time_limit','1000']),
+        ['-c:v','libvpx','-deadline','realtime','-cpu-used','6','-threads','1','-crf','10','-b:v','4M',
+         // Native FFmpeg Opus avoids the libopus 48-kHz stack overflow in
+         // the pinned WASM core (upstream ffmpeg.wasm #591 and #867).
+         '-c:a','opus','-strict','-2','-b:a','160k','-live','1','-cluster_time_limit','1000']),
       '-pix_fmt','yuv420p','-vf','scale=trunc(iw/2)*2:trunc(ih/2)*2',
       '-g','48','-ac','2','-ar','48000','-sn','-dn','-f',format,'-y',out);
     const ret=core.ret;core.reset();
@@ -78,7 +80,8 @@ function clip({start,seconds,format='mp4'}){
     const data=core.FS.readFile(out);
     if(!data.byteLength)throw Error('FFmpeg produced no media');
     return {data};
-  }finally{try{core.FS.unlink(out);}catch{}}
+  }catch(error){throw Error(String(error?.message||error)+(logs.length?' | FFmpeg: '+logs.join(' ').slice(-700):''));}
+  finally{try{core.FS.unlink(out);}catch{}}
 }
 self.onmessage=async({data})=>{
   if(busy){self.postMessage({error:'Transcoder busy'});return;}

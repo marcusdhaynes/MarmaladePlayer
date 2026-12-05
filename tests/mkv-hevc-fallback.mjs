@@ -61,6 +61,13 @@ try{
     await page.evaluate(()=>{const v=document.querySelector('video');void v.play().catch(e=>{window.errors.push(String(e));});});
     await page.waitForFunction(()=>document.querySelector('video').currentTime>1,{},{timeout:30000}).catch(async e=>{console.error('HEVC play diagnostic',await page.evaluate(()=>{const v=document.querySelector('video');return {errors:window.errors,ready:v.readyState,error:v.error?.message,network:v.networkState,buffered:Array.from({length:v.buffered.length},(_,i)=>[v.buffered.start(i),v.buffered.end(i)])};}));throw e;});
     console.log('HEVC playback advanced',kind,{forceWebm});
+    const audio=await page.evaluate(async()=>{
+      const v=document.querySelector('video'),ctx=new AudioContext();
+      const source=ctx.createMediaElementSource(v),analyser=ctx.createAnalyser();source.connect(analyser);analyser.connect(ctx.destination);
+      await ctx.resume();await new Promise(r=>setTimeout(r,300));const samples=new Float32Array(analyser.fftSize);analyser.getFloatTimeDomainData(samples);
+      const energy=Math.sqrt(samples.reduce((sum,x)=>sum+x*x,0)/samples.length);await ctx.close();return energy;
+    });
+    assert(audio>.001,'Transcoded audio must be audible: '+audio);
     await page.evaluate(()=>{const v=document.querySelector('video');v.pause();v.currentTime=10;});
     await page.waitForFunction(()=>{const v=document.querySelector('video');return !v.seeking&&v.readyState>=2&&v.currentTime>=9.9;},{},{timeout:90000});
     const actual=await page.evaluate(()=>({width:document.querySelector('video').videoWidth,duration:document.querySelector('video').duration}));
