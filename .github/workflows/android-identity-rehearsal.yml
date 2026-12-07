@@ -73,21 +73,7 @@ jobs:
             "$tools/apksigner" verify --print-certs "rehearsal/${version}.apk" | tee "rehearsal/${version}.verify"
             sed -nE 's/^([Vv][1-4] )?[Ss]igner( #[0-9]+)?:? certificate SHA-256 digest:[[:space:]]+([[:xdigit:]:]+)[[:space:]]*$/\3/ip' "rehearsal/${version}.verify" | tr -d ':' | tr 'A-F' 'a-f' | sort -u > "rehearsal/${version}.signer"
             test "$(wc -l < "rehearsal/${version}.signer")" = 1
-            grep -Eq '^[0-9a-f]{64} "rehearsal/${version}.signer"
-          done
-          cmp rehearsal/1.signer rehearsal/2.signer
-      - name: Enable KVM for migration testing
-        run: |
-          echo 'KERNEL=="kvm", GROUP="kvm", MODE="0666", OPTIONS+="static_node=kvm"' | sudo tee /etc/udev/rules.d/99-kvm4all.rules
-          sudo udevadm control --reload-rules
-          sudo udevadm trigger --name-match=kvm
-      - name: Verify in-place install keeps private Android app data (not a silent update test)
-        uses: reactivecircus/android-emulator-runner@v2
-        with:
-          api-level: 36
-          target: google_apis
-          arch: x86_64
-          script: bash mobile/scripts/verify-android-identity-rehearsal.sh && adb uninstall app.marmaladeplayer.mobile.qualification && bash mobile/qualification/verify-zero-touch.sh "rehearsal/${version}.signer"
+            grep -Eq '^[0-9a-f]{64}$' "rehearsal/${version}.signer"
           done
           cmp rehearsal/1.signer rehearsal/2.signer
       - name: Enable KVM for migration testing
