@@ -17,14 +17,17 @@ def run(*args):
 
 def identity(path, apksigner, aapt2):
     signer = run(apksigner, "verify", "--print-certs", path)
-    fingerprints = re.findall(r"^Signer #\d+ certificate SHA-256 digest: ([a-f\d]{64})$", signer, re.M | re.I)
+    fingerprints = sorted({m.lower() for m in re.findall(
+        r"^(?:V[1-4] )?Signer(?: #\d+)?:? certificate SHA-256 digest: ([a-f\d]{64})\s*$",
+        signer, re.M | re.I,
+    )})
     badging = run(aapt2, "dump", "badging", path)
     pkg = re.search(r"^package: name='([^']+)' versionCode='(\d+)'", badging, re.M)
     target = re.search(r"^targetSdkVersion:'(\d+)'$", badging, re.M)
     if len(fingerprints) != 1 or not pkg or not target:
         raise ValueError(f"{path}: unverifiable signer, identity or target API")
     return pkg[1], int(pkg[2]), int(target[1]), fingerprints[0].lower(), bool(
-        re.search(r"^Signer #\d+ certificate DN:.*\bCN\s*=\s*Android Debug\b", signer, re.M | re.I)
+        re.search(r"^(?:V[1-4] )?Signer(?: #\d+)?:? certificate DN:.*\bCN\s*=\s*Android Debug\b", signer, re.M | re.I)
     )
 
 
