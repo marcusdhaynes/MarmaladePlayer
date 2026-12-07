@@ -1,0 +1,87 @@
+name: Marmaladeum isolated Android identity rehearsal
+on:
+  push:
+    branches: ['verify/android-migration-rehearsal']
+permissions:
+  contents: read
+jobs:
+  signing-readiness:
+    runs-on: ubuntu-24.04
+    steps:
+      - name: Check whether prospective Marmalade Android signing configuration is available
+        shell: bash
+        env:
+          REPO_READY: ${{ secrets.MARMALADE_ANDROID_KEYSTORE_B64 != '' && secrets.MARMALADE_ANDROID_KEYSTORE_PASSWORD != '' && secrets.MARMALADE_ANDROID_KEY_ALIAS != '' && secrets.MARMALADE_ANDROID_KEY_PASSWORD != '' && vars.MARMALADE_ANDROID_CERT_SHA256 != '' }}
+          GENERIC_READY: ${{ secrets.ANDROID_KEYSTORE_BASE64 != '' && secrets.ANDROID_KEYSTORE_PASSWORD != '' && secrets.ANDROID_KEY_ALIAS != '' && secrets.ANDROID_KEY_PASSWORD != '' }}
+        run: |
+          set -euo pipefail
+          if [[ "$REPO_READY" == true ]]; then
+            echo 'Marmalade-specific signing inputs are configured; actual key use or certificate continuity has not been verified.'
+          elif [[ "$GENERIC_READY" == true ]]; then
+            echo 'Generic Android signing inputs are configured; ownership and certificate are not yet verified.'
+          else
+            echo 'Neither recognized repository signing configuration is complete; environment-only or differently named credentials were not checked.'
+          fi
+  rehearsal:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 35
+    steps:
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '21'
+      - uses: android-actions/setup-android@v4
+        with:
+          packages: platform-tools
+      - name: Generate the Marmaladeum Android app
+        working-directory: mobile
+        run: |
+          npm install --no-audit --no-fund
+          npm run verify
+          npm run prepare:web
+          npx cap add android
+          node scripts/patch-native.mjs
+          npx cap sync android
+      - name: Build two isolated APKs with one runner-local debug key
+        shell: bash
+        run: |
+          set -euo pipefail
+          python - <<'PY'
+          from pathlib import Path
+          import re
+          p = Path('mobile/android/app/build.gradle')
+          s, n = re.subn(r'(applicationId\s+["\'])app\.marmaladeplayer\.mobile(["\'])', r'\g<1>app.marmaladeplayer.mobile.qualification\g<2>', p.read_text())
+          assert n == 1, "must isolate rehearsal package"
+          p.write_text(s)
+          PY
+          mkdir -p rehearsal
+          for version in 1 2; do
+            sed -i -E "s/(versionCode[[:space:]]+)[[:digit:]]+/\1${version}/" mobile/android/app/build.gradle
+            (cd mobile/android && bash gradlew --no-daemon assembleDebug)
+            cp mobile/android/app/build/outputs/apk/debug/app-debug.apk "rehearsal/${version}.apk"
+          done
+          tools="$(dirname "$(find "${ANDROID_HOME:-$ANDROID_SDK_ROOT}/build-tools" -name aapt2 | sort -V | tail -1)")"
+          for version in 1 2; do
+            "$tools/aapt2" dump badging "rehearsal/${version}.apk" | grep "package: name='app.marmaladeplayer.mobile.qualification' versionCode='${version}'"
+            "$tools/apksigner" verify --print-certs "rehearsal/${version}.apk" | sed -n 's/^Signer #1 certificate SHA-256 digest: //p' > "rehearsal/${version}.signer"
+            grep -Eq '^[0-9a-f]{64}$' "rehearsal/${version}.signer"
+          done
+          cmp rehearsal/1.signer rehearsal/2.signer
+      - name: Enable KVM for migration testing
+        run: |
+          echo 'KERNEL=="kvm", GROUP="kvm", MODE="0666", OPTIONS+="static_node=kvm"' | sudo tee /etc/udev/rules.d/99-kvm4all.rules
+          sudo udevadm control --reload-rules
+          sudo udevadm trigger --name-match=kvm
+      - name: Verify in-place install keeps private Android app data (not a silent update test)
+        uses: reactivecircus/android-emulator-runner@v2
+        with:
+          api-level: 36
+          target: google_apis
+          arch: x86_64
+          script: bash mobile/scripts/verify-android-identity-rehearsal.sh
