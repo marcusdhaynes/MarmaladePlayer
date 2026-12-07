@@ -1,0 +1,88 @@
+# Marmaladeum stable Android updater handoff
+
+**Dormant.** The test-only APK identity is not the distribution identity. Neither
+recognized GitHub Actions signing configuration was complete when checked.
+Do not promote the fixture, use a machine's debug key, rotate/reuse another
+app's key, or point installed previews at a feed they cannot install.
+
+## Integration order
+
+1. Verify any available app-owned persistent signer against known approved
+   certificate metadata in protected CI. Keep `app.marmaladeplayer.mobile`
+   and choose strictly increasing Android version codes. Require a valid
+   production signature and record the actual signer SHA-256 at build time.
+   Do not make the feed active until two consecutive signed installs pass
+   the existing release-pair verifier and real upgrade matrix.
+2. Add native code under `mobile/` and generate it into the Capacitor
+   Android project from `mobile/scripts/patch-native.mjs`. Use an empty build
+   setting by default. Only a production build whose installed certificate
+   matches the independently pinned signing identity should request the
+   approved feed. The proposed `marmaladeum.com/android/stable/manifest.json`
+   path does not currently constitute a deployed feed. Keep the existing
+   preview and backup tags forever independent of this feed.
+3. Use a persistent Android JobScheduler job for eligible APK builds. Fetch
+   only the fixed HTTPS feed and immutable versioned release asset described
+   by `release-policy.mjs`; allow only explicit HTTPS GitHub asset redirect
+   hosts, reject all other redirects, and bound all requests. Read the
+   manifest through a strict bounded parser and compare actual file length,
+   SHA-256, package, increased version, target SDK, and exact single APK
+   signer against the installed app **and** pinned certificate. Scope
+   download/cache/session state to the verified version and cancel stale
+   workers. Require the normal Android install-source permission; never
+   auto-launch a prompt, bypass policy, or retry a rejected version twice
+   without new approval.
+4. Use a same-process lifecycle lock. Acquire MainActivity's usage lease
+   before `BridgeActivity.onCreate` starts the WebView. Release it only after
+   `onDestroy` and complete native/WebView teardown; never on pause/stop.
+   System PiP stays leased through the owning Activity. The interactive
+   floating overlay needs its own lease from before reparenting through
+   complete detach. Do not assume Activity destruction tears down this
+   overlay: `MarmaladePictureInPicturePlugin` keeps static
+   `floatingFrame` and `floatedWeb` fields. Ghost/stale/unconfirmed activity,
+   WebView, live room, WebRTC reconnect, playback, room/subtitle download,
+   floating overlay, dialogs, and unknown async state veto installation.
+   Use a separate native lease for any component that can outlive that
+   Activity. Room/playing controls may supplement the conservative gate;
+   do not substitute `document.hidden` or polling against the active WebView.
+5. Stage the APK off the main thread. Atomically check idle and the current
+   reservation just before `Session.commit` (run and fsync the output
+   stream, close it once, then submit). Any new work revokes any unsubmitted
+   reservation even if it finishes before commit. Keep launcher entry
+   separate from player startup during the already-submitted session:
+   launch never force-closes or reloads an existing player, and it must not
+   start one until the OS session settles. If there is a durable submitted
+   session after process death, recover it through PackageInstaller before
+   allowing player startup; never keep a player indefinitely waiting for
+   stale state. For a user-action-required result, abandon the session,
+   allow player startup, and keep updates dormant until the normal
+   permission/approval path. On a terminal callback release only the matching
+   reservation; on synchronous commit failure release the matching
+   reservation immediately. No forced activity close, application restart,
+   or automatic room reconnect is part of the updater.
+6. Record Android 14/16 results for two real release APKs, idle scheduling
+   and preserved private app state, plus no commit during a backgrounded
+   host/guest session, media/file selection, reconnect, floating player or
+   native PiP. Exercise active → idle versus staging → room startup races,
+   installer cancellation, process death, and resume/install contention.
+   See the separate qualification branch for successful fixture evidence.
+   `node --test mobile/update-candidate/release-policy.test.mjs` tests the
+   reference admission and reservation policy here, not production installation.
+
+## Safe settings transition for existing debug APKs
+
+The signer mismatch prevents in-place migration. Never ask to uninstall the old
+APK just to proceed with testing. Verify whether the exact historical signing
+identity is accessible; if not, test a separate production installation path and
+document which state can actually move before changing the download link.
+
+Existing `account-preferences.js` already syncs a defined settings allowlist
+to the Somniel account and applies received settings only outside a watch
+session. Test on an isolated account, without touching user data: select
+distinct harmless preference values on the old build; leave the room; confirm
+**Saved to Somniel Account**; install the new-build fixture independently; sign
+into the same test account; verify the settings after its normal idle refresh;
+then sign into a different test account and assert no transfer. Repeat with
+an offline/dirty-setting fixture: the old build should show local/pending,
+not success. Do not export sessions, JWTs, room credentials, local file
+handles/video, or arbitrary WebView storage; this path promises only
+settings confirmed synced by the existing allowlist (not the full local app).
