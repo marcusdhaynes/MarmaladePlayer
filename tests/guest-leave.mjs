@@ -150,7 +150,23 @@ try {
         'Leave room is not available to the guest');
     }
     await act();
+    if(label==='Host in Settings'){
+      // The combined Host action now leaves the guest session AND creates
+      // a fresh host room. Require a different registered code, not merely
+      // a role label, before checking the old guest recovery watchdogs.
+      await guest.waitForFunction(old=>{
+        const s=window.MarmaladeAddonBridge.state;
+        return s.role==='host'&&!s.connecting&&s.peer?.open&&
+          !s.guestConn?.open&&!!s.code&&s.code!==old;
+      },room,{timeout:45000});
+      const newCode=await guest.evaluate(()=>window.MarmaladeAddonBridge.state.code);
+      assert.match(newCode,/^[A-Z2-9]{12}$/);
+      assert.notEqual(newCode,room);
+    }
     await staysOnStart(guest, label);
+    if(label==='Host in Settings'){
+      assert.equal(await guest.evaluate(()=>window.MarmaladeAddonBridge.state.peer?.open),true,'New host remains online after old guest recovery window');
+    }
   }
 
   // Within the rejoin window a fresh visit rejoins a host that is still there.
