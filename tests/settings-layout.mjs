@@ -104,7 +104,7 @@ try{
       const vis=[...p.querySelectorAll('.settings-page')].filter(el=>!el.hidden);
       const rows=[...vis[0].querySelectorAll('.settings-row,.settings-action-row')].filter(el=>
         !el.hidden&&el.getClientRects().length>0&&getComputedStyle(el).display!=='none');
-      const positions=rows.map(el=>{const q=el.getBoundingClientRect();return {top:q.top,bottom:q.bottom,left:q.left,right:q.right};});
+      const positions=rows.filter(el=>!rows.some(other=>other!==el&&el.contains(other))).map(el=>{const q=el.getBoundingClientRect();return {id:el.id||el.querySelector('input,select,button')?.id||el.textContent.trim().slice(0,60),top:q.top,bottom:q.bottom,left:q.left,right:q.right};}).filter(r=>r.bottom>r.top&&r.right>r.left);
       return {panel:{top:r.top,left:r.left,right:r.right,bottom:r.bottom,width:r.width,height:r.height},
         viewport:{width:innerWidth,height:innerHeight},visible:vis.map(el=>el.dataset.settingsPage),
         positions,scrollHeight:p.scrollHeight,clientHeight:p.clientHeight,
@@ -131,9 +131,13 @@ try{
     assert.deepEqual(boxes.visible,[which]);
     assert.equal(boxes.tabCount,3);
     assert(boxes.background.includes('linear-gradient'),'Dark Marmalade glass gradient retained');
-    for(let j=1;j<positions.length;j++){
-      assert(positions[j].top>=positions[j-1].bottom-1,
-        'Settings rows must never overlap: '+which+' '+j);
+    // The Player Displays grid deliberately has two settings side by
+    // side. Check actual rectangle intersections rather than Y-order.
+    for(let i=0;i<positions.length;i++)for(let j=i+1;j<positions.length;j++){
+      const a=positions[i],b=positions[j];
+      const horizontal=Math.min(a.right,b.right)-Math.max(a.left,b.left);
+      const vertical=Math.min(a.bottom,b.bottom)-Math.max(a.top,b.top);
+      assert(horizontal<=1||vertical<=1,'Settings rows must never overlap: '+which+' '+JSON.stringify([a,b]));
     }
     const filename='settings-'+viewport.width+'x'+viewport.height+'-'+which+(variant?'-'+variant:'')+'.png';
     await page.screenshot({path:resolve(capture,filename),animations:'disabled'});

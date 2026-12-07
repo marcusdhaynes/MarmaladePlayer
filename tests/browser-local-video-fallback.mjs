@@ -1,3 +1,4 @@
+import {openSettingsGroup} from './lib/settings-navigation.mjs';
 import assert from 'node:assert/strict';
 import {createServer} from 'node:http';
 import {readFileSync,mkdtempSync,mkdirSync,writeFileSync,rmSync} from 'node:fs';
@@ -44,6 +45,8 @@ try{
     directoryInput.click=()=>{window.__standardCalls++;};
   });
   await page.locator('#settingsBtn').click();
+  await page.locator('#settingsTabVideo').click();
+  await openSettingsGroup(page,'Library & Games');
   await page.locator('#mlVisibilityToggle').check();
   await page.locator('#closeSettingsPanel').click();
   await page.locator('#mlNewLibrary').click();

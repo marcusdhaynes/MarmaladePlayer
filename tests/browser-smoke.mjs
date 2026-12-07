@@ -1,3 +1,4 @@
+import {openSettingsGroup} from './lib/settings-navigation.mjs';
 import assert from 'node:assert/strict';
 import { readFileSync, mkdtempSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
@@ -244,6 +245,12 @@ try {
     assert.equal(await page.locator('#volumeMark').textContent(),'200%','Moving away from the detent reaches 200%');
     // Visible controls must be exposed before a physical click. A forced
     // click through a faded, pointer-events:none overlay hits the movie!
+    await page.locator('#dropZone').evaluate(stage=>stage.classList.add('controls-visible'));
+    await page.locator('#settingsBtn').click({force:true});
+    await page.locator('#settingsTabVideo').click();
+    await openSettingsGroup(page,'Player Displays');
+    for(const id of ['displayBuffer','displayFPS','displayStatus'])await page.locator('#'+id).check();
+    await page.locator('#closeSettingsPanel').click();
     await page.locator('#dropZone').evaluate(stage=>stage.classList.add('controls-visible'));
     const previousBufferState=await page.locator('#bufferToggle').getAttribute('aria-pressed');
     await page.locator('#bufferToggle').click();
@@ -537,6 +544,12 @@ try {
       Object.defineProperty(video,'currentTime',{configurable:true,value:10});
       Object.defineProperty(video,'duration',{configurable:true,value:100});
     });
+    await page.locator('#settingsBtn').click({force:true});
+    await page.locator('#settingsTabVideo').click();
+    await openSettingsGroup(page,'Player Displays');
+    for(const id of ['displayBuffer','displayFPS','displayStatus'])await page.locator('#'+id).check();
+    await page.locator('#closeSettingsPanel').click();
+    await page.locator('#dropZone').evaluate(stage=>stage.classList.add('controls-visible'));
     await page.locator('#bufferToggle').click({force:true});
     await page.waitForFunction(()=>document.querySelector('#bufferReadout')?.textContent === '8.0s',null,{timeout:3000});
     assert.equal(await page.locator('#bufferedFill').isVisible(),true,

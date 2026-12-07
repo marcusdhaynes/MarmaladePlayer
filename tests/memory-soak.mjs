@@ -131,20 +131,49 @@ async function runPair(label, hostBrowser, guestBrowser) {
   await guest.goto(base + '?room=' + room, {waitUntil: 'domcontentloaded'});
   await guest.locator('#guestWelcomeJoin').click({timeout: 30000});
   await guest.waitForFunction(() => window.MarmaladeAddonBridge.state.guestConn?.open, null, {timeout: 60000});
+  // Measure the real video presented to the viewer, not a media element's
+  // source-relative time (a live MediaStream starts its own clock on handoff).
+  // Only successive decoded frame callbacks count; a frozen frame, a stalled
+  // player, hidden standby source or a long gap cannot inflate playback time.
+  await guest.evaluate(()=>{
+    const tracker={seconds:0,frames:0,last:0,sourceSwitches:0,source:null};
+    window.__soakPresentation=tracker;
+    const armed=new WeakSet();
+    const attach=video=>{
+      if(!video||armed.has(video)||typeof video.requestVideoFrameCallback!=='function')return;
+      armed.add(video);
+      const frame=(now,meta)=>{
+        const s=window.MarmaladeAddonBridge.state;
+        const cover=document.querySelector('#guestLiveCover');
+        const shown=s.bufferShowingLive&&cover&&!cover.hidden?cover:document.querySelector('#player');
+        if(shown===video&&s.guestConn?.open&&!video.paused&&!video.seeking&&video.videoHeight>0){
+          const key=s.source+'|'+String(s.bufferShowingLive)+'|'+video.currentSrc;
+          if(tracker.source!==key){if(tracker.source!==null)tracker.sourceSwitches++;tracker.source=key;}
+          if(tracker.last>0&&now>tracker.last&&now-tracker.last<=250)tracker.seconds+=(now-tracker.last)/1000;
+          tracker.last=now;tracker.frames++;
+        }
+        video.requestVideoFrameCallback(frame);
+      };
+      video.requestVideoFrameCallback(frame);
+    };
+    const discover=()=>{attach(document.querySelector('#player'));attach(document.querySelector('#guestLiveCover'));};
+    discover();setInterval(discover,250);
+  });
   const started = Date.now();
   const rows = [];
-  let lastGuest = null, guestMoved = 0;
   while (Date.now() - started < SOAK_MS) {
     await new Promise(resolve => setTimeout(resolve, 30000));
     const at = (Date.now() - started) / 60000;
     const row = {min: Math.round(at * 10) / 10, host: await heapOf(host), guest: await heapOf(guest), g: await sample(guest)};
-    if (lastGuest != null && row.g) guestMoved += Math.max(0, row.g.t - lastGuest);
-    if (row.g) lastGuest = row.g.t;
+    // Keep the host clock in the log to diagnose unexpected timeline resets.
+    row.presentation=await guest.evaluate(()=>({...window.__soakPresentation}));
+    row.hostTime=await host.locator('#player').evaluate(v=>v.currentTime);
     rows.push(row);
     console.log(label, JSON.stringify({min: row.min, hostMB: row.host && +(row.host / 1048576).toFixed(1),
-      guestMB: row.guest && +(row.guest / 1048576).toFixed(1), ...row.g}));
+      guestMB: row.guest && +(row.guest / 1048576).toFixed(1), ...row.g, hostTime:row.hostTime, presentedSeconds:row.presentation.seconds, presentedFrames:row.presentation.frames, sourceSwitches:row.presentation.sourceSwitches}));
   }
-  const result = {label, room, crashed, guestMoved, wall: (Date.now() - started) / 1000, side: {}};
+  const presentation=await guest.evaluate(()=>({...window.__soakPresentation}));
+  const result = {label, room, crashed, guestMoved:presentation.seconds, presentedFrames:presentation.frames, sourceSwitches:presentation.sourceSwitches, wall: (Date.now() - started) / 1000, side: {}};
   for (const side of ['host', 'guest']) {
     const values = rows.map(r => [r.min, r[side]]).filter(p => Number.isFinite(p[1]));
     if (values.length < 4) { result.side[side] = null; continue; }
@@ -161,6 +190,7 @@ async function runPair(label, hostBrowser, guestBrowser) {
 function check(result, needHeap) {
   console.log('SOAK RESULT', JSON.stringify(result));
   assert.equal(result.crashed, '', result.label + ': a page crashed: ' + result.crashed);
+  assert(result.presentedFrames>0,result.label+': no actual presented video frames');
   assert(result.guestMoved > result.wall * 0.7, result.label + ': guest only played ' + result.guestMoved.toFixed(0) + ' s of ' + result.wall.toFixed(0));
   for (const side of ['host', 'guest']) {
     const m = result.side[side];
