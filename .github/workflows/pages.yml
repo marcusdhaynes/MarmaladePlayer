@@ -35,6 +35,7 @@ jobs:
       - name: Test native-stream MKV audio decoding contracts
         run: |
           node --test tests/mkv-compatibility.test.cjs tests/mkv-playback-pipeline.test.cjs
+          node --test tests/room-invite.test.mjs
           node scripts/validate-mkv-decoder-assets.mjs
           node --check auto-mkv-audio.js
           node --check rolling-buffer.js

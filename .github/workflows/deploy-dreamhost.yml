@@ -54,6 +54,7 @@ jobs:
         run: |
           node scripts/validate-mkv-decoder-assets.mjs
           node --test tests/mkv-compatibility.test.cjs tests/mkv-playback-pipeline.test.cjs
+          node --test tests/room-invite.test.mjs
           node --check auto-mkv-audio.js
           node --check mkv-decoder-io.js
           node --check mkv-asyncify-worker.js
