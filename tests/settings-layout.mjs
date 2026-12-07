@@ -1,3 +1,4 @@
+import {openSettingsGroup} from './lib/settings-navigation.mjs';
 import assert from 'node:assert/strict';
 import {createServer} from 'node:http';
 import {readFileSync,mkdirSync} from 'node:fs';
@@ -37,6 +38,7 @@ try{
   // Whole-section interface acceptance: actual theme materials, opt-in
   // accessibility settings, keyboard focus restoration and OS preference.
   await page.locator('#settingsTabVideo').click();
+  await openSettingsGroup(page,'Appearance & Accessibility');
   await page.locator('#windowTheme').selectOption('glass');
   // Compare actual computed glass materials across all primary surfaces,
   // including hidden windows (computed styles are available while hidden).
@@ -73,6 +75,7 @@ try{
   await page.keyboard.press('Escape');await tooltip.waitFor({state:'hidden'});
   assert.equal(await page.locator('#settingsBtn').getAttribute('title'),'Settings');
   await page.locator('#settingsBtn').click({force:true});
+  await openSettingsGroup(page,'Appearance & Accessibility');
   await page.locator('#reduceTransparency').uncheck();
   await page.locator('#reduceMotion').uncheck();
   await page.locator('#windowTheme').selectOption('classic');
@@ -100,7 +103,7 @@ try{
       const p=document.getElementById('settingsPanel'),r=p.getBoundingClientRect();
       const vis=[...p.querySelectorAll('.settings-page')].filter(el=>!el.hidden);
       const rows=[...vis[0].querySelectorAll('.settings-row,.settings-action-row')].filter(el=>
-        !el.hidden&&getComputedStyle(el).display!=='none');
+        !el.hidden&&el.getClientRects().length>0&&getComputedStyle(el).display!=='none');
       const positions=rows.map(el=>{const q=el.getBoundingClientRect();return {top:q.top,bottom:q.bottom,left:q.left,right:q.right};});
       return {panel:{top:r.top,left:r.left,right:r.right,bottom:r.bottom,width:r.width,height:r.height},
         viewport:{width:innerWidth,height:innerHeight},visible:vis.map(el=>el.dataset.settingsPage),
@@ -158,7 +161,7 @@ try{
   await page.locator('#settingsBackup > summary').click();
   // Restore the baseline state for the original layout assertions.
   await page.locator('#settingsTabParty').click();
-  await page.locator('#settingsAdvanced > summary').click();
+  if(await page.locator('#settingsAdvanced').evaluate(node=>node.open))await page.locator('#settingsAdvanced > summary').click();
   await layout('video');
   assert.equal(await page.locator('#settingsTabVideo').getAttribute('aria-selected'),'true');
   await page.locator('#settingsTabVideo').focus();
@@ -167,12 +170,14 @@ try{
     'Arrow keys cycle settings tabs instead of seeking video');
   await layout('controls');
   if(viewport.width===1366){
+    await openSettingsGroup(page,'Playback Controls');
     await page.locator('#skipInterval').selectOption('30');
     assert.equal(await page.evaluate(()=>localStorage.getItem('marmalade:skip-interval-seconds')),'30');
     await page.locator('#controlFadeDelay').selectOption('8');
     assert.equal(await page.evaluate(()=>localStorage.getItem('marmalade:control-fade-seconds')),'8');
   }
   await layout('party');
+  await openSettingsGroup(page,'Streaming & Synchronization');
   const activeHost=await page.evaluate(()=>window.MarmaladeAddonBridge.state.role==='host');
   assert.equal(await page.locator('#hostMatchRow').isVisible(),activeHost,
     'Host-only Match timing must follow the current role');
@@ -187,6 +192,7 @@ try{
     assert.equal(await page.evaluate(()=>localStorage.getItem('marmalade:strict-sync')),String(!prior));
   }
   await page.locator('#settingsTabVideo').click();
+  await openSettingsGroup(page,'Subtitles');
   await page.locator('#settingsSubtitleShortcut').click();
   assert.equal(await page.locator('#settingsPanel').isVisible(),false);
   assert.equal(await page.locator('#subtitlePanel').isVisible(),true,

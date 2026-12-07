@@ -1,3 +1,4 @@
+import {openSettingsGroup} from './lib/settings-navigation.mjs';
 import assert from 'node:assert/strict';
 import {createServer} from 'node:http';
 import {readFileSync} from 'node:fs';
@@ -25,6 +26,8 @@ try{
  assert.equal(await page.locator('#gamesPanel').isVisible(),false);
  assert.equal(await page.locator('#gameScoreboard').isVisible(),false);
  await page.locator('#settingsBtn').click();
+ await page.locator('#settingsTabVideo').click();
+ await openSettingsGroup(page,'Library & Games');
  await page.locator('#gamesVisibilityToggle').check();
  assert.equal(await page.locator('#settingsPageVideo #gamesVisibilitySetting').count(),1);
  assert.equal(await page.locator('#settingsPageVideo #mlAutomaticPostersSetting').count(),0);
