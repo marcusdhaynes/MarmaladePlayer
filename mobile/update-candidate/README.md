@@ -92,3 +92,18 @@ runs the actual account-preferences module with isolated fixture accounts and
 a mock REST store. It proves allowlist filtering, same-account isolation, room
 activity deferral and offline dirty-state handling in the fixture; it is not a
 live account or physical-install demonstration.
+
+## Native staging qualification
+
+This branch wires the Android-only staging service, default-off. A build must
+supply both the exact canonical feed in `MARMALADE_ANDROID_UPDATE_FEED` and an
+independently provisioned `MARMALADE_ANDROID_CERT_SHA256`. The job will still
+refuse debug or cert-mismatched builds. It holds a conservative native
+Activity/overlay reservation during I/O and writes only a verified app-private
+candidate. No installer permission or PackageInstaller session is added.
+
+Do not enable installation merely because staging compiles. The pre-launch
+interlock described above still needs a safe native entry separation and a
+recovery test: a newly opening launcher/deep link could otherwise start a room
+while the OS commits an already-submitted update. No production channels or
+credentials are configured in this branch's default Android smoke workflow.

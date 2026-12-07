@@ -1,7 +1,7 @@
 /* Applied after 'cap add', leaving the canonical web application untouched.
    Android WebRTC getUserMedia needs explicit Android microphone/camera
    declarations. File selection uses Capacitor's WebChromeClient picker. */
-import {readFileSync,writeFileSync,existsSync} from 'node:fs';
+import {readFileSync,writeFileSync,existsSync,copyFileSync} from 'node:fs';
 import {resolve} from 'node:path';
 const mobile=resolve(import.meta.dirname,'..');
 const manifest=resolve(mobile,'android/app/src/main/AndroidManifest.xml');
@@ -14,6 +14,13 @@ if(existsSync(manifest)){
   if(!xml.includes('android:name="'+permission+'"')){
    xml=xml.replace('<application','<uses-permission android:name="'+permission+'" />\n    <application');
   }
+ }
+ // Staging-only updater: no package installation permissions are added.
+ if(!xml.includes('android.permission.RECEIVE_BOOT_COMPLETED')){
+  xml=xml.replace('<application','<uses-permission android:name="android.permission.RECEIVE_BOOT_COMPLETED" />\n    <application');
+ }
+ if(!xml.includes('android:name=".StableAndroidUpdate"')){
+  xml=xml.replace('</application>', '<service android:name=".StableAndroidUpdate" android:permission="android.permission.BIND_JOB_SERVICE" android:exported="false"/>\n    </application>');
  }
  // No unrestricted world-readable file/storage permissions.
  // A manual deep-link works without claiming another host's HTTPS URL.
@@ -57,6 +64,13 @@ if(existsSync(manifest)){
 const nativeDir=resolve(mobile,'android/app/src/main/java/app/marmaladeplayer/mobile');
 const activity=resolve(nativeDir,'MainActivity.java');
 if(existsSync(activity)){
+  const feed = process.env.MARMALADE_ANDROID_UPDATE_FEED || '';
+  const signer = (process.env.MARMALADE_ANDROID_CERT_SHA256 || '').toLowerCase();
+  const allowed = feed === 'https://marmaladeum.com/android/stable/manifest.json' && /^[a-f0-9]{64}$/.test(signer);
+  copyFileSync(resolve(mobile,'update-candidate/StableAndroidUpdate.java'),resolve(nativeDir,'StableAndroidUpdate.java'));
+  writeFileSync(resolve(nativeDir,'StableUpdateBuild.java'),
+    'package app.marmaladeplayer.mobile;\nfinal class StableUpdateBuild { static final String FEED="'
+    +(allowed?feed:'')+'"; static final String SIGNER="'+(allowed?signer:'')+'"; }\n');
   const plugin=`package app.marmaladeplayer.mobile;
 
 import android.app.Activity;
@@ -95,8 +109,9 @@ public class MarmaladePictureInPicturePlugin extends Plugin {
     // receives real touch events, so subtitles and HTML controls are interactive.
     private static WindowManager floatingManager;
     private static WindowManager.LayoutParams floatingParams;
-    private static FloatingFrame floatingFrame;
-    private static View floatedWeb;
+    private static volatile FloatingFrame floatingFrame;
+    private static volatile View floatedWeb;
+    static boolean hasUpdateBlockingOverlay(){return floatingFrame!=null||floatedWeb!=null;}
     private static ViewGroup originalParent;
     private static ViewGroup.LayoutParams originalLayout;
     private static int originalIndex;
@@ -466,8 +481,10 @@ public class MainActivity extends BridgeActivity {
     };
     @Override
     public void onCreate(Bundle savedInstanceState) {
+        StableAndroidUpdate.playerAttached();
         registerPlugin(MarmaladePictureInPicturePlugin.class);
         super.onCreate(savedInstanceState);
+        StableAndroidUpdate.maybeSchedule(getApplicationContext());
         // Dedicated movie-player WebView: native host permission permits
         // audible autoplay without another in-video gesture on Android.
         if (getBridge() != null && getBridge().getWebView() != null)
@@ -545,7 +562,7 @@ public class MainActivity extends BridgeActivity {
     public void onDestroy() {
         subtitleHandler.removeCallbacks(subtitleRefresh);
         try { unregisterReceiver(pipMediaReceiver); } catch (Exception ignored) {}
-        super.onDestroy();
+        try { super.onDestroy(); } finally { StableAndroidUpdate.playerDetached(); }
     }
 
     @Override
