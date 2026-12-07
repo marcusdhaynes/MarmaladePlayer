@@ -33,25 +33,21 @@ public final class StableAndroidUpdate extends JobService {
     private static final long MAX_BYTES = 256L * 1024 * 1024;
     private static final long MAX_VERSION = 2_100_000_000;
     private static final int JOB_ID = 7418;
-    private static final Object PLAYER_LOCK = new Object();
-    private static int activities;
-    private static long epoch;
+    private static final PrelaunchInterlock PLAYER = new PrelaunchInterlock();
     private static final Set<String> ASSET_HOSTS = new java.util.HashSet<>(Arrays.asList("github.com", "objects.githubusercontent.com", "release-assets.githubusercontent.com"));
     private static final java.util.concurrent.Executor worker = Executors.newSingleThreadExecutor();
     private volatile JobParameters current;
 
     public static void playerAttached() {
-        synchronized (PLAYER_LOCK) { ++activities; ++epoch; }
+        PLAYER.attachExistingPlayer();
     }
 
     public static void playerDetached() {
-        synchronized (PLAYER_LOCK) { if (activities > 0) --activities; ++epoch; }
+        PLAYER.detachPlayer();
     }
 
     static long reserve() {
-        synchronized (PLAYER_LOCK) {
-            return activities == 0 && !MarmaladePictureInPicturePlugin.hasUpdateBlockingOverlay() ? epoch : -1;
-        }
+        return PLAYER.reserveStaging(MarmaladePictureInPicturePlugin.hasUpdateBlockingOverlay());
     }
 
     private static String shaHex(byte[] digest) {
@@ -142,7 +138,7 @@ public final class StableAndroidUpdate extends JobService {
                     apk.applicationInfo == null || apk.applicationInfo.targetSdkVersion != sdk ||
                     (apk.applicationInfo.flags & android.content.pm.ApplicationInfo.FLAG_DEBUGGABLE) != 0 ||
                     !incoming.equals(signer(installed))) return;
-            synchronized (PLAYER_LOCK) {
+            synchronized (PLAYER) {
                 if (current != p || reserve() != token) return;
                 if (!tmp.renameTo(new File(getCacheDir(), "marmalade-verified-update.apk"))) throw new IOException("Could not stage APK");
             }

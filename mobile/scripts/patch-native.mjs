@@ -67,7 +67,9 @@ if(existsSync(activity)){
   const feed = process.env.MARMALADE_ANDROID_UPDATE_FEED || '';
   const signer = (process.env.MARMALADE_ANDROID_CERT_SHA256 || '').toLowerCase();
   const allowed = feed === 'https://marmaladeum.com/android/stable/manifest.json' && /^[a-f0-9]{64}$/.test(signer);
-  copyFileSync(resolve(mobile,'update-candidate/StableAndroidUpdate.java'),resolve(nativeDir,'StableAndroidUpdate.java'));
+  for(const source of ['StableAndroidUpdate.java','PrelaunchInterlock.java']){
+    copyFileSync(resolve(mobile,'update-candidate',source),resolve(nativeDir,source));
+  }
   writeFileSync(resolve(nativeDir,'StableUpdateBuild.java'),
     'package app.marmaladeplayer.mobile;\nfinal class StableUpdateBuild { static final String FEED="'
     +(allowed?feed:'')+'"; static final String SIGNER="'+(allowed?signer:'')+'"; }\n');

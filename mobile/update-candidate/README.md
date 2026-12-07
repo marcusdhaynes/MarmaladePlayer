@@ -107,3 +107,39 @@ interlock described above still needs a safe native entry separation and a
 recovery test: a newly opening launcher/deep link could otherwise start a room
 while the OS commits an already-submitted update. No production channels or
 credentials are configured in this branch's default Android smoke workflow.
+
+## Bounded prelaunch interlock
+
+`PrelaunchInterlock.java` is integrated with the staging worker's actual Android
+Activity reservation (attach/detach, generation-based invalidation and overlay
+veto). Its separate startup/resume interlock and room-code parser are JVM-tested
+on this branch, but no exported entry point is moved yet and no installer is
+submitted. The normal APK still has its original launcher, App Links, and
+PiP. No install-related permissions are added.
+
+An opt-in native installation variant still needs a broker Activity that
+owns the exported launcher and verified room links while making the
+Capacitor player Activity non-exported. Do not forward arbitrary actions,
+extras, URI permissions, flags or URLs into the private Activity: keep a
+bounded queue of canonical room codes only, in memory; build a new explicit
+intent and use its process-local single-use lease. Normal opening has no room
+code; PiP's existing internal action stays app-private. Unknown HTTPS paths
+continue opening in the ordinary web handler; test authentication callbacks
+independently rather than routing them as rooms. A lease must cover the entire
+broker-to-player startup gap; if Android loses the broker in that interval,
+a stale lease must not survive process restart.
+
+Before submitting an OS session, durably record its owned ID and current APK
+version in app-private state. Recover the journal before any launcher filter,
+worker, or direct native reentry creates a player. Correlate callbacks by
+that same session/version; the timeout is a transition to reconciliation,
+not permission to ignore a still-live install. After 30 seconds query the
+owned session. If missing/terminal clear only the matching journal and replay
+the pending validated launcher/room intent once. If live or lookup unavailable,
+finish the transient broker with an explicit retry state instead of indefinitely
+waiting or opening a watch room; never force-stop the app or abandon other
+installers' sessions. Keep OS user-consent policy intact. Validate all of this
+on real APKs (two signed versions), including launch from recents and deep link
+during staging/submission, process recreation/reboot, user-action-required,
+PIP and resumed playback. This verification branch deliberately does not
+claim install readiness without that private handoff and durable session wiring.

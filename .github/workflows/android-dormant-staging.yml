@@ -1,7 +1,7 @@
-name: Marmaladeum dormant Android staging verification
+name: Marmaladeum Android prelaunch interlock verification
 on:
   push:
-    branches: ['verify/android-native-staging']
+    branches: ['verify/android-prelaunch-interlock']
 permissions:
   contents: read
 jobs:
@@ -27,6 +27,9 @@ jobs:
         run: |
           set -euo pipefail
           node --test mobile/update-candidate/*.test.mjs
+          classes="$(mktemp -d)"
+          javac -d "$classes" mobile/update-candidate/PrelaunchInterlock.java mobile/update-candidate/PrelaunchInterlockTest.java
+          java -cp "$classes" app.marmaladeplayer.mobile.PrelaunchInterlockTest
           bash mobile/update-candidate/verify-native-generation.sh
       - name: Enable KVM
         run: |
