@@ -86,3 +86,9 @@ an offline/dirty-setting fixture: the old build should show local/pending,
 not success. Do not export sessions, JWTs, room credentials, local file
 handles/video, or arbitrary WebView storage; this path promises only
 settings confirmed synced by the existing allowlist (not the full local app).
+
+Local regression: `node --test mobile/update-candidate/settings-transfer.test.mjs`
+runs the actual account-preferences module with isolated fixture accounts and
+a mock REST store. It proves allowlist filtering, same-account isolation, room
+activity deferral and offline dirty-state handling in the fixture; it is not a
+live account or physical-install demonstration.
