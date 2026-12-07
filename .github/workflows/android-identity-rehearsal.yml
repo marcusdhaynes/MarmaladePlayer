@@ -61,7 +61,8 @@ jobs:
           p.write_text(s)
           PY
           mkdir -p rehearsal
-          for version in 1 2; do
+          for version in 2 1; do
+            if [[ "$version" == 1 ]]; then python3 mobile/qualification/patch-fixture.py; fi
             sed -i -E "s/(versionCode[[:space:]]+)[[:digit:]]+/\1${version}/" mobile/android/app/build.gradle
             (cd mobile/android && bash gradlew --no-daemon assembleDebug)
             cp mobile/android/app/build/outputs/apk/debug/app-debug.apk "rehearsal/${version}.apk"
@@ -69,7 +70,8 @@ jobs:
           tools="$(dirname "$(find "${ANDROID_HOME:-$ANDROID_SDK_ROOT}/build-tools" -name aapt2 | sort -V | tail -1)")"
           for version in 1 2; do
             "$tools/aapt2" dump badging "rehearsal/${version}.apk" | grep "package: name='app.marmaladeplayer.mobile.qualification' versionCode='${version}'"
-            "$tools/apksigner" verify --print-certs "rehearsal/${version}.apk" | sed -n 's/^Signer #1 certificate SHA-256 digest: //p' > "rehearsal/${version}.signer"
+            "$tools/apksigner" verify --print-certs "rehearsal/${version}.apk" | tee "rehearsal/${version}.verify"
+            sed -nE 's/^Signer #1 certificate SHA-256 digest:[[:space:]]+([[:xdigit:]:]+)[[:space:]]*$/\1/ip' "rehearsal/${version}.verify" | tr -d ':' | tr 'A-F' 'a-f' > "rehearsal/${version}.signer"
             grep -Eq '^[0-9a-f]{64}$' "rehearsal/${version}.signer"
           done
           cmp rehearsal/1.signer rehearsal/2.signer
@@ -84,4 +86,4 @@ jobs:
           api-level: 36
           target: google_apis
           arch: x86_64
-          script: bash mobile/scripts/verify-android-identity-rehearsal.sh
+          script: bash mobile/scripts/verify-android-identity-rehearsal.sh && adb uninstall app.marmaladeplayer.mobile.qualification && bash mobile/qualification/verify-zero-touch.sh
