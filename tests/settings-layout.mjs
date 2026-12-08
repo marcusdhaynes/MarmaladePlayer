@@ -102,8 +102,14 @@ try{
     const boxes=await page.evaluate(()=>{
       const p=document.getElementById('settingsPanel'),r=p.getBoundingClientRect();
       const vis=[...p.querySelectorAll('.settings-page')].filter(el=>!el.hidden);
-      const rows=[...vis[0].querySelectorAll('.settings-row,.settings-action-row')].filter(el=>
-        !el.hidden&&el.getClientRects().length>0&&getComputedStyle(el).display!=='none');
+      const rows=[...vis[0].querySelectorAll('.settings-row,.settings-action-row')].filter(el=>{
+        // Chromium can report positive geometry for nodes in the native
+        // content-visibility-hidden body of a closed details disclosure.
+        // Those rows are not painted and cannot overlap visible settings.
+        const collapsed=el.parentElement?.closest('details:not([open])');
+        if(collapsed&&!collapsed.querySelector(':scope > summary')?.contains(el))return false;
+        return !el.hidden&&el.getClientRects().length>0&&getComputedStyle(el).display!=='none';
+      });
       const positions=rows.filter(el=>!rows.some(other=>other!==el&&el.contains(other))).map(el=>{const q=el.getBoundingClientRect();return {id:el.id||el.querySelector('input,select,button')?.id||el.textContent.trim().slice(0,60),top:q.top,bottom:q.bottom,left:q.left,right:q.right};}).filter(r=>r.bottom>r.top&&r.right>r.left);
       return {panel:{top:r.top,left:r.left,right:r.right,bottom:r.bottom,width:r.width,height:r.height},
         viewport:{width:innerWidth,height:innerHeight},visible:vis.map(el=>el.dataset.settingsPage),
@@ -144,17 +150,42 @@ try{
     return boxes;
   }
   await layout('video');
+  // These rows occupy different native accordion groups. Probe both in
+  // their visible state instead of comparing the boxes of closed sections.
+  await openSettingsGroup(page,'Picture & Playback');
+  const picture=await layout('video','picture-open');
+  assert(picture.positions.some(r=>r.id==='mobileAspectSetting'),'Open Picture group measures aspect setting');
+  assert(!picture.positions.some(r=>r.id==='displayFPS'),'Closed Player Displays group has no measured FPS row');
+  await openSettingsGroup(page,'Player Displays');
+  const displays=await layout('video','displays-open');
+  assert(displays.positions.some(r=>r.id==='displayFPS'),'Open Player Displays group measures FPS setting');
+  assert(!displays.positions.some(r=>r.id==='mobileAspectSetting'),'Closed Picture group has no measured aspect row');
+  console.log('PASS separate native settings groups are measured while they are open');
   // Every original audit category can be reached directly without changing
   // the compact three-tab architecture or duplicating actual inputs.
   const jumpTargets={video:'qualitySelect',audio:'volumeIncrement',subtitles:'preferredSubtitleLanguage',party:'stabilityMode',buffering:'allowOriginalBuffer',library:'mlVisibilityToggle',games:'gamesVisibilityToggle',controls:'skipInterval',miniPlayer:'miniPlayerFadeDelay',appearance:'backgroundTheme',privacy:'rememberLastRoom',performance:'diagnosticsToggle',updates:'automaticUpdateChecks'};
   await page.waitForFunction(()=>document.querySelector('#mlVisibilityToggle')&&document.querySelector('#gamesVisibilityToggle'));
   assert.deepEqual(await page.locator('#settingsCategoryJump option').evaluateAll(options=>options.slice(1).map(o=>o.value)),Object.keys(jumpTargets));
+  assert.equal(await page.locator('#settingsCategoryJump').isVisible(),false,
+    'Compact layout retains mappings without displaying the old category dropdown');
   for(const [category,id] of Object.entries(jumpTargets)){
-    await page.locator('#settingsCategoryJump').selectOption(category);
-    await page.waitForFunction(id=>{const target=document.getElementById(id),active=document.activeElement;return active===target||(target.disabled&&active?.dataset.categoryFocus===id);},id);
-    assert.equal(await page.locator('#'+id).isVisible(),true,category+' target is visible');
-    assert.equal(await page.locator('#'+id).count(),1,category+' target remains unique');
-    console.log('PASS category navigation '+category);
+    const target=page.locator('#'+id);
+    const label=await target.evaluate(control=>{
+      const row=control.closest('.settings-row,.settings-action-row')||control;
+      const clone=row.cloneNode(true);
+      clone.querySelectorAll('select,input,svg').forEach(node=>node.remove());
+      return clone.textContent.replace(/\s+/g,' ').trim();
+    });
+    assert(label,category+' has a searchable setting label');
+    await page.locator('#settingsSearch').fill(label);
+    await page.locator('#settingsSearchResults button').filter({has:page.getByText(label,{exact:true})}).first().click();
+    await page.waitForFunction(id=>{
+      const control=document.getElementById(id),active=document.activeElement;
+      return active===control||(control.disabled&&active===control.closest('.settings-row,.settings-action-row'));
+    },id);
+    assert.equal(await target.isVisible(),true,category+' search target is visible');
+    assert.equal(await target.count(),1,category+' target remains unique');
+    console.log('PASS visible search navigation '+category);
   }
   await page.locator('#settingsSearch').fill('automatic update checks');
   await page.locator('#settingsSearchResults button').filter({hasText:'Automatic Update Checks'}).click();
@@ -261,6 +292,8 @@ try{
       party:{'stability-mode':'smooth'},buffering:{'peer-assist':'false'},
       library:{'media-library:visible':'true','media-library:auto-posters':'false','media-library:poster-columns':'7','media-library:list':'true'},
       controls:{'control-fade-seconds':'8','tap-video-playback':'false'},
+      privacy:{'guest-rejoin-minutes':'8','resume-playback':'false'},
+      performance:{'show-player-status':'false','show-player-rotate':'true','show-player-fps':'true','show-player-buffer':'false'},
       appearance:{'background-theme':'cosmic02','cosmic-background':'false','reduce-transparency':'true','reduce-motion':'true'}
     };
     const storageKey=k=>k==='marmalade-subtitle-style-v1'?k:'marmalade:'+k;
@@ -268,7 +301,7 @@ try{
       [category,Object.fromEntries(Object.entries({[key]:value,...extras[category]}).map(([k,v])=>[storageKey(k),v]))]));
     const preferences=Object.assign({},...Object.values(groups));
     const keys=Object.keys(preferences);
-    assert.equal(keys.length,40,'Explicit fixture for each portable preference');
+    assert.equal(keys.length,46,'Explicit fixture for each portable preference');
     // Guard against schema drift: a new portable setting must get a fixture.
     const schemaSource=readFileSync(resolve(root,'settings-layout.js'),'utf8');
     const schemaText=schemaSource.slice(schemaSource.indexOf(' const schema={'),schemaSource.indexOf(' const validators='));

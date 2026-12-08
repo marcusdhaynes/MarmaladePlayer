@@ -1,0 +1,112 @@
+import assert from 'node:assert/strict';
+import { readFileSync } from 'node:fs';
+import { runInNewContext } from 'node:vm';
+import test from 'node:test';
+const scope={};
+runInNewContext(readFileSync(new URL('../subtitle-intelligence.js',import.meta.url),'utf8'),scope);
+const a=scope.MarmaladeSubtitleIntelligence;
+const cue=(start,text)=>({start,end:start+1,text});
+
+test('ordered locale, region, ISO aliases, and accessibility filters',()=>{
+  const tracks=[{id:'br',language:'por-BR',quality:5},{id:'pt',language:'pt',quality:20},{id:'ar',language:'ara',quality:12},
+    {id:'fa',language:'per',quality:10},{id:'forced',language:'fa-IR',quality:100,forced:true},
+    {id:'hant',language:'zh-Hant',quality:5},{id:'hans',language:'zh-Hans',quality:80}];
+  assert.equal(a.choose(tracks,a.prefs({deviceLanguages:['pt-BR','ar'],country:'IR'})).id,'br');
+  assert.equal(a.choose(tracks,a.prefs({manualLanguage:'fa',deviceLanguages:['ar']})).id,'fa');
+  assert.equal(a.choose(tracks,a.prefs({deviceLanguages:['xx','ar'],country:'IR'})).id,'ar');
+  assert.equal(a.choose(tracks,a.prefs({deviceLanguages:['xx'],country:'IR'})).id,'fa');
+  assert.equal(a.choose(tracks.filter(track=>track.id!=='hans'),['zh-Hans']),null);
+  assert.equal(a.choose(tracks,['zh-TW']).id,'hant');
+  assert.equal(a.choose(tracks,['zh-Hans']).id,'hans');
+  assert.equal(a.filenameLanguage('movie.fas.srt'),'fa');
+  assert.equal(a.filenameLanguage('movie.pt-BR.vtt'),'pt-BR');
+  assert.equal(a.filenameLanguage('Do not do it.vtt'),'');
+});
+
+test('piecewise drift, scene cuts, and removal: no giant flash across the edit gap',()=>{
+  const x=Array.from({length:14},(_,i)=>cue(i*10,'Perfectly unique caption number '+i));
+  const y=x.filter((_,i)=>i!==6&&i!==7).map((c,i)=>cue(c.start*1.04+(i<6?1:-14),c.text));
+  const result=a.correct(x,y);
+  assert.equal(result.segments.length,2);
+  assert.ok(Math.abs(result.cues.find(c=>c.text===x[12].text).start-110.8)<.05);
+  assert.ok(!result.cues.some(c=>c.text===x[6].text||c.text===x[7].text));
+  assert.ok(result.cues.every(c=>c.end-c.start<1.25));
+  assert.equal(x[12].start,120);
+});
+
+test('ambiguous or missing reference returns original cues',()=>{
+  const x=Array.from({length:12},(_,i)=>cue(i*10,'Same words in every caption'));
+  assert.equal(a.correct(x,x).cues,x);
+  const distinct=x.map((c,i)=>cue(c.start,c.text+' '+i));
+  assert.equal(a.correct(distinct,distinct.slice(0,3)).cues,distinct);
+  assert.equal(a.correct(distinct,distinct.map(c=>cue(c.start*2,c.text))).cues,distinct);
+});
+
+test('cross-language cue envelope needs unique irregular patterns and a coherent reference',()=>{
+  const gaps=[1.2,2.3,5.6,4.2,3.5,1.1,7.3,2.5,1.8,3.7,6.8,4.4,1.4,2.7,3.2,5.5,1.5,6.3,2.9,3.8,5.1,1.7,4.5,6.9,2.1,3.4,1.9,6.1,4.6,7.2];
+  let position=0;
+  const source=gaps.map((gap,i)=>cue(position+=gap,'Dialogue line '+i));
+  const sameEdit=source.map((c,i)=>cue(c.start*1.04+1.2,'ترجمة مختلفة '+i));
+  const match=a.correctEnvelope(source,sameEdit);
+  assert.ok(match.segments.length);
+  const tenth=match.cues.find(c=>c.text===source[10].text);
+  assert.ok(Math.abs(tenth.start-sameEdit[10].start)<.08);
+  const repeated=source.map((c,i)=>cue(i*3.5,'Repeated musical beat '+i));
+  assert.equal(a.correctEnvelope(source,repeated).cues,source);
+  const differentCut=sameEdit.filter((_,i)=>i%3===0).map((c,i)=>cue(c.start+i*12,c.text));
+  assert.equal(a.correctEnvelope(source,differentCut).cues,source);
+  const highlyRepetitive=Array.from({length:30},(_,i)=>cue(18*Math.floor(i/5)+[0,2,5,7,10][i%5],'Sound beat '+i));
+  assert.equal(a.correctEnvelope(highlyRepetitive,highlyRepetitive).cues,highlyRepetitive);
+});
+
+test('automatic path cannot overwrite different dialogue even at identical shared rhythm',()=>{
+  let x=0;
+  const words=[2,3,5,2,6,4,2,7,4,5,1,9,6,2,3,8,3,3,5,2,8,3];
+  const source=words.map((gap,i)=>cue(x+=gap,'Independently known source line '+i));
+  const unrelated=source.map((cueValue,i)=>cue(cueValue.start+4,'Different dialogue line '+i));
+  assert.equal(a.correct(source,unrelated).cues,source);
+  // correctEnvelope is a separate opt-in research method, never supplied to
+  // the automatic path. Timing alone cannot verify dialogue identity.
+});
+
+test('online plan limits opted-in requests to a valid public metadata identity',()=>{
+  const media={title:'Synthetic Fixture',kind:'movie',year:'2025',imdbId:'tt1234567',
+    localPath:'/private/video.mkv',lan:'10.1.1.2',accessToken:'SHOULD NEVER LEAVE DEVICE'};
+  assert.equal(a.externalPlan(media,['fa-IR']),null);
+  const plan=a.externalPlan(media,['fa-IR'],{enabled:true});
+  assert.deepEqual(JSON.parse(JSON.stringify(plan)),{id:'tt1234567',title:'Synthetic Fixture',year:2025,
+    kind:'movie',language:'fa',season:0,episode:0});
+  assert.equal(a.externalPlan({...media,imdbId:''},['fa'],{enabled:true}),null);
+  assert.equal(a.externalPlan({...media,title:'C:/private/video'},['fa'],{enabled:true}),null);
+  assert.equal(a.externalPlan({...media,kind:'tv',season:1},['fa'],{enabled:true}),null);
+  assert.equal(a.externalPlan({...media,kind:'tv',season:1,episode:4},['fa'],{enabled:true}).episode,4);
+});
+
+test('movie-length alignment stays bounded and repeated unknown cues remain unchanged',()=>{
+  const source=Array.from({length:3200},(_,i)=>cue(i*2.6,'Verified unique dialogue '+i));
+  const ref=source.map(c=>cue(c.start*1.04+1,c.text));
+  const times=[];
+  for(let i=0;i<5;i++){
+    const start=performance.now(),result=a.correct(source,ref);
+    times.push(performance.now()-start);
+    assert.ok(result.segments.length);
+    assert.ok(Math.abs(result.cues[3000].start-ref[3000].start)<.05);
+  }
+  times.sort((a,b)=>a-b);
+  assert.ok(times[2]<2000);
+  console.log('3200-cue alignment median ms: '+times[2].toFixed(1));
+});
+
+test('trusted mapping also retimes exact WebVTT inline markers without mutating original cue',()=>{
+  const source=Array.from({length:15},(_,i)=>({...cue(i*5+2,'A carefully mapped caption '+i),markers:[{index:2,start:i*5+2.45}]}));
+  const ref=source.map(c=>cue(c.start*1.04-1,c.text));
+  const result=a.correct(source,ref);
+  assert.ok(result.segments.length);
+  for(let i=0;i<source.length;i++){
+    assert.equal(result.cues[i].markers[0].index,2);
+    assert.ok(Math.abs(result.cues[i].markers[0].start-(source[i].markers[0].start*1.04-1))<.03);
+    assert.ok(result.cues[i].markers[0].start>result.cues[i].start);
+    assert.ok(result.cues[i].markers[0].start<result.cues[i].end);
+  }
+  assert.equal(source[0].markers[0].start,2.45);
+});

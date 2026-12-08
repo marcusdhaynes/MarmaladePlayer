@@ -57,5 +57,5 @@
   try{await rest('marmalade_account_preferences','on_conflict=user_id,preference_key','POST',items.map(({raw,...item})=>item),'resolution=merge-duplicates,return=minimal');for(const item of items)if(read(id,item.preference_key)===item.raw)remove.call(store,dirtyFor(id,item.preference_key));if(desired===id)label('Saved to Somniel Account');}
   catch(e){if(desired===id)label('Saved locally · sync pending');throw e;}finally{saving=false;}
  }
- window.MarmaladeAccountPreferences={connect,flush,signOut(){switchTo(null);ready=false;verified=false;},owner:()=>owner};
+ window.MarmaladeAccountPreferences={connect,flush,signOut(){switchTo(null);ready=false;verified=false;},owner:()=>owner,verifiedOwner:()=>verified&&desired===owner&&!frozen?owner:null};
 })();
