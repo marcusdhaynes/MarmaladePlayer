@@ -48,7 +48,15 @@
     return {normalized,base:parts[0],script,region,likelyScript};
   }
   function filenameLanguage(filename){
-    const stem=String(filename||'').replace(/\.[^.]+$/,'').trim();
+    let stem=String(filename||'').replace(/\.[^.]+$/,'').trim();
+    // Caption qualifiers are not locale metadata. In particular, uppercase
+    // [HI] commonly means hearing-impaired; explicit [hi] remains Hindi.
+    for(let i=0;i<3;i++){
+      const trimmed=stem.replace(/(?:[.\s]*(?:\[(?:sdh|cc)\]|\((?:sdh|cc)\))|[.\s]+(?:sdh|cc))$/i,'')
+        .replace(/[.\s]*(?:\[HI\]|\(HI\))$/,'').trim();
+      if(trimmed===stem)break;
+      stem=trimmed;
+    }
     const annotated=stem.match(/(?:\[([a-z]{2,3}(?:[-_][a-z0-9]{2,4}){0,2})\]|\(([a-z]{2,3}(?:[-_][a-z0-9]{2,4}){0,2})\))$/i);
     const suffix=annotated?.[1]||annotated?.[2]||stem.split(/[.\s]+/).at(-1)||'';
     const regional=/^[a-z]{2,3}[-_](?:[a-z]{4}[-_])?(?:[a-z]{2}|\d{3})$/i.test(suffix);
