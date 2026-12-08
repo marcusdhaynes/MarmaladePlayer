@@ -23,6 +23,50 @@ test('ordered locale, region, ISO aliases, and accessibility filters',()=>{
   assert.equal(a.filenameLanguage('Do not do it.vtt'),'');
 });
 
+test('regional preferences choose correct dialect, then neutral language, then another dialect',()=>{
+  const portuguese=[
+    {id:'lisbon',language:'pt-PT',quality:100},
+    {id:'neutral',language:'pt',quality:45},
+    {id:'brazil',language:'por_BR',quality:5}
+  ];
+  assert.equal(a.choose(portuguese,['pt-BR']).id,'brazil');
+  assert.equal(a.choose(portuguese.slice(0,2),['pt-BR']).id,'neutral');
+  assert.equal(a.choose(portuguese.slice(0,1),['pt-BR']).id,'lisbon');
+  const french=[{id:'paris',language:'fr-FR',quality:999},{id:'neutral',language:'fr',quality:1}];
+  assert.equal(a.choose(french,['fr-CA-u-nu-latn']).id,'neutral');
+  assert.equal(a.choose([{id:'spain',language:'es-ES',quality:99},
+    {id:'mexico',language:'spa-MX-u-ca-gregory',quality:1}],['es-MX-u-nu-latn']).id,'mexico');
+  assert.equal(a.choose([{id:'one',language:'en',quality:1},{id:'two',language:'eng',quality:2}],['en-US']).id,'two');
+  assert.equal(a.choose([{id:'generic',language:'en',quality:1},{id:'other',language:'en-GB',quality:2}],['en-US']).id,'generic');
+});
+
+test('script-sensitive preferences never fall back to a known incompatible script',()=>{
+  const chinese=[{id:'traditional',language:'zh-TW',quality:1},{id:'simplified',language:'zh-CN',quality:99},
+    {id:'traditional-generic',language:'cmn-Hant',quality:10}];
+  assert.equal(a.choose(chinese,['zh-HK']).id,'traditional-generic');
+  assert.equal(a.choose(chinese,['zh-Hant-TW']).id,'traditional');
+  assert.equal(a.choose([chinese[1]],['zh-Hant-HK']),null);
+  assert.equal(a.choose([{id:'wrong',language:'sr-Cyrl-RS',quality:99},{id:'right',language:'srp-Latn',quality:1}],
+    ['sr-Latn-RS']).id,'right');
+  assert.equal(a.choose([{id:'wrong',language:'sr-Cyrl',quality:1}],['sr-Latn']),null);
+  assert.equal(a.choose([{id:'wrong',language:'sr-Cyrl',quality:1},{id:'fallback',language:'en',quality:0}],
+    ['sr-Latn', 'en']).id,'fallback');
+});
+
+test('registration-authority ISO aliases normalize without treating titles as language tags',()=>{
+  for(const [bibliographic,terminological,canonical] of [
+    ['baq','eus','eu'],['gre','ell','el'],['wel','cym','cy'],['ice','isl','is'],['rum','ron','ro']]){
+    assert.equal(a.normalize(bibliographic),canonical);
+    assert.equal(a.normalize(terminological),canonical);
+  }
+  assert.equal(a.normalize('srp-Latn-RS-u-nu-latn'),'sr-Latn-RS');
+  assert.equal(a.filenameLanguage('Movie [ell].vtt'),'el');
+  assert.equal(a.filenameLanguage('Movie [sr-Latn-RS].vtt'),'sr-Latn-RS');
+  assert.equal(a.filenameLanguage('The Cat.srt'),'');
+  assert.equal(a.filenameLanguage('Run.vtt'),'');
+  assert.equal(a.filenameLanguage('Do not do it.vtt'),'');
+});
+
 test('piecewise drift, scene cuts, and removal: no giant flash across the edit gap',()=>{
   const x=Array.from({length:14},(_,i)=>cue(i*10,'Perfectly unique caption number '+i));
   const y=x.filter((_,i)=>i!==6&&i!==7).map((c,i)=>cue(c.start*1.04+(i<6?1:-14),c.text));
