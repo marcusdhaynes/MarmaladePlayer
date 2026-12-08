@@ -151,22 +151,72 @@ try {
   assert.ok(Math.abs(firstWordBoundary-1)<.08,'absolute word marker moved with its cue');
   assert.equal(await id.evaluate(()=>window.MarmaladeAddonBridge.state.subtitleLanguage),'id');
   console.log('PASS real guest upload was retimed from trusted same-language player cues');
+
+  const stampMs=value=>{
+    const ms=Math.round(value*1000),seconds=Math.floor(ms/1000);
+    return '00:'+String(Math.floor(seconds/60)).padStart(2,'0')+':'+
+      String(seconds%60).padStart(2,'0')+'.'+String(ms%1000).padStart(3,'0');
+  };
+  const writeVtt=(timings)=>'WEBVTT\n\n'+timings
+    .sort((a,b)=>a[0]-b[0]).map(([start,end,body])=>stampMs(start)+' --> '+stampMs(end)+'\n'+body+'\n')
+    .join('\n');
+  const almost=Array.from({length:10},(_,i)=>[i*3+.55,i*3+2.05,
+    'Dialog <'+stampMs(i*3+.91)+'>percakapan nomor '+i]);
+  await id.locator('#subtitleFile').setInputFiles({name:'near-aligned.ind.vtt',mimeType:'text/vtt',
+    buffer:Buffer.from(writeVtt(almost))});
+  await id.waitForFunction(()=>document.querySelector('#subtitleName').textContent.includes('near-aligned.ind.vtt'),
+    null,{timeout:10000});
+  assert.equal(await id.locator('#subtitleName').textContent().then(label=>label.includes('Auto Aligned')),false);
+  const intact=await id.evaluate(()=>window.MarmaladeAddonBridge.state.subtitles[0]);
+  assert.equal(intact.start,.55);
+  assert.equal(intact.markers[0].start,.91);
+
+  const cut=Array.from({length:10},(_,i)=>{
+    const offset=i>=5?10:0;
+    return [i*3+2.5+offset,i*3+4.5+offset,'گفتگوی <'+stampMs(i*3+3+offset)+'>روشن شماره '+i];
+  });
+  cut.push([15.13,15.42,'Removed scene sliver must not flash']);
+  await fa.locator('#subtitleFile').setInputFiles({name:'cut-aligned.fas.vtt',mimeType:'text/vtt',
+    buffer:Buffer.from(writeVtt(cut))});
+  await fa.waitForFunction(()=>{
+    const name=document.querySelector('#subtitleName').textContent;
+    return name.includes('cut-aligned.fas.vtt')&&name.includes('Auto Aligned');
+  },null,{timeout:10000});
+  const verified=await fa.evaluate(()=>window.MarmaladeAddonBridge.state.subtitles);
+  assert.equal(verified.length,10,'unmatched cut-edge sliver was removed');
+  assert.ok(!verified.some(c=>c.text.includes('Removed scene sliver')));
+  assert.ok(Math.abs(verified[5].start-15.5)<.08);
+  assert.ok(Math.abs(verified[5].markers[0].start-16)<.08);
   // Exercise authoritative transport and actual overlay, not only cue arrays.
   await host.locator('#playPause').click({force:true});
   await host.waitForFunction(()=>document.querySelector('#player').paused);
-  await host.locator('#seek').evaluate(e=>{
-    const video=document.querySelector('#player');
-    e.value=String(Math.round(7.18/video.duration*1000));
-    e.dispatchEvent(new Event('input',{bubbles:true}));
-    e.dispatchEvent(new Event('change',{bubbles:true}));
-  });
-  await fa.waitForFunction(()=>{
-    const state=window.MarmaladeAddonBridge.state;
-    const overlay=document.querySelector('#subtitleOverlay');
-    return !state.hostPlaying&&Math.abs(state.sharedTime-7.18)<.19&&
-      !overlay.hidden&&overlay.textContent.includes('گفتگوی روشن شماره 2');
-  },null,{timeout:10000});
-  console.log('PASS paused guest renders the corrected cue after authoritative host seek');
+  async function seekPaused(time){
+    await host.locator('#seek').evaluate((e,target)=>{
+      const video=document.querySelector('#player');
+      e.value=String(Math.round(target/video.duration*1000));
+      e.dispatchEvent(new Event('input',{bubbles:true}));
+      e.dispatchEvent(new Event('change',{bubbles:true}));
+    },time);
+  }
+  async function seesPaused(guest,time,text){
+    await guest.waitForFunction(({time,text})=>{
+      const state=window.MarmaladeAddonBridge.state;
+      const overlay=document.querySelector('#subtitleOverlay');
+      return !state.hostPlaying&&Math.abs(state.sharedTime-time)<.19&&
+        (text===null?overlay.hidden:(!overlay.hidden&&overlay.textContent.includes(text)));
+    },{time,text},{timeout:10000});
+  }
+  await seekPaused(7.18);
+  await Promise.all([seesPaused(fa,7.18,'گفتگوی روشن شماره 2'),seesPaused(id,7.18,'Dialog percakapan nomor 2')]);
+  await seekPaused(14.82);
+  await Promise.all([seesPaused(fa,14.82,null),seesPaused(id,14.82,null)]);
+  await seekPaused(16.22);
+  await Promise.all([seesPaused(fa,16.22,'گفتگوی روشن شماره 5'),seesPaused(id,16.22,'Dialog percakapan nomor 5')]);
+  // Confirm those in-memory word boundaries survived real seeks in each
+  // independent guest without requiring per-word highlighting in the overlay.
+  assert.ok(Math.abs(await fa.evaluate(()=>window.MarmaladeAddonBridge.state.subtitles[5].markers[0].start)-16)<.08);
+  assert.equal(await id.evaluate(()=>window.MarmaladeAddonBridge.state.subtitles[5].markers[0].start),15.91);
+  console.log('PASS two paused WebRTC guests rendered independent cues, cut silence and preserved markers after authoritative seeks');
 
   // Keep the existing ZIP parser and archive subtitle UI path intact.
   const vttPath=join(dir,'subtitle-fixture.fas.vtt');

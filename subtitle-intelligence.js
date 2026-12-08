@@ -99,14 +99,14 @@
       for(const cue of list){
         const key=comparable(cue);
         if(key.length<9||!Number.isFinite(cue.start))continue;
-        map.set(key,map.has(key)?null:cue.start);
+        map.set(key,map.has(key)?null:cue);
       }
       return map;
     };
     const dst=unique(reference),out=[];
     for(const [key,x] of unique(cues)){
       const y=dst.get(key);
-      if(x!==null&&y!=null&&x>=0&&y>=0)out.push({x,y});
+      if(x&&y&&x.start>=0&&y.start>=0)out.push({x:x.start,y:y.start,src:x,dst:y});
     }
     return out.sort((a,b)=>a.x-b.x);
   }
@@ -164,28 +164,110 @@
         if(cue.start>last.hi+5&&cue.start>last.hi*last.slope+last.offset)return [cue];
         return [];
       }
-      const start=Math.max(0,segment.slope*cue.start+segment.offset),end=segment.slope*cue.end+segment.offset;
-      if(!(end>start&&end-start<=Math.max(15,(cue.end-cue.start)*1.26)))return [];
-      const projected={...cue,start,end};
-      // WebVTT word markers carry absolute cue-media timestamps. Moving the
-      // enclosing cue without moving them breaks the word-alignment editor.
-      if(Array.isArray(cue.markers)){
-        projected.markers=cue.markers.map(marker=>({...marker,start:segment.slope*marker.start+segment.offset}))
-          .filter(marker=>Number.isFinite(marker.start)&&marker.start>start&&marker.start<end);
-      }
-      return [projected];
+      const projected=projectCue(cue,segment);
+      return projected?[projected]:[];
     }).sort((a,b)=>a.start-b.start);
   }
+  function projectCue(cue,segment){
+    const start=Math.max(0,segment.slope*cue.start+segment.offset),end=segment.slope*cue.end+segment.offset;
+    if(!(end>start&&end-start<=Math.max(15,(cue.end-cue.start)*1.26)))return null;
+    const projected={...cue,start,end};
+    // WebVTT inline markers are absolute timestamps on the cue timeline.
+    if(Array.isArray(cue.markers)){
+      projected.markers=cue.markers.map(marker=>({...marker,start:segment.slope*marker.start+segment.offset}))
+        .filter(marker=>Number.isFinite(marker.start)&&marker.start>start&&marker.start<end);
+    }
+    return projected;
+  }
+  const presentationTolerance=.12; // about three 24 fps presentation frames
+  function referenceFit(points){
+    const deltas=points.slice(1).map((p,i)=>p.x-points[i].x);
+    if(deltas.some(n=>!(n>0))||points.some((p,i)=>i&&p.y<=points[i-1].y))return [];
+    const maxGap=Math.max(18,med(deltas)*5);
+    const groups=[[]];
+    for(const p of points){
+      const before=groups.at(-1).at(-1);
+      if(before){
+        const dx=p.x-before.x,dy=p.y-before.y;
+        // No huge extrapolation through sparsely evidenced parts of the cut.
+        if(dx>maxGap||dy>maxGap*1.26)return [];
+        if(Math.abs(dy-dx)>Math.max(1.65,dx*.22))groups.push([]);
+      }
+      groups.at(-1).push(p);
+    }
+    if(groups.length>24)return [];
+    const segments=[];
+    for(const group of groups){
+      // Freeze an interleaved validation set before estimating slope or
+      // intercept. The split is based on ordered timeline discontinuities;
+      // withheld points never take part in within-segment regression.
+      const train=group.filter((_,i)=>i%4!==2),holdout=group.filter((_,i)=>i%4===2);
+      if(!holdout.length)return [];
+      const model=line(train);
+      if(!model)return [];
+      const project=x=>model.slope*x+model.offset;
+      const near=p=>Math.abs(project(p.x)-p.y)<=.24;
+      if(!holdout.every(near)||!train.every(near))return [];
+      const last=group.at(-1),first=group[0];
+      if(!Number.isFinite(last.src.end)||!Number.isFinite(last.dst.end)||
+        last.src.end<=last.x||last.dst.end<=last.y)return [];
+      // A confirmed final cue earns only its evidenced duration, never a
+      // fixed extra second into a removed scene. Its end can be slightly
+      // different between subtitle sources without implying a different cut.
+      // A subtitle author may consistently hold phrases longer than the
+      // native track. Learn a small, bounded allowance from earlier matching
+      // cue durations, never from the boundary cue being tested.
+      const durationDelta=group.slice(0,-1).map(p=>(p.src.end-p.x)*model.slope-(p.dst.end-p.y));
+      const authorTail=Math.min(.65,Math.max(0,med(durationDelta)));
+      const end=Math.min(last.src.end,(last.dst.end+presentationTolerance+authorTail-model.offset)/model.slope);
+      const prev=segments.at(-1);
+      if(end<=last.x||(prev&&(prev.end>first.x||prev.end*prev.slope+prev.offset>project(first.x))))return [];
+      segments.push({...model,lo:first.x,hi:last.x,end,count:group.length});
+    }
+    return segments;
+  }
+  function applyReferenceMap(cues,segments,anchors){
+    const mapped=[];
+    const first=segments[0],last=segments.at(-1);
+    // Leading/trailing captions have no two-sided cut evidence. Do not
+    // guess at missing material or silently erase those captions.
+    if(cues[0].start<first.lo||cues.at(-1).start>last.hi)return null;
+    let i=0;
+    for(const cue of cues){
+      while(i+1<segments.length&&cue.start>=segments[i+1].lo)i++;
+      const segment=segments[i];
+      if(cue.start<segment.lo||cue.start>segment.hi||cue.end>segment.end+1e-6){
+        if(anchors.has(cue))return null; // don't silently destroy a known matching cue
+        continue;
+      }
+      const adjusted=projectCue(cue,segment);
+      if(!adjusted||adjusted.start<(mapped.at(-1)?.start??0))return null;
+      mapped.push(adjusted);
+    }
+    return mapped;
+  }
   function correct(cues,reference){
+    const original={cues,segments:[]};
+    if(cues.length<5||reference.length<5)return original;
+    const valid=(c,i,list)=>Number.isFinite(c.start)&&Number.isFinite(c.end)&&
+      c.start>=0&&c.end>c.start&&(!i||c.start>=list[i-1].start);
+    if(!cues.every(valid)||!reference.every(valid))return original;
     const points=anchors(cues,reference);
-    const coverage=cues.length>1?Math.max(0,cues.at(-1).start-cues[0].start):0;
-    const minimum=Math.min(24,Math.max(4,Math.ceil(cues.length*.25)));
-    if(points.length<minimum||points.at(-1).x-points[0].x<Math.min(1200,Math.max(8,coverage*.45)))
-      return {cues,segments:[]};
-    const segments=fit(points);
-    if(!segments.length)return {cues,segments};
-    const mapped=retime(cues,segments);
-    if(mapped.length<cues.length*.7)return {cues,segments:[]};
+    const coverage=cues.at(-1).start-cues[0].start;
+    const referenceCoverage=reference.at(-1).start-reference[0].start;
+    const minimum=Math.max(5,Math.ceil(Math.max(cues.length,reference.length)*.35));
+    if(points.length<minimum||
+      points.at(-1).x-points[0].x<Math.max(8,coverage*.62)||
+      points.at(-1).y-points[0].y<Math.max(8,referenceCoverage*.62))return original;
+    if(points.every(p=>Math.abs(p.y-p.x)<=presentationTolerance))return original;
+    const segments=referenceFit(points);
+    if(!segments.length)return original;
+    if(segments.length===1&&cues.every(c=>Math.abs(c.start*segments[0].slope+segments[0].offset-c.start)<=presentationTolerance&&
+      Math.abs(c.end*segments[0].slope+segments[0].offset-c.end)<=presentationTolerance))return original;
+    const mapped=applyReferenceMap(cues,segments,new Set(points.map(p=>p.src)));
+    // Lack of a cut is not evidence that a cue can be dropped. Require
+    // complete coverage unless both sides of a real edit were validated.
+    if(!mapped||mapped.length<cues.length*(segments.length===1?1:.70))return original;
     return {cues:mapped,segments};
   }
 
