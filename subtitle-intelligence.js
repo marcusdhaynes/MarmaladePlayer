@@ -2,41 +2,88 @@
 (() => {
   'use strict';
   const w=typeof window==='object'?window:globalThis;
-  const alias={eng:'en',fra:'fr',fre:'fr',deu:'de',ger:'de',spa:'es',por:'pt',fas:'fa',per:'fa',ara:'ar',ind:'id',jpn:'ja',zho:'zh',chi:'zh',cmn:'zh',kor:'ko',rus:'ru',tur:'tr',ita:'it',hin:'hi',urd:'ur',ben:'bn',ukr:'uk',nld:'nl',dut:'nl',vie:'vi',tha:'th',swe:'sv',pol:'pl',heb:'he'};
+  // ISO 639-2 registration authority (Library of Congress), both columns
+  // mapped to ISO 639-1 where one exists. Kept local; no runtime lookup.
+  // https://www.loc.gov/standards/iso639-2/ISO-639-2_utf-8.txt
+  const alias=Object.fromEntries((`
+    aar:aa abk:ab afr:af aka:ak alb:sq sqi:sq amh:am ara:ar arg:an arm:hy hye:hy asm:as ava:av ave:ae
+    aym:ay aze:az bak:ba bam:bm baq:eu eus:eu bel:be ben:bn bis:bi bos:bs bre:br bul:bg bur:my mya:my
+    cat:ca cha:ch che:ce chi:zh zho:zh chu:cu chv:cv cor:kw cos:co cre:cr cze:cs ces:cs dan:da div:dv
+    dut:nl nld:nl dzo:dz eng:en epo:eo est:et ewe:ee fao:fo fij:fj fin:fi fre:fr fra:fr fry:fy ful:ff
+    geo:ka kat:ka ger:de deu:de gla:gd gle:ga glg:gl glv:gv gre:el ell:el grn:gn guj:gu hat:ht hau:ha
+    heb:he her:hz hin:hi hmo:ho hrv:hr hun:hu ibo:ig ice:is isl:is ido:io iii:ii iku:iu ile:ie ina:ia
+    ind:id ipk:ik ita:it jav:jv jpn:ja kal:kl kan:kn kas:ks kau:kr kaz:kk khm:km kik:ki kin:rw kir:ky
+    kom:kv kon:kg kor:ko kua:kj kur:ku lao:lo lat:la lav:lv lim:li lin:ln lit:lt ltz:lb lub:lu lug:lg
+    mac:mk mkd:mk mah:mh mal:ml mao:mi mri:mi mar:mr may:ms msa:ms mlg:mg mlt:mt mon:mn nau:na nav:nv
+    nbl:nr nde:nd ndo:ng nep:ne nno:nn nob:nb nor:no nya:ny oci:oc oji:oj ori:or orm:om oss:os pan:pa
+    per:fa fas:fa pli:pi pol:pl por:pt pus:ps que:qu roh:rm rum:ro ron:ro run:rn rus:ru sag:sg san:sa
+    sin:si slo:sk slk:sk slv:sl sme:se smo:sm sna:sn snd:sd som:so sot:st spa:es srd:sc srp:sr ssw:ss
+    sun:su swa:sw swe:sv tah:ty tam:ta tat:tt tel:te tgk:tg tgl:tl tha:th tib:bo bod:bo tir:ti ton:to
+    tsn:tn tso:ts tuk:tk tur:tr twi:tw uig:ug ukr:uk urd:ur uzb:uz ven:ve vie:vi vol:vo wel:cy cym:cy
+    wln:wa wol:wo xho:xh yid:yi yor:yo zha:za zul:zu cmn:zh
+  `).trim().split(/\s+/).map(pair=>pair.split(':')));
+  const bareFileCodes=new Set('eng fra fre deu ger spa por fas per ara ind jpn zho chi cmn kor rus tur ita hin urd ben ukr nld dut vie tha swe pol heb'.split(' '));
   const region={IR:'fa',SA:'ar',ID:'id',JP:'ja',BR:'pt-BR'};
   function normalize(value){
-    if(typeof value!=='string'||value.length>48)return '';
+    if(typeof value!=='string'||value.length>80)return '';
     const parts=value.trim().replace(/_/g,'-').split('-');
-    parts[0]=alias[parts[0].toLowerCase()]||parts[0].toLowerCase();
+    const base=parts[0].toLowerCase();
+    parts[0]=Object.prototype.hasOwnProperty.call(alias,base)?alias[base]:base;
     if(!/^[a-z]{2,8}$/.test(parts[0])||['und','mul','zxx'].includes(parts[0]))return '';
-    try{return Intl.getCanonicalLocales(parts.join('-'))[0]||'';}catch{return '';}
+    try{
+      const tag=Intl.getCanonicalLocales(parts.join('-'))[0]||'';
+      // Unicode, transform, and private-use locale settings affect formatting,
+      // not which subtitle track matches this language/script/region.
+      return tag.split(/-[0-9a-z]-/i,1)[0];
+    }catch{return '';}
   }
   function names(language){
     const normalized=normalize(language),parts=normalized.split('-');
-    let script=parts.find(part=>/^[A-Z][a-z]{3}$/.test(part));
-    if(!script&&parts.slice(1).some(part=>/^(?:[A-Z]{2}|\d{3})$/.test(part))){
-      try{script=new Intl.Locale(normalized).maximize().script||'';}catch{}
+    const script=parts.slice(1).find(part=>/^[A-Z][a-z]{3}$/.test(part))||'';
+    const region=parts.slice(1).find(part=>/^(?:[A-Z]{2}|\d{3})$/.test(part))||'';
+    let likelyScript=script;
+    if(normalized&&!likelyScript){
+      try{likelyScript=new Intl.Locale(normalized).maximize().script||'';}catch{}
     }
-    return {normalized,base:parts[0],script};
+    return {normalized,base:parts[0],script,region,likelyScript};
   }
   function filenameLanguage(filename){
-    const tokens=String(filename||'').replace(/\.[^.]+$/,'').split(/[.\s()[\]]+/).filter(Boolean);
-    // Accept only a known ISO-639-2 code or explicit regional language at the
-    // filename suffix. Ordinary words such as "it" are not reliable metadata.
-    const suffix=tokens.at(-1)||'';
-    return Object.prototype.hasOwnProperty.call(alias,suffix.toLowerCase())||/^[a-z]{2,3}[-_](?:[a-z]{4}[-_])?[a-z]{2}$/i.test(suffix)?normalize(suffix):'';
+    let stem=String(filename||'').replace(/\.[^.]+$/,'').trim();
+    // Caption qualifiers are not locale metadata. In particular, uppercase
+    // [HI] commonly means hearing-impaired; explicit [hi] remains Hindi.
+    for(let i=0;i<3;i++){
+      const trimmed=stem.replace(/(?:[.\s]*(?:\[(?:sdh|cc)\]|\((?:sdh|cc)\))|[.\s]+(?:sdh|cc))$/i,'')
+        .replace(/[.\s]*(?:\[HI\]|\(HI\))$/,'').trim();
+      if(trimmed===stem)break;
+      stem=trimmed;
+    }
+    const annotated=stem.match(/(?:\[([a-z]{2,3}(?:[-_][a-z0-9]{2,4}){0,2})\]|\(([a-z]{2,3}(?:[-_][a-z0-9]{2,4}){0,2})\))$/i);
+    const suffix=annotated?.[1]||annotated?.[2]||stem.split(/[.\s]+/).at(-1)||'';
+    const regional=/^[a-z]{2,3}[-_](?:[a-z]{4}[-_])?(?:[a-z]{2}|\d{3})$/i.test(suffix);
+    const scripted=/^[a-z]{2,3}[-_][a-z]{4}$/i.test(suffix);
+    // Do not infer a language merely because a title ends in a short word
+    // (including three-letter titles such as Cat, May, or Run).
+    return annotated||regional||scripted||bareFileCodes.has(suffix.toLowerCase())?normalize(suffix):'';
   }
   function choose(tracks,preferences){
     const choices=tracks.map(track=>({...track,...names(track.language)})).filter(track=>track.normalized&&!track.forced);
     for(const locale of preferences.filter(Boolean)){
       const want=names(locale);if(!want.normalized)continue;
-      const ranked=choices.map((track,index)=>{
-        if(want.base!==track.base||(want.script&&track.script&&want.script!==track.script))return null;
-        // A generic matched language is preferable to the wrong named dialect.
-        const language=track.normalized===want.normalized?5:want.script&&want.script===track.script?4:track.normalized===want.base?3:2;
-        return {track,index,language,quality:Number(track.quality)||0};
-      }).filter(Boolean).sort((a,b)=>b.language-a.language||b.quality-a.quality||a.index-b.index);
-      if(ranked.length)return ranked[0].track;
+      const script=want.script||(want.region?want.likelyScript:'');
+      let best=null;
+      for(const track of choices){
+        if(want.base!==track.base||(script&&track.likelyScript&&script!==track.likelyScript))continue;
+        // An inferred script is compatibility evidence, not a reason for a
+        // different named dialect to outrank an unqualified language track.
+        const rank=track.normalized===want.normalized?5:
+          want.region&&track.region===want.region?4:
+          !track.region&&script&&track.script===script?3:
+          track.normalized===want.base?2:1;
+        const quality=Number(track.quality);
+        const score=Number.isFinite(quality)?quality:0;
+        if(!best||rank>best.rank||(rank===best.rank&&score>best.score))best={track,rank,score};
+      }
+      if(best)return best.track;
     }
     return null;
   }
