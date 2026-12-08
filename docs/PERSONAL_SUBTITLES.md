@@ -67,3 +67,11 @@ JVM-free Node benchmark times a cached-input, 3,200-cue mapping five times
 and logs median CPU time (about 23 ms locally before CI). A 2-second ceiling
 catches runaway work in a busy CI runner, not a mobile performance promise.
 The automatic path still never uses timing-only cross-language candidates.
+
+Provider consent is recognized for a signed-in namespace only after the
+existing session account has been verified, and never reused during account
+transition. Consent and remembered auto language are viewer-scoped. An
+automatic online result can be superseded by a later usable local/native
+track; an explicit selection or Off cannot. Explicit retry resets the
+attempt budget for the current viewer, and pending network results are
+aborted or rejected after an Off, source, or identity change.

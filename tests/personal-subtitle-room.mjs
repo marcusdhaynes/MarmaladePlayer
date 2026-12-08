@@ -114,8 +114,6 @@ try {
   await fa.waitForFunction(()=>window.MarmaladeAddonBridge.state.subtitles[0]?.text==='Provider synthetic caption',null,{timeout:11000});
   assert.equal(providerRequests,1);
   assert.equal(providerDownload,1);
-  await fa.locator('#onlinePersonalSubtitle').evaluate(el=>el.click());
-  await fa.locator('#autoPersonalSubtitle').evaluate(el=>el.click());
   console.log('PASS configured online fallback uses only opted-in public metadata and omits referrer');
 
   const textFor=lang=>lang==='fa'?'گفتگوی روشن شماره ':'Dialog percakapan nomor ';
@@ -138,7 +136,9 @@ try {
   }
   await Promise.all([waitLanguage(fa,'fa'),waitLanguage(id,'id')]);
   assert.equal(await host.evaluate(()=>window.MarmaladeAddonBridge.state.subtitlesEnabled),false);
-  console.log('PASS separate live WebRTC guests picked Persian and Indonesian without changing host');
+  assert.equal(providerRequests,1,'late native track replaces online fallback without another request');
+  assert.equal(await fa.evaluate(()=>window.MarmaladeAddonBridge.state.subtitleAutoOrigin),'native');
+  console.log('PASS separate live WebRTC guests picked Persian and Indonesian without changing host; native track superseded online fallback');
 
   const stamp=seconds=>'00:00:'+String(Math.floor(seconds)).padStart(2,'0')+'.'+(seconds%1===0?'000':'500');
   const shifted=Array.from({length:10},(_,i)=>stamp(i*3+2.5)+' --> '+stamp(i*3+4.5)+'\n'+textFor('fa')+i+'\n').join('\n');
@@ -187,6 +187,12 @@ try {
   await joinGuest(fa);
   await addFixtureTracks(fa);
   await fa.waitForFunction(()=>document.querySelector('#subtitleName').textContent==='Off');
+  await fa.evaluate(()=>{
+    window.MarmaladeInfoShare=()=>({imdbId:'tt1234567',title:'Synthetic Fixture',kind:'movie',year:2025});
+    window.dispatchEvent(new Event('marmalade:movie-artwork'));
+  });
+  await fa.waitForTimeout(350);
+  assert.equal(providerRequests,1,'explicit Off suppresses opted-in provider after rejoin');
   assert.equal(await fa.evaluate(()=>window.MarmaladeAddonBridge.state.subtitlesEnabled),false);
   assert.equal(await id.evaluate(()=>window.MarmaladeAddonBridge.state.subtitlesEnabled),true);
   assert.deepEqual(errors,[]);

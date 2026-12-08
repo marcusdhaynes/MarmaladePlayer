@@ -20,7 +20,7 @@ jobs:
         with:
           node-version: '22'
       - name: Test language routing, derived cut timing and fallbacks
-        run: node --test tests/subtitle-intelligence.test.mjs tests/subtitle-codec.test.cjs tests/subtitle-archive.test.cjs
+        run: node --test tests/subtitle-intelligence.test.mjs tests/subtitle-codec.test.cjs tests/subtitle-archive.test.cjs tests/account-preferences.test.cjs
       - name: Install test browser and isolated signaling
         run: |
           npm install --no-save --no-package-lock playwright@1.56.1 peer@1.0.2 peerjs@1.5.4

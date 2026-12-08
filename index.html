@@ -2249,20 +2249,21 @@ html[data-reduce-transparency="true"] .guest-welcome-card{background:var(--surfa
   // explicitly saved track/handle records still win before discovery runs.
   const SUBTITLE_MODE_KEY='marmalade:personal-subtitle-intent:v1';
   function readSubtitleIntent(key){
-    if(!key)return '';
-    try{return JSON.parse(localStorage.getItem(SUBTITLE_MODE_KEY)||'[]').find(row=>row[0]===key)?.[1]||'';}catch{return '';}
+    const prefKey=localSubtitleModeKey();if(!key||!prefKey)return '';
+    try{return JSON.parse(localStorage.getItem(prefKey)||'[]').find(row=>row[0]===key)?.[1]||'';}catch{return '';}
   }
   function writeSubtitleIntent(key,mode){
-    if(!key)return;
+    const prefKey=localSubtitleModeKey();if(!key||!prefKey)return;
     try{
-      const rows=JSON.parse(localStorage.getItem(SUBTITLE_MODE_KEY)||'[]').filter(row=>Array.isArray(row)&&row[0]!==key);
-      localStorage.setItem(SUBTITLE_MODE_KEY,JSON.stringify([[key,mode],...rows].slice(0,120)));
+      const rows=JSON.parse(localStorage.getItem(prefKey)||'[]').filter(row=>Array.isArray(row)&&row[0]!==key);
+      localStorage.setItem(prefKey,JSON.stringify([[key,mode],...rows].slice(0,120)));
     }catch{}
   }
   function subtitleLanguagePreferences(){
     let saved='',device='';
-    try{saved=localStorage.getItem('marmalade:preferred-subtitle-language')||'';
-      device=localStorage.getItem('marmalade:subtitle-device-language:v1')||'';}catch{}
+    const scope=subtitleViewerScope();
+    if(scope)try{saved=localStorage.getItem('marmalade:preferred-subtitle-language')||'';
+      device=localStorage.getItem('marmalade:subtitle-device-language:v1:'+scope)||'';}catch{}
     // The existing Somniel portable-preference layer supplies the account
     // value only when that account scope is active. No new IP requests.
     return window.MarmaladeSubtitleIntelligence?.prefs({manualLanguage:device,accountLanguage:saved,
@@ -2271,17 +2272,31 @@ html[data-reduce-transparency="true"] .guest-welcome-card{background:var(--surfa
   function rememberManualSubtitle(key,source){
     if(source.automatic||source.restored||!key)return;
     writeSubtitleIntent(key,'manual');
-    if(source.lang)try{localStorage.setItem('marmalade:subtitle-device-language:v1',source.lang);}catch{}
+    const scope=subtitleViewerScope();
+    if(scope&&source.lang)try{localStorage.setItem('marmalade:subtitle-device-language:v1:'+scope,source.lang);}catch{}
   }
   let autoSubtitlePending='',autoSubtitleComplete='',pendingSubtitleRestore='';
   let externalAutoSubtitleAbort;
   const externalAutoAttempts=new Set();
-  const externalAutoSubtitleKey=()=>'marmalade:personal-auto-provider:v1:'+(window.MarmaladeAccountPreferences?.owner?.()||'device');
+  function subtitleViewerScope(){
+    const account=window.MarmaladeAccountPreferences;
+    return account?.owner?.()?account.verifiedOwner?.()||'':'device';
+  }
+  function externalAutoSubtitleKey(){
+    const scope=subtitleViewerScope();
+    return scope?'marmalade:personal-auto-provider:v1:'+scope:'';
+  }
+  const autoUnreadableTrack=new Map();
+  function localSubtitleModeKey(){
+    const scope=subtitleViewerScope();return scope?SUBTITLE_MODE_KEY+':'+scope:'';
+  }
   function externalAutoSubtitleEnabled(){
-    try{return localStorage.getItem(externalAutoSubtitleKey())==='1';}catch{return false;}
+    const key=externalAutoSubtitleKey();if(!key)return false;
+    try{return localStorage.getItem(key)==='1';}catch{return false;}
   }
   async function maybeFindExternalSubtitles(key,generation,preferences){
-    if(!externalAutoSubtitleEnabled()||state.subtitlesEnabled||generation!==subtitleRestoreSequence)return false;
+    const accountScope=subtitleViewerScope();
+    if(!accountScope||!externalAutoSubtitleEnabled()||state.subtitlesEnabled||generation!==subtitleRestoreSequence)return false;
     const finder=window.MarmaladeSubtitleFinder;
     if(!finder?.findConfiguredAutomatic)return false;
     const plan=window.MarmaladeSubtitleIntelligence?.externalPlan(window.MarmaladeInfoShare?.(),preferences,{enabled:true});
@@ -2295,8 +2310,8 @@ html[data-reduce-transparency="true"] .guest-welcome-card{background:var(--surfa
     try{
       const item=await finder.findConfiguredAutomatic(plan,control.signal);
       if(!item||control.signal.aborted||generation!==subtitleRestoreSequence||state.subtitlesEnabled||
-          !externalAutoSubtitleEnabled()||key!==subtitleMediaKey())return false;
-      await window.MarmaladeSubtitleUseSearchResult(item,{automatic:true,signal:control.signal,restoreToken:generation});
+          !externalAutoSubtitleEnabled()||accountScope!==subtitleViewerScope()||key!==subtitleMediaKey())return false;
+      await window.MarmaladeSubtitleUseSearchResult(item,{automatic:true,autoOrigin:'online',accountScope,signal:control.signal,restoreToken:generation});
       return true;
     }catch{return false;}
     finally{clearTimeout(timeout);if(externalAutoSubtitleAbort===control)externalAutoSubtitleAbort=null;}
@@ -2316,14 +2331,15 @@ html[data-reduce-transparency="true"] .guest-welcome-card{background:var(--surfa
     const button=document.getElementById('autoPersonalSubtitle');
     if(button)button.hidden=state.role!=='guest';
     const external=document.getElementById('onlinePersonalSubtitle');
-    if(external){external.hidden=state.role!=='guest';external.setAttribute('aria-pressed',String(externalAutoSubtitleEnabled()));}
+    if(external){external.hidden=state.role!=='guest';external.disabled=!externalAutoSubtitleKey();external.setAttribute('aria-pressed',String(externalAutoSubtitleEnabled()));}
     button?.setAttribute('aria-pressed',
       String(state.role==='guest'&&!readSubtitleIntent(subtitleMediaKey())&&!state.subtitleManualOverride));
   }
   async function maybeAutoPersonalSubtitle(){
     const ai=window.MarmaladeSubtitleIntelligence,key=subtitleMediaKey();
-    if(!ai||!key||state.role!=='guest'||!el.stage.classList.contains('has-video')||
-        state.subtitlesEnabled||state.subtitleManualOverride||pendingSubtitleRestore===key||readSubtitleIntent(key))return;
+    const onlineFallback=state.subtitlesEnabled&&state.subtitleAutoOrigin==='online';
+    if(!ai||!key||!subtitleViewerScope()||state.role!=='guest'||!el.stage.classList.contains('has-video')||
+        (state.subtitlesEnabled&&!onlineFallback)||state.subtitleManualOverride||pendingSubtitleRestore===key||readSubtitleIntent(key))return;
     const preferences=subtitleLanguagePreferences(),workKey=subtitleWorkKey(key);
     if(!preferences.length||autoSubtitlePending===workKey||autoSubtitleComplete===workKey)return;
     autoSubtitlePending=workKey;
@@ -2336,25 +2352,35 @@ html[data-reduce-transparency="true"] .guest-welcome-card{background:var(--surfa
         forced:/\bforced\b/i.test(track.label)})),preferences);
       if(direct){
         try{
-          await engine.load(direct.index,{automatic:true,restoreToken:generation});
-          autoSubtitleComplete=workKey;return;
-        }catch{return;} // Let the media finish loading a matching local track before looking online.
+          await engine.load(direct.index,{automatic:true,autoOrigin:'native',restoreToken:generation});
+          autoUnreadableTrack.delete(workKey);autoSubtitleComplete=workKey;return;
+        }catch{
+          // An exposed but unloaded/corrupt track gets a bounded chance to
+          // load. It cannot permanently block later eligible tracks/providers.
+          if(!autoUnreadableTrack.has(workKey)){
+            autoUnreadableTrack.set(workKey,true);
+            setTimeout(()=>{if(generation===subtitleRestoreSequence)void maybeAutoPersonalSubtitle();},650);
+            return;
+          }
+        }
       }
-      if(generation!==subtitleRestoreSequence||key!==subtitleMediaKey()||state.subtitlesEnabled)return;
+      if(generation!==subtitleRestoreSequence||key!==subtitleMediaKey()||(state.subtitlesEnabled&&!onlineFallback))return;
       const embedded=window.MarmaladeEmbeddedSubtitles;
       if(embedded?.available()){
         try{
           const tracks=(await embedded.scan()).filter(track=>track.supported).map(track=>({...track,
             quality:(/S_TEXT/.test(track.codec||'')?85:70)+(track.isDefault?2:0),forced:!!track.forced||/\bforced\b/i.test(track.name||'')}));
-          if(generation!==subtitleRestoreSequence||key!==subtitleMediaKey()||state.subtitlesEnabled)return;
+          if(generation!==subtitleRestoreSequence||key!==subtitleMediaKey()||(state.subtitlesEnabled&&!onlineFallback))return;
           const pick=ai.choose(tracks,preferences);
           if(pick){
-            await embedded.load(pick.number,null,{automatic:true,restoreToken:generation});
+            await embedded.load(pick.number,null,{automatic:true,autoOrigin:'native',restoreToken:generation});
             autoSubtitleComplete=workKey;return;
           }
         }catch{}
       }
-      if(await maybeFindExternalSubtitles(key,generation,preferences))autoSubtitleComplete=workKey;
+      // An online result is a replaceable fallback; a subsequently usable
+      // native track can upgrade it, unlike an explicit choice.
+      if(!onlineFallback)await maybeFindExternalSubtitles(key,generation,preferences);
     }catch{}finally{
       if(autoSubtitlePending===workKey)autoSubtitlePending='';
       updateAutoSubtitleControl();
@@ -2382,7 +2408,7 @@ html[data-reduce-transparency="true"] .guest-welcome-card{background:var(--surfa
     state.subtitleRestoreKey='';
     state.subtitleIdentity='';
     state.subtitleLanguage='';
-    state.subtitleManualOverride=false;autoSubtitleComplete='';pendingSubtitleRestore='';subtitleReferenceCache=new WeakMap();embeddedSubtitleReferences.clear();
+    state.subtitleManualOverride=false;state.subtitleAutoOrigin='';autoSubtitleComplete='';pendingSubtitleRestore='';autoUnreadableTrack.clear();subtitleReferenceCache=new WeakMap();embeddedSubtitleReferences.clear();
     window.MarmaladeSubtitleTiming?.activate('','');
   }
   function cachedSubtitleFile(text,name){
@@ -8132,6 +8158,7 @@ html[data-reduce-transparency="true"] .guest-welcome-card{background:var(--surfa
     const key=subtitleMediaKey();if(!key)return;
     ++subtitleRestoreSequence;cancelEmbeddedSubtitle();
     writeSubtitleIntent(key,'');state.subtitleManualOverride=false;pendingSubtitleRestore='';
+    externalAutoSubtitleAbort?.abort();externalAutoAttempts.clear();autoUnreadableTrack.clear();
     state.subtitlesEnabled=false;state.subtitlePreviewSuppressed=true;autoSubtitleComplete='';
     updateAutoSubtitleControl();updateSubtitles();void maybeAutoPersonalSubtitle();
     window.dispatchEvent(new Event('marmalade:subtitles-changed'));
@@ -8144,7 +8171,8 @@ html[data-reduce-transparency="true"] .guest-welcome-card{background:var(--surfa
   onlinePersonalSubtitle.addEventListener('click',()=>{
     if(state.role!=='guest')return;
     const enabled=externalAutoSubtitleEnabled();
-    try{localStorage.setItem(externalAutoSubtitleKey(),enabled?'0':'1');}catch{return;}
+    const preferenceKey=externalAutoSubtitleKey();if(!preferenceKey)return;
+    try{localStorage.setItem(preferenceKey,enabled?'0':'1');}catch{return;}
     if(enabled)externalAutoSubtitleAbort?.abort();
     updateAutoSubtitleControl();
     if(!enabled)void maybeAutoPersonalSubtitle();
@@ -8175,6 +8203,7 @@ html[data-reduce-transparency="true"] .guest-welcome-card{background:var(--surfa
     const key=source.mediaKey||subtitleMediaKey();
     state.subtitles=[];state.pgsFrames=frames;state.subtitlesEnabled=true;
     state.subtitlePreviewSuppressed=true;state.subtitleIdentity=id;state.subtitleLanguage=source.lang||'';state.subtitleRestoreKey=key;
+    state.subtitleAutoOrigin=source.autoOrigin||'';
     rememberManualSubtitle(key,source);updateAutoSubtitleControl();
     el.subtitleName.textContent=name+' · '+frames.filter(f=>f.layers.length).length+' Bitmap Cues';
     window.MarmaladeSubtitleTiming?.activate(key,id);
@@ -8204,7 +8233,7 @@ html[data-reduce-transparency="true"] .guest-welcome-card{background:var(--surfa
     const raw=await readSubtitleText(file,source.fromCache?'utf-8':encoding);
     const decoded=parseSubtitles(raw,file.name,source.fps);
     if(!decoded.cues.length)throw Error(decoded.error||'No Readable Subtitle Cues');
-    if(source.signal?.aborted||token!==subtitleRestoreSequence||key!==subtitleMediaKey())
+    if(source.signal?.aborted||(source.accountScope&&source.accountScope!==subtitleViewerScope())||token!==subtitleRestoreSequence||key!==subtitleMediaKey())
       throw Error('Video Changed While Loading Subtitles');
     const id=source.id||(file===original||source.kind==='search'?subtitleId(original,source):subtitleId(original,source)+'|'+file.name);
     state.pgsFrames=null;drawPgsSubtitle(null);
@@ -8213,6 +8242,7 @@ html[data-reduce-transparency="true"] .guest-welcome-card{background:var(--surfa
     state.subtitlePreviewSuppressed=false;
     state.subtitleIdentity=id;
     state.subtitleLanguage=source.lang||'';
+    state.subtitleAutoOrigin=source.autoOrigin||'';
     state.subtitleRestoreKey=key;
     rememberLoadedSearchSubtitle(key,{...source,id},original);
     const from=source.fromCache?' · Cached':source.restored?' · Restored':'';

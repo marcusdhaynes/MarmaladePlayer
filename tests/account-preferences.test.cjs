@@ -32,3 +32,14 @@ test('account change defers reload during playback and never writes to old accou
  await f.api.connect(b,async()=>[{preference_key:key,preference_value:'true'}]);
  assert.equal(f.reloads(),0);assert.equal(f.sessionStorage.getItem(marker),b);f.localStorage.setItem(key,'true');assert.equal(f.localStorage.data.get(scope+a+':'+key),'false');
 });
+
+test('network opt-in may use only an authenticated, still-current account scope',async()=>{
+ const f=fixture(a,{[scope+a+':'+key]:'false'});
+ assert.equal(f.api.verifiedOwner(),null,'cached account marker is not verification');
+ await f.api.connect(a,async()=>[]);
+ assert.equal(f.api.verifiedOwner(),a);
+ f.window.MarmaladeAddonBridge.state.source='remote';
+ await f.api.connect(b,async()=>[]);
+ assert.equal(f.api.verifiedOwner(),null,'switch pending during playback must not retain old account scope');
+ f.api.signOut();assert.equal(f.api.verifiedOwner(),null);
+});
