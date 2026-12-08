@@ -64,6 +64,10 @@ test('registration-authority ISO aliases normalize without treating titles as la
   assert.equal(a.filenameLanguage('Movie [sr-Latn-RS].vtt'),'sr-Latn-RS');
   assert.equal(a.filenameLanguage('The Cat.srt'),'');
   assert.equal(a.filenameLanguage('Run.vtt'),'');
+  assert.equal(a.filenameLanguage('Film [HI].vtt'),'');
+  assert.equal(a.filenameLanguage('Film [hi].vtt'),'hi');
+  assert.equal(a.filenameLanguage('Film [SDH].vtt'),'');
+  assert.equal(a.filenameLanguage('Film.fas.[SDH].[CC].vtt'),'fa');
   assert.equal(a.filenameLanguage('Do not do it.vtt'),'');
 });
 
