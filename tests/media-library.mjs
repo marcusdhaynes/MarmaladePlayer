@@ -1,3 +1,4 @@
+import {openSettingsGroup} from './lib/settings-navigation.mjs';
 import assert from 'node:assert/strict';
 import {createServer} from 'node:http';
 import {readFileSync,mkdtempSync,mkdirSync,writeFileSync,rmSync} from 'node:fs';
@@ -21,7 +22,7 @@ writeFileSync(join(importRoot,'TV Shows','Season 01','Some.Show.S01E01.mp4'),'ep
 writeFileSync(join(importRoot,'TV Shows','Season 01','Some.Show.S01E02.mp4'),'episode 2');
 const emptyRoot=mkdtempSync(join(tmpdir(),'marmalade-no-media-'));
 writeFileSync(join(emptyRoot,'readme.txt'),'not media');
-const mime={'.html':'text/html','.js':'application/javascript','.css':'text/css',
+const mime={'.html':'text/html','.js':'application/javascript','.mjs':'application/javascript','.css':'text/css',
  '.svg':'image/svg+xml','.webmanifest':'application/manifest+json'};
 const server=createServer((req,res)=>{
   const url=new URL(req.url,'http://localhost');
@@ -52,6 +53,8 @@ try{
   assert.equal(await page.locator('#mediaLibraryPanel').isVisible(),false,
     'Media library is disabled by default');
   await page.locator('#settingsBtn').click();
+  await page.locator('#settingsTabVideo').click();
+  await openSettingsGroup(page,'Library & Games');
   await page.locator('#mlVisibilityToggle').check();
   assert.equal(await page.locator('#mediaLibraryPanel').isVisible(),true);
   assert.equal(await page.locator('#mediaInfoPanel').isVisible(),true);

@@ -9,7 +9,7 @@ import {chromium} from 'playwright';
 const root=resolve(fileURLToPath(new URL('../',import.meta.url)));
 const capture=resolve(root,'test-artifacts/settings-layout');
 mkdirSync(capture,{recursive:true});
-const mime={'.html':'text/html','.js':'application/javascript','.css':'text/css',
+const mime={'.html':'text/html','.js':'application/javascript','.mjs':'application/javascript','.css':'text/css',
  '.json':'application/json','.svg':'image/svg+xml','.png':'image/png','.webp':'image/webp'};
 const server=createServer((req,res)=>{
  const name=new URL(req.url,'http://local').pathname.slice(1)||'index.html';

@@ -511,7 +511,7 @@ html[data-reduce-transparency="true"] #mediaLibraryPanel #mlSettingsPanel{backgr
 #settingsPanel .settings-display-grid .settings-row{min-width:0;min-height:29px;padding:4px 6px}
 #settingsPanel .settings-footer{justify-content:flex-start;flex-wrap:wrap}
 #settingsPanel .settings-footer small{margin-left:auto}
-#settingsPanel .settings-category-jump{display:none}
+#settingsPanel .settings-category-jump{display:flex;min-height:27px;padding:3px 6px;flex-shrink:0}
 @media(pointer:coarse){#settingsPanel .settings-group>summary{min-height:36px}#settingsPanel .settings-group-body>.settings-row{min-height:36px}}
 
 /* Compact, consistent accordion and row rhythm. */
