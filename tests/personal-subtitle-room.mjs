@@ -1,0 +1,121 @@
+import assert from 'node:assert/strict';
+import {createServer} from 'node:http';
+import {readFileSync,mkdtempSync,rmSync} from 'node:fs';
+import {tmpdir} from 'node:os';
+import {join,extname} from 'node:path';
+import {execFileSync} from 'node:child_process';
+import {chromium} from 'playwright';
+import {PeerServer} from 'peer';
+
+const WEB_PORT=38843,PEER_PORT=38844;
+const dir=mkdtempSync(join(tmpdir(),'marmalade-subtitle-e2e-'));
+const movie=join(dir,'subtitle-fixture.webm');
+execFileSync('ffmpeg',['-hide_banner','-loglevel','error','-f','lavfi','-i','testsrc2=size=640x360:rate=23.976',
+  '-f','lavfi','-i','sine=frequency=440:sample_rate=48000','-t','42','-c:v','libvpx','-deadline','realtime',
+  '-cpu-used','6','-b:v','400k','-c:a','libopus','-y',movie],{timeout:60000});
+const html=readFileSync(new URL('../index.html',import.meta.url),'utf8');
+const peerLib=readFileSync(new URL('../node_modules/peerjs/dist/peerjs.min.js',import.meta.url),'utf8');
+const shim=[
+  '(function(){const Actual=window.Peer;',
+  'window.Peer=function(idOrOptions,options){',
+  "const local={host:'127.0.0.1',port:38844,path:'/',secure:false};",
+  "return typeof idOrOptions==='string'",
+  '?new Actual(idOrOptions,{...options,...local})',
+  ':new Actual({...idOrOptions,...local});};})();'
+].join('');
+const web=createServer((req,res)=>{
+  const path=new URL(req.url,'http://127.0.0.1').pathname;
+  if(path==='/'||path==='/index.html'){
+    res.writeHead(200,{'content-type':'text/html;charset=utf-8'});
+    res.end(html);return;
+  }
+  if(!/^\/(?:[a-zA-Z0-9_-]+\/)*[a-zA-Z0-9._-]+$/.test(path)||path.includes('..')){
+    res.writeHead(403).end();return;
+  }
+  try{
+    const types={'.js':'application/javascript','.mjs':'application/javascript','.css':'text/css',
+      '.svg':'image/svg+xml','.json':'application/json','.webmanifest':'application/manifest+json','.wasm':'application/wasm'};
+    const body=readFileSync(new URL('..'+path,import.meta.url));
+    res.writeHead(200,{'content-type':types[extname(path)]||'application/octet-stream'});res.end(body);
+  }catch{res.writeHead(404).end();}
+});
+await new Promise(resolve=>web.listen(WEB_PORT,'127.0.0.1',resolve));
+const signaling=PeerServer({port:PEER_PORT,host:'127.0.0.1',path:'/'});
+const browser=await chromium.launch({headless:true,args:['--no-sandbox','--autoplay-policy=no-user-gesture-required']});
+const errors=[];
+try {
+  async function page(locale){
+    const p=await browser.newPage({locale});
+    p.on('pageerror',error=>errors.push(error.stack||String(error)));
+    await p.route('**/npm/peerjs@*/**',route=>route.fulfill({status:200,contentType:'application/javascript',body:peerLib+shim}));
+    await p.route('**/mediainfo.js@*',route=>route.fulfill({
+      status:200,contentType:'application/javascript',
+      body:'window.MediaInfo=async()=>({analyzeData:async()=>({media:{track:[]}})});'
+    }));
+    return p;
+  }
+  const host=await page('en-US');
+  await host.goto('http://127.0.0.1:'+WEB_PORT,{waitUntil:'load'});
+  await host.locator('#allowOriginalBuffer').evaluate(e=>{e.checked=false;e.dispatchEvent(new Event('change',{bubbles:true}));});
+  await host.locator('#fileInput').setInputFiles(movie);
+  await host.waitForFunction(()=>!document.querySelector('#hostActive').hidden&&!document.querySelector('#playPause').disabled,null,{timeout:24000});
+  await host.locator('#playPause').click({force:true});
+  await host.waitForFunction(()=>document.querySelector('#connectionText').textContent==='Broadcasting live',null,{timeout:24000});
+  const invite=await host.locator('#inviteLink').inputValue();
+  const fa=await page('fa-IR'),id=await page('id-ID');
+  async function joinGuest(guest){
+    await guest.goto(invite,{waitUntil:'load'});
+    await guest.locator('#guestWelcomeJoin').click();
+    await guest.waitForFunction(()=>{
+      const p=document.querySelector('#player'),s=window.MarmaladeAddonBridge?.state;
+      return !!s?.guestConn?.open&&!!p.srcObject?.getVideoTracks()?.length&&p.videoWidth>0;
+    },null,{timeout:38000});
+  }
+  await Promise.all([joinGuest(fa),joinGuest(id)]);
+  const textFor=lang=>lang==='fa'?'گفتگوی روشن شماره ':'Dialog percakapan nomor ';
+  async function addFixtureTracks(guest){
+    await guest.evaluate(data=>{
+      const player=document.querySelector('#player');
+      for(const [lang,label] of data){
+        const track=player.addTextTrack('subtitles',lang,lang);
+        track.mode='hidden';
+        for(let i=0;i<10;i++)track.addCue(new VTTCue(i*3+.5,i*3+2,label+i));
+      }
+    },[['fa',textFor('fa')],['id',textFor('id')]]);
+  }
+  await Promise.all([addFixtureTracks(fa),addFixtureTracks(id)]);
+  async function waitLanguage(guest,language){
+    await guest.waitForFunction(language=>{
+      const s=window.MarmaladeAddonBridge.state;
+      return s.subtitlesEnabled&&s.subtitleLanguage===language&&s.subtitles.length===10;
+    },language,{timeout:8500});
+  }
+  await Promise.all([waitLanguage(fa,'fa'),waitLanguage(id,'id')]);
+  assert.equal(await host.evaluate(()=>window.MarmaladeAddonBridge.state.subtitlesEnabled),false);
+  console.log('PASS separate live WebRTC guests picked Persian and Indonesian without changing host');
+
+  const stamp=seconds=>'00:00:'+String(Math.floor(seconds)).padStart(2,'0')+'.'+(seconds%1===0?'000':'500');
+  const shifted=Array.from({length:10},(_,i)=>stamp(i*3+2.5)+' --> '+stamp(i*3+4.5)+'\n'+textFor('fa')+i+'\n').join('\n');
+  await fa.locator('#subtitleFile').setInputFiles({name:'fixture.fas.vtt',mimeType:'text/vtt',buffer:Buffer.from('WEBVTT\n\n'+shifted)});
+  await fa.waitForFunction(()=>document.querySelector('#subtitleName').textContent.includes('Auto Aligned'),null,{timeout:10000});
+  const timing=await fa.evaluate(()=>window.MarmaladeAddonBridge.state.subtitles.slice(0,3).map(c=>c.start));
+  for(let i=0;i<timing.length;i++)assert.ok(Math.abs(timing[i]-(i*3+.5))<.08,'timing '+timing);
+  assert.equal(await id.evaluate(()=>window.MarmaladeAddonBridge.state.subtitleLanguage),'id');
+  console.log('PASS real guest upload was retimed from trusted same-language player cues');
+
+  await fa.locator('#hideSubtitle').evaluate(element=>element.click());
+  await fa.waitForFunction(()=>!window.MarmaladeAddonBridge.state.subtitlesEnabled);
+  await joinGuest(fa);
+  await addFixtureTracks(fa);
+  await fa.waitForFunction(()=>document.querySelector('#subtitleName').textContent==='Off');
+  assert.equal(await fa.evaluate(()=>window.MarmaladeAddonBridge.state.subtitlesEnabled),false);
+  assert.equal(await id.evaluate(()=>window.MarmaladeAddonBridge.state.subtitlesEnabled),true);
+  assert.deepEqual(errors,[]);
+  console.log('PASS explicit Off persists after rejoin and affects only that guest');
+} finally{
+  await browser.close();
+  web.close();
+  signaling._server?.close?.();
+  rmSync(dir,{recursive:true,force:true});
+}
+process.exit(0);

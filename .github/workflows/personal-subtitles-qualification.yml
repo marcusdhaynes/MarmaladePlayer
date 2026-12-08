@@ -1,0 +1,26 @@
+name: Marmaladeum personal subtitles qualification
+on:
+  push:
+    branches: ['verify/personal-smart-subtitles']
+permissions:
+  contents: read
+jobs:
+  subtitles:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 14
+    steps:
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+      - name: Test language routing, derived cut timing and fallbacks
+        run: node --test tests/subtitle-intelligence.test.mjs tests/subtitle-codec.test.cjs tests/subtitle-archive.test.cjs
+      - name: Install test browser and isolated signaling
+        run: |
+          npm install --no-save --no-package-lock playwright@1.56.1 peer@1.0.2 peerjs@1.5.4
+          npx playwright install --with-deps chromium
+          command -v ffmpeg || (sudo apt-get update && sudo apt-get install -y ffmpeg)
+      - name: Verify one real host and two independent WebRTC guests
+        run: node tests/personal-subtitle-room.mjs
