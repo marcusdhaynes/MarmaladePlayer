@@ -166,12 +166,26 @@ try{
   const jumpTargets={video:'qualitySelect',audio:'volumeIncrement',subtitles:'preferredSubtitleLanguage',party:'stabilityMode',buffering:'allowOriginalBuffer',library:'mlVisibilityToggle',games:'gamesVisibilityToggle',controls:'skipInterval',miniPlayer:'miniPlayerFadeDelay',appearance:'backgroundTheme',privacy:'rememberLastRoom',performance:'diagnosticsToggle',updates:'automaticUpdateChecks'};
   await page.waitForFunction(()=>document.querySelector('#mlVisibilityToggle')&&document.querySelector('#gamesVisibilityToggle'));
   assert.deepEqual(await page.locator('#settingsCategoryJump option').evaluateAll(options=>options.slice(1).map(o=>o.value)),Object.keys(jumpTargets));
+  assert.equal(await page.locator('#settingsCategoryJump').isVisible(),false,
+    'Compact layout retains mappings without displaying the old category dropdown');
   for(const [category,id] of Object.entries(jumpTargets)){
-    await page.locator('#settingsCategoryJump').selectOption(category);
-    await page.waitForFunction(id=>{const target=document.getElementById(id),active=document.activeElement;return active===target||(target.disabled&&active?.dataset.categoryFocus===id);},id);
-    assert.equal(await page.locator('#'+id).isVisible(),true,category+' target is visible');
-    assert.equal(await page.locator('#'+id).count(),1,category+' target remains unique');
-    console.log('PASS category navigation '+category);
+    const target=page.locator('#'+id);
+    const label=await target.evaluate(control=>{
+      const row=control.closest('.settings-row,.settings-action-row')||control;
+      const clone=row.cloneNode(true);
+      clone.querySelectorAll('select,input,svg').forEach(node=>node.remove());
+      return clone.textContent.replace(/\s+/g,' ').trim();
+    });
+    assert(label,category+' has a searchable setting label');
+    await page.locator('#settingsSearch').fill(label);
+    await page.locator('#settingsSearchResults button').filter({has:page.getByText(label,{exact:true})}).first().click();
+    await page.waitForFunction(id=>{
+      const control=document.getElementById(id),active=document.activeElement;
+      return active===control||(control.disabled&&active===control.closest('.settings-row,.settings-action-row'));
+    },id);
+    assert.equal(await target.isVisible(),true,category+' search target is visible');
+    assert.equal(await target.count(),1,category+' target remains unique');
+    console.log('PASS visible search navigation '+category);
   }
   await page.locator('#settingsSearch').fill('automatic update checks');
   await page.locator('#settingsSearchResults button').filter({hasText:'Automatic Update Checks'}).click();
