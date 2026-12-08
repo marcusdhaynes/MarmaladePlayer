@@ -2275,6 +2275,14 @@ html[data-reduce-transparency="true"] .guest-welcome-card{background:var(--surfa
   }
   let autoSubtitlePending='',autoSubtitleComplete='',pendingSubtitleRestore='';
   let subtitleReferenceCache=new WeakMap();
+  const embeddedSubtitleReferences=new Map();
+  function rememberMediaSubtitleReference(key,source,cues){
+    const lang=window.MarmaladeSubtitleIntelligence?.normalize(source.lang);
+    if(!source.reference||!lang||!key||cues.length<4||cues.length>16000)return;
+    const id=key+'\u0000'+lang;
+    embeddedSubtitleReferences.delete(id);embeddedSubtitleReferences.set(id,cues);
+    while(embeddedSubtitleReferences.size>6)embeddedSubtitleReferences.delete(embeddedSubtitleReferences.keys().next().value);
+  }
   function subtitleWorkKey(key){return key+'\u0000'+state.role+'\u0000'+subtitleLanguagePreferences().join(',');}
   function updateAutoSubtitleControl(){
     const button=document.getElementById('autoPersonalSubtitle');
@@ -2305,7 +2313,7 @@ html[data-reduce-transparency="true"] .guest-welcome-card{background:var(--surfa
       if(generation!==subtitleRestoreSequence||key!==subtitleMediaKey()||
           state.subtitlesEnabled||!window.MarmaladeEmbeddedSubtitles?.available())return;
       const embedded=window.MarmaladeEmbeddedSubtitles;
-      const tracks=(await embedded.scan()).filter(track=>track.supported).map(track=>({...track,quality:/S_TEXT/.test(track.codec||'')?85:70,
+      const tracks=(await embedded.scan()).filter(track=>track.supported).map(track=>({...track,quality:(/S_TEXT/.test(track.codec||'')?85:70)+(track.isDefault?2:0),
         forced:!!track.forced||/\bforced\b/i.test(track.name||'')}));
       if(generation!==subtitleRestoreSequence||key!==subtitleMediaKey()||state.subtitlesEnabled)return;
       const pick=ai.choose(tracks,preferences);
@@ -2322,8 +2330,8 @@ html[data-reduce-transparency="true"] .guest-welcome-card{background:var(--surfa
     const ai=window.MarmaladeSubtitleIntelligence;
     if(!ai||!source.lang||source.reference||source.automatic||key!==subtitleMediaKey())return {cues,segments:[]};
     const lang=ai.normalize(source.lang);if(!lang)return {cues,segments:[]};
-    const direct=playerSubtitleTracks().find(track=>ai.normalize(track.language)===lang&&track.cues?.length>3);
-    if(!direct)return {cues,segments:[]};
+    const direct=ai.choose(playerSubtitleTracks().filter(track=>track.cues?.length>3).map(track=>({track,language:track.language,forced:/\bforced\b/i.test(track.label||'')})),[lang])?.track;
+    if(!direct){const known=embeddedSubtitleReferences.get(key+'\u0000'+lang);return known?ai.correct(cues,known):{cues,segments:[]};}
     let cached=subtitleReferenceCache.get(direct);
     if(!cached||cached.key!==key||cached.length!==direct.cues.length){
       const reference=Array.from(direct.cues,c=>({start:c.startTime,end:c.endTime,text:c.text||''}));
@@ -2339,7 +2347,7 @@ html[data-reduce-transparency="true"] .guest-welcome-card{background:var(--surfa
     state.subtitleRestoreKey='';
     state.subtitleIdentity='';
     state.subtitleLanguage='';
-    state.subtitleManualOverride=false;autoSubtitleComplete='';pendingSubtitleRestore='';subtitleReferenceCache=new WeakMap();
+    state.subtitleManualOverride=false;autoSubtitleComplete='';pendingSubtitleRestore='';subtitleReferenceCache=new WeakMap();embeddedSubtitleReferences.clear();
     window.MarmaladeSubtitleTiming?.activate('','');
   }
   function cachedSubtitleFile(text,name){
@@ -2915,6 +2923,7 @@ html[data-reduce-transparency="true"] .guest-welcome-card{background:var(--surfa
     if(archive?.isZip(buffer)){
       const match=await archive.extract(buffer,{video:String(state.file?.name||state.remoteFileName||'')});
       file=new File([match.bytes],match.name,{type:'text/plain'});
+      if(!source.lang)source.lang=window.MarmaladeSubtitleIntelligence?.filenameLanguage(file.name)||'';
     }
     if(file.size>5*1024*1024)throw Error('Subtitle text exceeds 5 MB');
     const raw=await readSubtitleText(file,options.restored?'utf-8':options.encoding||'auto');
@@ -8147,6 +8156,7 @@ html[data-reduce-transparency="true"] .guest-welcome-card{background:var(--surfa
     const from=source.fromCache?' · Cached':source.restored?' · Restored':'';
     window.MarmaladeSubtitleTiming?.activate(key,id);
     const offset=window.MarmaladeSubtitleTiming?.get?.()||0,scale=window.MarmaladeSubtitleTiming?.getScale?.()||1;
+    rememberMediaSubtitleReference(key,source,decoded.cues);
     const alignment=offset||scale!==1?{segments:[],cues:decoded.cues}:alignPersonalSubtitle(decoded.cues,source,key);
     state.subtitles=alignment.cues;
     rememberManualSubtitle(key,source);updateAutoSubtitleControl();
@@ -8155,7 +8165,7 @@ html[data-reduce-transparency="true"] .guest-welcome-card{background:var(--surfa
     window.dispatchEvent(new Event('marmalade:subtitles-loaded'));
     window.dispatchEvent(new Event('marmalade:subtitles-changed'));
     void restoreSecondarySubtitle();
-    if(key&&!source.automatic&&!source.restored){
+    if(key&&!source.automatic){
       const record={kind:source.kind==='search'?'search':'local',name:file.name,
         containerName:original.name,entryName:file.name,
         id,url:source.url||'',lang:source.lang||'',fps:Number(source.fps)||0,encoding,handle:handle||null,

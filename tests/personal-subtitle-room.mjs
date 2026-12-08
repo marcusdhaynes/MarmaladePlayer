@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import {createServer} from 'node:http';
-import {readFileSync,mkdtempSync,rmSync} from 'node:fs';
+import {readFileSync,writeFileSync,mkdtempSync,rmSync} from 'node:fs';
 import {tmpdir} from 'node:os';
 import {join,extname} from 'node:path';
 import {execFileSync} from 'node:child_process';
@@ -11,7 +11,7 @@ const WEB_PORT=38843,PEER_PORT=38844;
 const dir=mkdtempSync(join(tmpdir(),'marmalade-subtitle-e2e-'));
 const movie=join(dir,'subtitle-fixture.webm');
 execFileSync('ffmpeg',['-hide_banner','-loglevel','error','-f','lavfi','-i','testsrc2=size=640x360:rate=23.976',
-  '-f','lavfi','-i','sine=frequency=440:sample_rate=48000','-t','42','-c:v','libvpx','-deadline','realtime',
+  '-f','lavfi','-i','sine=frequency=440:sample_rate=48000','-t','75','-c:v','libvpx','-deadline','realtime',
   '-cpu-used','6','-b:v','400k','-c:a','libopus','-y',movie],{timeout:60000});
 const html=readFileSync(new URL('../index.html',import.meta.url),'utf8');
 const peerLib=readFileSync(new URL('../node_modules/peerjs/dist/peerjs.min.js',import.meta.url),'utf8');
@@ -65,7 +65,12 @@ try {
   const fa=await page('fa-IR'),id=await page('id-ID');
   async function joinGuest(guest){
     await guest.goto(invite,{waitUntil:'load'});
-    await guest.locator('#guestWelcomeJoin').click();
+    await guest.waitForFunction(()=>{
+      const button=document.querySelector('#guestWelcomeJoin'),state=window.MarmaladeAddonBridge?.state;
+      return state?.guestConn?.open||button?.getClientRects().length;
+    },null,{timeout:18000});
+    const welcome=guest.locator('#guestWelcomeJoin');
+    if(await welcome.isVisible())await welcome.click();
     await guest.waitForFunction(()=>{
       const p=document.querySelector('#player'),s=window.MarmaladeAddonBridge?.state;
       return !!s?.guestConn?.open&&!!p.srcObject?.getVideoTracks()?.length&&p.videoWidth>0;
@@ -102,9 +107,38 @@ try {
   for(let i=0;i<timing.length;i++)assert.ok(Math.abs(timing[i]-(i*3+.5))<.08,'timing '+timing);
   assert.equal(await id.evaluate(()=>window.MarmaladeAddonBridge.state.subtitleLanguage),'id');
   console.log('PASS real guest upload was retimed from trusted same-language player cues');
+  // Exercise authoritative transport and actual overlay, not only cue arrays.
+  await host.locator('#playPause').click({force:true});
+  await host.waitForFunction(()=>document.querySelector('#player').paused);
+  await host.locator('#seek').evaluate(e=>{
+    const video=document.querySelector('#player');
+    e.value=String(Math.round(7.18/video.duration*1000));
+    e.dispatchEvent(new Event('input',{bubbles:true}));
+    e.dispatchEvent(new Event('change',{bubbles:true}));
+  });
+  await fa.waitForFunction(()=>{
+    const state=window.MarmaladeAddonBridge.state;
+    const overlay=document.querySelector('#subtitleOverlay');
+    return !state.hostPlaying&&Math.abs(state.sharedTime-7.18)<.19&&
+      !overlay.hidden&&overlay.textContent.includes('گفتگوی روشن شماره 2');
+  },null,{timeout:10000});
+  console.log('PASS paused guest renders the corrected cue after authoritative host seek');
+
+  // Keep the existing ZIP parser and archive subtitle UI path intact.
+  const vttPath=join(dir,'subtitle-fixture.fas.vtt');
+  writeFileSync(vttPath,'WEBVTT\n\n'+shifted);
+  const zipPath=join(dir,'subtitle-fixture.zip');
+  execFileSync('zip',['-q','-j',zipPath,vttPath],{timeout:6000});
+  await fa.locator('#subtitleFile').setInputFiles(zipPath);
+  await fa.waitForFunction(()=>document.querySelector('#subtitleName').textContent.includes('Auto Aligned')&&
+    window.MarmaladeAddonBridge.state.subtitleLanguage==='fa'&&
+    document.querySelector('#subtitleName').textContent.includes('subtitle-fixture.fas.vtt'));
+  console.log('PASS archived VTT follows the same upload, retime and rendering path');
+
 
   await fa.locator('#hideSubtitle').evaluate(element=>element.click());
   await fa.waitForFunction(()=>!window.MarmaladeAddonBridge.state.subtitlesEnabled);
+  await host.locator('#playPause').click({force:true});
   await joinGuest(fa);
   await addFixtureTracks(fa);
   await fa.waitForFunction(()=>document.querySelector('#subtitleName').textContent==='Off');

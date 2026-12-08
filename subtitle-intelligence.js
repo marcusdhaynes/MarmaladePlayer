@@ -13,7 +13,10 @@
   }
   function names(language){
     const normalized=normalize(language),parts=normalized.split('-');
-    const script=parts.find(part=>/^[A-Z][a-z]{3}$/.test(part));
+    let script=parts.find(part=>/^[A-Z][a-z]{3}$/.test(part));
+    if(!script&&parts.slice(1).some(part=>/^(?:[A-Z]{2}|\d{3})$/.test(part))){
+      try{script=new Intl.Locale(normalized).maximize().script||'';}catch{}
+    }
     return {normalized,base:parts[0],script};
   }
   function filenameLanguage(filename){
@@ -40,7 +43,7 @@
   const prefs=({manualLanguage,accountLanguage,deviceLanguages=[],country}={})=>
     [...new Set([manualLanguage,accountLanguage,...deviceLanguages,region[String(country||'').toUpperCase()]].map(normalize).filter(Boolean))];
 
-  const comparable=cue=>String(cue?.text||'').normalize('NFKC').toLowerCase()
+  const comparable=cue=>String(cue?.text||'').slice(0,600).normalize('NFKC').toLowerCase()
     .replace(/<[^>]*>/g,' ').replace(/[^\p{L}\p{N}\p{M}]+/gu,' ').trim();
   function anchors(cues,reference){
     if(cues.length>16000||reference.length>16000)return [];
@@ -119,11 +122,63 @@
     }).sort((a,b)=>a.start-b.start);
   }
   function correct(cues,reference){
-    const segments=fit(anchors(cues,reference));
+    const points=anchors(cues,reference);
+    const coverage=cues.length>1?Math.max(0,cues.at(-1).start-cues[0].start):0;
+    const minimum=Math.min(24,Math.max(4,Math.ceil(cues.length*.25)));
+    if(points.length<minimum||points.at(-1).x-points[0].x<Math.min(1200,Math.max(8,coverage*.45)))
+      return {cues,segments:[]};
+    const segments=fit(points);
     if(!segments.length)return {cues,segments};
     const mapped=retime(cues,segments);
     if(mapped.length<cues.length*.7)return {cues,segments:[]};
     return {cues:mapped,segments};
   }
-  w.MarmaladeSubtitleIntelligence=Object.freeze({normalize,filenameLanguage,choose,prefs,anchors,fit,retime,correct});
+
+  // Language-independent envelope alignment on a timecode-valid *subtitle
+  // reference*, never bare loudness. Windows use irregular relative gaps;
+  // repetitive rhythmic patterns and non-unique matches cannot vote.
+  function envelopeAnchors(cues,reference){
+    if(cues.length<12||reference.length<12||cues.length>16000||reference.length>16000)return [];
+    const windows=list=>{
+      const times=[...new Set(list.map(c=>c.start).filter(x=>Number.isFinite(x)&&x>=0))].sort((a,b)=>a-b);
+      const result=[];
+      for(let i=0;i+5<times.length;i++){
+        const gaps=times.slice(i+1,i+6).map((v,j)=>v-times[i+j]);
+        const sum=gaps.reduce((n,d)=>n+d,0);
+        if(sum<4||sum>38||Math.min(...gaps)<.4||Math.max(...gaps)<Math.min(...gaps)*1.8)continue;
+        result.push({time:times[i+2],span:sum,shape:gaps.map(g=>g/sum)});
+      }
+      return result;
+    };
+    const known=windows(reference),source=windows(cues);
+    if(known.length<8||source.length<8||known.length>16000)return [];
+    // Bound candidate work (~4M comparisons max), but retain all potential
+    // reference signatures to detect ambiguity rather than sampling it away.
+    const enough=source.filter((_,i)=>i%Math.ceil(source.length/256)===0);
+    const projected=[];
+    for(const p of enough){
+      let best=null,second=Infinity;
+      for(const q of known){
+        const factor=q.span/p.span;if(factor<.82||factor>1.22)continue;
+        let distance=0;for(let i=0;i<5;i++)distance+=Math.abs(p.shape[i]-q.shape[i]);
+        if(!best||distance<best.distance){second=best?.distance??Infinity;best={distance,time:q.time};}
+        else second=Math.min(second,distance);
+      }
+      if(best&&best.distance<.052&&second-best.distance>.035)
+        projected.push({x:p.time,y:best.time});
+    }
+    if(projected.length<8||projected.at(-1).x-projected[0].x<45)return [];
+    return projected;
+  }
+  function correctEnvelope(cues,reference){
+    const points=envelopeAnchors(cues,reference);
+    if(points.length<8)return {cues,segments:[]};
+    const segments=fit(points);
+    if(!segments.length||segments.some(segment=>segment.count<5||segment.hi-segment.lo<19))return {cues,segments:[]};
+    // Anchor center windows exclude the edges; if the map is materially
+    // unsupported, keeping source captions beats dropping entire sections.
+    const mapped=retime(cues,segments);
+    return mapped.length>=cues.length*.85?{cues:mapped,segments}:{cues,segments:[]};
+  }
+  w.MarmaladeSubtitleIntelligence=Object.freeze({normalize,filenameLanguage,choose,prefs,anchors,fit,retime,correct,correctEnvelope});
 })();

@@ -420,6 +420,7 @@
       throw Error('Choose a local MKV/WebM file or supported media-library source');
     const id={EBML:0x1a45dfa3,SEG:0x18538067,INFO:0x1549a966,TRACKS:0x1654ae6b,CLUSTER:0x1f43b675,
       ENTRY:0xae,NUMBER:0xd7,TYPE:0x83,CODEC:0x86,NAME:0x536e,LANG:0x22b59c,IETF:0x22b59d,
+      TRACKDEFAULT:0x88,TRACKFORCED:0x55aa,
       SCALE:0x2ad7b1,TIME:0xe7,GROUP:0xa0,BLOCK:0xa1,SIMPLE:0xa3,DURATION:0x9b,
       ENCODINGS:0x6d80,TRACKSCALE:0x23314f,DEFAULTDURATION:0x23e383,PRIVATE:0x63a2};
     const levelOne=new Set([id.INFO,id.TRACKS,id.CLUSTER,0x114d9b74,0x1c53bb6b,0x1941a469,0x1043a770,0x1254c367]);
@@ -479,7 +480,7 @@
     async function parseTracks(e){
       await children(e.start,e.end,async entry=>{
         if(entry.type!==id.ENTRY)return;
-        const track={number:0,type:0,codec:'',name:'',language:'und',encoded:false,nonstandard:false,defaultDuration:0};
+        const track={number:0,type:0,codec:'',name:'',language:'und',isDefault:true,forced:false,encoded:false,nonstandard:false,defaultDuration:0};
         await children(entry.start,entry.end,async field=>{
           switch(field.type){
             case id.NUMBER:track.number=await uint(field);break;
@@ -488,6 +489,8 @@
             case id.NAME:track.name=await str(field);break;
             case id.LANG:if(!track.ietf)track.language=await str(field);break;
             case id.IETF:track.language=await str(field);track.ietf=true;break;
+            case id.TRACKDEFAULT:track.isDefault=await uint(field)===1;break;
+            case id.TRACKFORCED:track.forced=await uint(field)===1;break;
             case id.ENCODINGS:track.encoded=true;break;
             case id.TRACKSCALE:track.nonstandard=true;break;
             case id.DEFAULTDURATION:track.defaultDuration=await uint(field)/1e9;break;

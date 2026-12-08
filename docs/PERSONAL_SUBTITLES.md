@@ -27,3 +27,18 @@ qualification additionally opens one real host and two separate guest
 browser contexts, joins through isolated PeerJS/WebRTC, checks two locale
 choices and host independence, retimes an uploaded fixture against trusted
 synthetic media text cues, and checks explicit Off after a rejoin.
+
+Refinement: Matroska's forced/default subtitle flags are read from the
+[container spec](https://www.matroska.org/technical/elements.html). A
+same-language native/MKV reference selected once for the media can be reused
+by a later text upload, even if Chromium did not list the embedded track.
+Browser qualification also checks a paused authoritative host seek and the
+real archive upload path.
+
+The not-wired cue-envelope experiment and negative fixtures measure whether
+irregular timing alone might propose a cross-language match. Dialogue with
+an identical/similar envelope is not identifiable from timing alone. The
+automatic path deliberately never uses this method and will not overwrite
+unmatched dialogue. The current WebAudio analyser is optional output RMS
+normalization, not a safe speech/VAD detector; do not claim ASR or audio
+matching from it or call an external provider.

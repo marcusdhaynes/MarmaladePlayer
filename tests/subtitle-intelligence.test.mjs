@@ -10,12 +10,14 @@ const cue=(start,text)=>({start,end:start+1,text});
 test('ordered locale, region, ISO aliases, and accessibility filters',()=>{
   const tracks=[{id:'br',language:'por-BR',quality:5},{id:'pt',language:'pt',quality:20},{id:'ar',language:'ara',quality:12},
     {id:'fa',language:'per',quality:10},{id:'forced',language:'fa-IR',quality:100,forced:true},
-    {id:'hant',language:'zh-Hant',quality:5}];
+    {id:'hant',language:'zh-Hant',quality:5},{id:'hans',language:'zh-Hans',quality:80}];
   assert.equal(a.choose(tracks,a.prefs({deviceLanguages:['pt-BR','ar'],country:'IR'})).id,'br');
   assert.equal(a.choose(tracks,a.prefs({manualLanguage:'fa',deviceLanguages:['ar']})).id,'fa');
   assert.equal(a.choose(tracks,a.prefs({deviceLanguages:['xx','ar'],country:'IR'})).id,'ar');
   assert.equal(a.choose(tracks,a.prefs({deviceLanguages:['xx'],country:'IR'})).id,'fa');
-  assert.equal(a.choose(tracks,['zh-Hans']),null);
+  assert.equal(a.choose(tracks.filter(track=>track.id!=='hans'),['zh-Hans']),null);
+  assert.equal(a.choose(tracks,['zh-TW']).id,'hant');
+  assert.equal(a.choose(tracks,['zh-Hans']).id,'hans');
   assert.equal(a.filenameLanguage('movie.fas.srt'),'fa');
   assert.equal(a.filenameLanguage('movie.pt-BR.vtt'),'pt-BR');
   assert.equal(a.filenameLanguage('Do not do it.vtt'),'');
@@ -38,4 +40,31 @@ test('ambiguous or missing reference returns original cues',()=>{
   const distinct=x.map((c,i)=>cue(c.start,c.text+' '+i));
   assert.equal(a.correct(distinct,distinct.slice(0,3)).cues,distinct);
   assert.equal(a.correct(distinct,distinct.map(c=>cue(c.start*2,c.text))).cues,distinct);
+});
+
+test('cross-language cue envelope needs unique irregular patterns and a coherent reference',()=>{
+  const gaps=[1.2,2.3,5.6,4.2,3.5,1.1,7.3,2.5,1.8,3.7,6.8,4.4,1.4,2.7,3.2,5.5,1.5,6.3,2.9,3.8,5.1,1.7,4.5,6.9,2.1,3.4,1.9,6.1,4.6,7.2];
+  let position=0;
+  const source=gaps.map((gap,i)=>cue(position+=gap,'Dialogue line '+i));
+  const sameEdit=source.map((c,i)=>cue(c.start*1.04+1.2,'ترجمة مختلفة '+i));
+  const match=a.correctEnvelope(source,sameEdit);
+  assert.ok(match.segments.length);
+  const tenth=match.cues.find(c=>c.text===source[10].text);
+  assert.ok(Math.abs(tenth.start-sameEdit[10].start)<.08);
+  const repeated=source.map((c,i)=>cue(i*3.5,'Repeated musical beat '+i));
+  assert.equal(a.correctEnvelope(source,repeated).cues,source);
+  const differentCut=sameEdit.filter((_,i)=>i%3===0).map((c,i)=>cue(c.start+i*12,c.text));
+  assert.equal(a.correctEnvelope(source,differentCut).cues,source);
+  const highlyRepetitive=Array.from({length:30},(_,i)=>cue(18*Math.floor(i/5)+[0,2,5,7,10][i%5],'Sound beat '+i));
+  assert.equal(a.correctEnvelope(highlyRepetitive,highlyRepetitive).cues,highlyRepetitive);
+});
+
+test('automatic path cannot overwrite different dialogue even at identical shared rhythm',()=>{
+  let x=0;
+  const words=[2,3,5,2,6,4,2,7,4,5,1,9,6,2,3,8,3,3,5,2,8,3];
+  const source=words.map((gap,i)=>cue(x+=gap,'Independently known source line '+i));
+  const unrelated=source.map((cueValue,i)=>cue(cueValue.start+4,'Different dialogue line '+i));
+  assert.equal(a.correct(source,unrelated).cues,source);
+  // correctEnvelope is a separate opt-in research method, never supplied to
+  // the automatic path. Timing alone cannot verify dialogue identity.
 });

@@ -21,6 +21,6 @@ jobs:
         run: |
           npm install --no-save --no-package-lock playwright@1.56.1 peer@1.0.2 peerjs@1.5.4
           npx playwright install --with-deps chromium
-          command -v ffmpeg || (sudo apt-get update && sudo apt-get install -y ffmpeg)
+          (command -v ffmpeg && command -v zip) || (sudo apt-get update && sudo apt-get install -y ffmpeg zip)
       - name: Verify one real host and two independent WebRTC guests
         run: node tests/personal-subtitle-room.mjs

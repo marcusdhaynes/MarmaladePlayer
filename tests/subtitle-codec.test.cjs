@@ -255,7 +255,7 @@ test('Matroska discovery and extraction use bounded random-access library reads'
    return Buffer.concat([Buffer.from(id,'hex'),Buffer.from([128+data.length]),data]);
  };
  const join=(...parts)=>Buffer.concat(parts);
- const track=ebml('ae',join(ebml('d7',[1]),ebml('83',[17]),ebml('86',Buffer.from('S_TEXT/UTF8'))));
+ const track=ebml('ae',join(ebml('d7',[1]),ebml('83',[17]),ebml('86',Buffer.from('S_TEXT/UTF8')),ebml('88',[0]),ebml('55aa',[1])));
  const group=ebml('a0',join(ebml('a1',join(Buffer.from([0x81,0,0,0]),Buffer.from('Library text'))),ebml('9b',[7,208])));
  const mkv=join(ebml('1a45dfa3',[]),ebml('18538067',join(ebml('1654ae6b',track),ebml('1f43b675',join(ebml('e7',[3,232]),group)))));
  const controller=new AbortController(),calls=[];
@@ -265,6 +265,7 @@ test('Matroska discovery and extraction use bounded random-access library reads'
  }};
  const scan=await codec.matroskaText(source,{signal:controller.signal});
  assert.equal(scan.tracks[0].codec,'S_TEXT/UTF8');
+ assert.equal(scan.tracks[0].isDefault,false);assert.equal(scan.tracks[0].forced,true);
  const result=await codec.matroskaText(source,{trackNumber:1,signal:controller.signal});
  assert.deepEqual(codec.decode(result.raw,'library.vtt').cues,[{start:1,end:3,text:'Library text'}]);
  assert(calls.length>=2);
