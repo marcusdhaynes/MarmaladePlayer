@@ -65,7 +65,7 @@ try {
   await host.locator('#playPause').click({force:true});
   await host.waitForFunction(()=>document.querySelector('#connectionText').textContent==='Broadcasting live',null,{timeout:24000});
   const invite=await host.locator('#inviteLink').inputValue();
-  const fa=await page('fa-IR'),id=await page('id-ID');
+  const fa=await page('fa-IR'),id=await page('id-ID-u-nu-latn');
   async function joinGuest(guest){
     await guest.goto(invite,{waitUntil:'load'});
     await guest.waitForFunction(()=>{
@@ -125,7 +125,7 @@ try {
         track.mode='hidden';
         for(let i=0;i<10;i++)track.addCue(new VTTCue(i*3+.5,i*3+2,label+i));
       }
-    },[['fa',textFor('fa')],['id',textFor('id')]]);
+    },[['fa',textFor('fa')],['id-SG','Another named dialect '],['id',textFor('id')]]);
   }
   await Promise.all([addFixtureTracks(fa),addFixtureTracks(id)]);
   async function waitLanguage(guest,language){
