@@ -550,7 +550,7 @@ body.native-pip-active.floating-overlay-active .stage.pip-interactive .subtitle-
   <script src="https://cdn.jsdelivr.net/npm/peerjs@1.5.5/dist/peerjs.min.js" defer></script>
   <script src="https://unpkg.com/mediainfo.js@0.3.8" defer></script>
 
-<link rel="stylesheet" href="./settings-layout.css?v=20261203-condensed">
+<link rel="stylesheet" href="./settings-layout.css?v=20261208-layout-fix">
 <link rel="stylesheet" href="./rapid-controls.css?v=20261203-unified-party">
 <link rel="stylesheet" href="./updates-ui.css?v=20261120-u2">
 <link rel="stylesheet" href="./games.css?v=20261126-audit-v3">
@@ -7885,12 +7885,15 @@ html[data-reduce-transparency="true"] .guest-welcome-card{background:var(--surfa
   };
   window.MarmaladeAnchorPlayerPanel=panel=>{
     const box=el.stage.getBoundingClientRect();
-    panel.style.setProperty('max-height',Math.max(1,Math.min(box.height,window.visualViewport?.height||innerHeight))+'px','important');
-    panel.style.setProperty('max-width',Math.max(1,box.width)+'px','important');
+    const vp=window.visualViewport, left=vp?.offsetLeft||0,top=vp?.offsetTop||0;
+    const width=vp?.width||innerWidth,height=vp?.height||innerHeight;
+    const margin=8;
+    panel.style.setProperty('max-height',Math.max(1,Math.min(box.height,height-2*margin))+'px','important');
+    panel.style.setProperty('max-width',Math.max(1,Math.min(box.width,width-2*margin))+'px','important');
     const rect=panel.getBoundingClientRect();
     panel.style.setProperty('right','auto','important');panel.style.setProperty('bottom','auto','important');
-    panel.style.setProperty('left',(box.right-rect.width)+'px','important');
-    panel.style.setProperty('top',(box.bottom-rect.height)+'px','important');
+    panel.style.setProperty('left',Math.max(left+margin,Math.min(box.right-rect.width,left+width-margin-rect.width))+'px','important');
+    panel.style.setProperty('top',Math.max(top+margin,Math.min(box.bottom-rect.height,top+height-margin-rect.height))+'px','important');
   };
   function placeSettingsPalette() {
     if(window.MarmaladeDockPlayerPanel(el.settingsPanel))return;
@@ -10074,7 +10077,7 @@ html[data-reduce-transparency="true"] .guest-welcome-card{background:var(--surfa
 <script src="./subtitle-archive.js?v=20261112-subdl-zip-v2"></script>
 <script src="./watch-sync-subtitles.js?v=20261208-presentation-clock"></script>
 <script src="./subtitle-intelligence.js?v=2"></script>
-<script src="./settings-layout.js?v=20261208-language-v2"></script>
+<script src="./settings-layout.js?v=20261208-layout-fix"></script>
 <script src="./updates.js?v=20261203-condensed"></script>
 <script src="./subtitle-match.js?v=20261112-matching-v1"></script>
 <script src="./subtitle-search.js?v=20261208-auto-v2"></script>

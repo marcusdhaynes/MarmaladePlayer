@@ -477,6 +477,7 @@
    const title=document.createElement('summary');title.textContent=label;const content=document.createElement('div');content.className='settings-group-body';details.append(title,content);
    stack.append(details);
    for(const id of ids){const e=$(id);if(!e)continue;const row=e.closest('.settings-row,.settings-action-row')||e;if(row!==details&&stack.contains(row))content.append(row);}
+   title.addEventListener('click',()=>{if(!details.open)for(const sibling of stack.children)if(sibling!==details&&sibling.classList.contains('settings-group'))sibling.open=false;});
    details.addEventListener('toggle',()=>{if(details.open)for(const sibling of stack.children)if(sibling!==details&&sibling.classList.contains('settings-group'))sibling.open=false;reposition();});
    return content;
  }
