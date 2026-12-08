@@ -897,7 +897,7 @@ try {
   await guest.close();await host.close();
   }
   // Use the same decoder assets as the published player for original-file rooms.
-  if(scenario!=='live')execFileSync(process.execPath,['scripts/install-mkv-decoder.mjs'],{stdio:'inherit',timeout:120000});
+  if(!['live','subtitles'].includes(scenario))execFileSync(process.execPath,['scripts/install-mkv-decoder.mjs'],{stdio:'inherit',timeout:120000});
   for(const height of [720,1080].filter(h=>scenario==='all'||scenario===String(h)||(scenario==='network'&&h===720))){
     const width=height===720?1280:1920;
     const clip=join(dir,'buffer-clip-'+height+'.webm');

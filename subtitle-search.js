@@ -425,6 +425,9 @@
   // settings or competes with an explicit manual selection.
   const intelligence=window.MarmaladeSubtitleIntelligence;
   if(!intelligence)return;
+  const settingsSelect=document.getElementById('preferredSubtitleLanguage');
+  if(settingsSelect)for(const option of settingsSelect.options)if(!Array.from(lang.options).some(o=>o.value===option.value))lang.add(new Option(option.text,option.value));
+  try{const saved=localStorage.getItem(preferredLanguageKey);if(saved!==null){if(!Array.from(lang.options).some(o=>o.value===saved)&&intelligence.language(saved))lang.add(new Option(saved,saved));lang.value=saved;}}catch{}
   const deviceLanguages=()=>navigator.languages?.length?[...navigator.languages]:[navigator.language];
   const preferred=()=>{try{return localStorage.getItem(preferredLanguageKey)||'';}catch{return '';}};
   const userScope=()=>String(window.MarmaladeAccountPreferences?.owner?.()||'local');
@@ -466,7 +469,7 @@
     }
     manualLoad=false;alignedSource=null;alignReference();
   });
-  window.addEventListener('marmalade:subtitle-timing-changed',()=>{if(state.subtitleAlignedCues){state.subtitleAlignedCues=null;state.subtitleAlignmentRevision=(state.subtitleAlignmentRevision||0)+1;window.MarmaladeSubtitleRefresh?.();}});
+  window.addEventListener('marmalade:subtitle-timing-changed',()=>{alignedSource=state.subtitles;if(state.subtitleAlignedCues){state.subtitleAlignedCues=null;state.subtitleAlignmentRevision=(state.subtitleAlignmentRevision||0)+1;window.MarmaladeSubtitleRefresh?.();}});
   // The authoritative reference is a text track on this exact media, not an
   // arbitrary second downloaded file. Existing manual offsets remain additive.
   function alignReference(){
@@ -530,6 +533,7 @@
     // by the existing origin/CDN. Do not disclose the IP to a new provider.
     if(!prefs.length){try{const response=await fetch(location.href,{method:'HEAD',cache:'no-store',signal:AbortSignal.timeout(2500)});const country=(response.headers.get('cf-ipcountry')||response.headers.get('x-country-code')||'').toUpperCase();const byCountry={US:'en',GB:'en',AU:'en',CA:'en',MX:'es',ES:'es',FR:'fr',DE:'de',BR:'pt-BR',PT:'pt-PT',ID:'id',SA:'ar',YE:'ar',EG:'ar',AE:'ar',IR:'fa',TR:'tr',JP:'ja',KR:'ko',CN:'zh-CN',TW:'zh-TW',IN:'hi',RU:'ru',IT:'it',NL:'nl',PL:'pl',UA:'uk',VN:'vi',TH:'th'};prefs=intelligence.preferences('',[],[byCountry[country]]);}catch{}}
     if(!prefs.length)return;
+    prefs=prefs.slice(0,1); // saved or first device language is authoritative; never silently switch to a different language
     const options={guard};
     const native=(window.MarmaladePlayerTextTracks?.list()||[]).map(t=>({...t,source:'embedded'}));
     for(const track of intelligence.rank(native,prefs)){

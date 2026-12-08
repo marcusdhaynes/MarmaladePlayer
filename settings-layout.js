@@ -213,8 +213,12 @@
  subtitleLanguageRow.innerHTML='<span>Preferred Subtitle Language <small>Automatically select your subtitle language</small></span><select id="preferredSubtitleLanguage" aria-label="Preferred Subtitle Language"></select>';
  const subtitleLanguage=subtitleLanguageRow.querySelector('select');
  const subtitleLanguages=[['en','English'],['ar','Arabic'],['id','Indonesian'],['es','Spanish'],['fr','French'],['de','German'],['pt','Portuguese'],['it','Italian'],['ru','Russian'],['tr','Turkish'],['fa','Persian'],['hi','Hindi'],['ja','Japanese'],['ko','Korean'],['zh','Chinese'],['','All languages']];
+ // Include the full ISO 639-1 set plus common script/region variants.
+ const languageCodes='aa ab ae af ak am an ar as av ay az ba be bg bh bi bm bn bo br bs ca ce ch co cr cs cu cv cy da de dv dz ee el en eo es et eu fa ff fi fj fo fr fy ga gd gl gn gu gv ha he hi ho hr ht hu hy hz ia id ie ig ii ik io is it iu ja jv ka kg ki kj kk kl km kn ko kr ks ku kv kw ky la lb lg li ln lo lt lu lv mg mh mi mk ml mn mr ms mt my na nb nd ne ng nl nn no nr nv ny oc oj om or os pa pi pl ps pt qu rm rn ro ru rw sa sc sd se sg si sk sl sm sn so sq sr ss st su sv sw ta te tg th ti tk tl tn to tr ts tt tw ty ug uk ur uz ve vi vo wa wo xh yi yo za zh zu fil pt-BR pt-PT zh-Hans zh-Hant zh-CN zh-TW es-419 en-GB en-US sr-Latn sr-Cyrl'.split(' ');
+ const display=typeof Intl.DisplayNames==='function'?new Intl.DisplayNames([navigator.language||'en'],{type:'language',fallback:'code'}):null;
+ for(const code of languageCodes)if(!subtitleLanguages.some(([v])=>v===code)){let label=code;try{label=display?.of(code)||code;}catch{}subtitleLanguages.push([code,label]);}
  for(const [value,label] of subtitleLanguages)subtitleLanguage.add(new Option(label,value));
- try{const saved=localStorage.getItem('marmalade:preferred-subtitle-language');if(saved!==null&&subtitleLanguages.some(([value])=>value===saved))subtitleLanguage.value=saved;}catch{}
+ try{const saved=localStorage.getItem('marmalade:preferred-subtitle-language');if(saved!==null){if(saved&&!subtitleLanguages.some(([value])=>value===saved)&&window.MarmaladeSubtitleIntelligence?.language(saved)){subtitleLanguages.push([saved,saved]);subtitleLanguage.add(new Option(saved,saved));}if(subtitleLanguages.some(([value])=>value===saved))subtitleLanguage.value=saved;}}catch{}
  subtitleLanguage.addEventListener('change',()=>{
    try{localStorage.setItem('marmalade:preferred-subtitle-language',subtitleLanguage.value);}catch{}
    const searchLanguage=$('subSearchLanguage');if(searchLanguage)searchLanguage.value=subtitleLanguage.value;
@@ -378,7 +382,7 @@
    'audio-eq-preset':choices('flat','cinema','speech','music','soft','custom'),
    'audio-eq-bands':v=>{try{const a=JSON.parse(v);return Array.isArray(a)&&a.length===7&&a.every(n=>typeof n==='number'&&Number.isFinite(n)&&Math.abs(n)<=12);}catch{return false;}}
   },
-  subtitles:{'preferred-subtitle-language':choices(...subtitleLanguages.map(([value])=>value)),[subtitleStyleKey]:v=>portableSubtitleStyle(v)!==null},
+  subtitles:{'preferred-subtitle-language':v=>v===''||(typeof v==='string'&&v.length<=40&&!!window.MarmaladeSubtitleIntelligence?.language(v)),[subtitleStyleKey]:v=>portableSubtitleStyle(v)!==null},
   party:{'stability-mode':choices('fast','balanced','smooth'),'strict-sync':bool},
   buffering:{'original-file-buffer':bool,'peer-assist':bool},
   library:{'media-library:visible':bool,'media-library:auto-next':bool,'media-library:auto-posters':bool,'media-library:poster-columns':v=>numeric(1,12)(v)&&Number.isInteger(Number(v)),'media-library:list':bool},
