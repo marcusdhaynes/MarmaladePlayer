@@ -210,7 +210,7 @@
  into('reduceMotion','video','settings-toggle-row');
  const subtitleLanguageRow=document.createElement('label');
  subtitleLanguageRow.className='settings-row';
- subtitleLanguageRow.innerHTML='<span>Preferred Subtitle Language <small>Default language for subtitle searches</small></span><select id="preferredSubtitleLanguage" aria-label="Preferred Subtitle Language"></select>';
+ subtitleLanguageRow.innerHTML='<span>Preferred Subtitle Language <small>Automatically select your subtitle language</small></span><select id="preferredSubtitleLanguage" aria-label="Preferred Subtitle Language"></select>';
  const subtitleLanguage=subtitleLanguageRow.querySelector('select');
  const subtitleLanguages=[['en','English'],['ar','Arabic'],['id','Indonesian'],['es','Spanish'],['fr','French'],['de','German'],['pt','Portuguese'],['it','Italian'],['ru','Russian'],['tr','Turkish'],['fa','Persian'],['hi','Hindi'],['ja','Japanese'],['ko','Korean'],['zh','Chinese'],['','All languages']];
  for(const [value,label] of subtitleLanguages)subtitleLanguage.add(new Option(label,value));

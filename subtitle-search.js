@@ -444,7 +444,7 @@
     if(!button)return;
     if(button===el.hideSubtitle){manual();manualLoad=false;saveOff(mediaKey(),true);return;}
     if(button===el.loadSubtitle||button.classList.contains('sub-result-use')||
-       /^(?:playerTrackLoad|mkvTrackLoad|mkvLoad|vobPairLoad|vobSubLoad)$/i.test(button.id))manual();
+       /^(?:subPlayerTrackLoad|subMkvLoad|subMkvScan|subVobChoose|subVobLoad)$/i.test(button.id))manual();
   },true);
   document.addEventListener('change',event=>{
     if(event.target===el.subtitleFile)manual();
@@ -470,7 +470,7 @@
   // arbitrary second downloaded file. Existing manual offsets remain additive.
   function alignReference(){
     if(!state.subtitlesEnabled||!state.subtitles?.length||!state.subtitleLanguage||
-       /^(?:player-track:|mkv-track:)/.test(state.subtitleIdentity||'')||alignedSource===state.subtitles)return;
+       /^(?:player-track:|mkv-track:|shared-embedded:)/.test(state.subtitleIdentity||'')||alignedSource===state.subtitles)return;
     if(state.role==='guest'&&!state.localVerified&&!state.bufferedMode&&state.source!=='hosted-guest')return;
     const refs=bridge.subtitleNativeReference?.()||[];
     for(const ref of refs){
@@ -541,6 +541,8 @@
         }
       }catch{}
     }
+    const shared=await requestShared(key,prefs,guard);
+    if(shared&&guard()&&!state.subtitlesEnabled){try{await bridge.subtitleLoadShared(shared.raw,shared.language,'shared-embedded:'+shared.track,shared.format,guard);return;}catch{}}
     const name=videoFilename();if(!name||!guard()||state.subtitlesEnabled)return;
     const controller=new AbortController();searchAbort=controller;
     const timeout=setTimeout(()=>controller.abort(),16000);
@@ -552,6 +554,79 @@
       }
     }finally{clearTimeout(timeout);if(searchAbort===controller)searchAbort=null;}
   }
+  // Host extracts each embedded text track once per media; guests choose
+  // independently. Rate limits, bounded memory and ordered small chunks.
+  let hostKey='',hostScan=null,hostAbort=null,hostTracks=new Map(),hostBytes=0;
+  const lastRequest=new WeakMap(),pendingShared=new Map();
+  function resetHostCache(key){
+    if(key===hostKey)return;
+    hostAbort?.abort();hostKey=key;hostAbort=new AbortController();hostScan=null;hostTracks.clear();hostBytes=0;
+  }
+  function requestShared(key,prefs,guard){
+    const conn=state.guestConn;if(!conn?.open||!guard())return Promise.resolve(null);
+    const id=crypto.randomUUID?.()||String(Date.now())+'-'+Math.random().toString(36).slice(2);
+    return new Promise(resolve=>{
+      const finish=value=>{clearTimeout(timer);pendingShared.delete(id);resolve(value);};
+      const timer=setTimeout(()=>finish(null),12000);
+      pendingShared.set(id,{key,guard,finish,chunks:[],length:0,count:0});
+      try{conn.send({type:'subtitle-track-request',id,key,langs:prefs.slice(0,8)});}catch{finish(null);}
+    });
+  }
+  window.MarmaladeSubtitleSharing={
+    async handleRequest(conn,data,send){
+      const key=bridge.subtitleHostMedia?.(),id=data.id;
+      if(!key||key!==data.key||typeof id!=='string'||id.length>100||!Array.isArray(data.langs)||data.langs.length>8||data.langs.some(x=>typeof x!=='string'||x.length>40))return;
+      if(Date.now()-(lastRequest.get(conn)||0)<3000)return;lastRequest.set(conn,Date.now());
+      resetHostCache(key);const signal=hostAbort.signal,reply=value=>{if(!signal.aborted&&key===bridge.subtitleHostMedia()&&conn.open)send(conn,{type:'subtitle-track-response',id,key,...value});};
+      try{
+        const file=bridge.subtitleHostFile?.();
+        if(!hostScan)hostScan=(async()=>{
+          const native=(bridge.subtitleHostTextTracks?.()||[]).map((t,i)=>({index:i,track:t,language:t.language,label:t.label,source:'embedded',supported:!!t.cues?.length}));
+          const mkv=file?(await window.MarmaladeSubtitleCodec.matroskaText(file,{signal})).tracks.filter(t=>t.codec?.startsWith('S_TEXT')).map(t=>({...t,source:'embedded'})):[];
+          return [...native,...mkv];
+        })().catch(()=>[]);
+        const prefs=intelligence.preferences('',data.langs),tracks=intelligence.rank(await hostScan,prefs);
+        for(const t of tracks){
+          if(signal.aborted||key!==bridge.subtitleHostMedia())return;
+          const track=t.track?'native:'+t.index:'mkv:'+t.number;
+          let p=hostTracks.get(track);
+          if(!p){
+            if(hostTracks.size>=8||hostBytes>=8*1024*1024)break;
+            p=(async()=>{
+              const result=t.track?{raw:window.MarmaladeSubtitleCodec.snapshotTextTrack(t.track.cues),format:'vtt'}:await window.MarmaladeSubtitleCodec.matroskaText(file,{trackNumber:t.number,signal});
+              const raw=result.raw,format=result.format==='ass'?'ass':'vtt';
+              if(signal.aborted||typeof raw!=='string'||raw.length>2*1024*1024||hostBytes+raw.length>8*1024*1024||!window.MarmaladeSubtitleCodec.decode(raw,'track.'+format).cues.length)return null;
+              hostBytes+=raw.length;return {raw,language:t.language,track,format};
+            })().catch(()=>null);
+            hostTracks.set(track,p);
+          }
+          const result=await p;if(!result)continue;
+          const size=16000,total=Math.ceil(result.raw.length/size);
+          for(let i=0;i<total;i++){
+            if(signal.aborted||!conn.open||key!==bridge.subtitleHostMedia())return;
+            const until=Date.now()+3000;
+            while((conn.dataChannel?.bufferedAmount||0)>128000&&Date.now()<until&&!signal.aborted)await new Promise(r=>setTimeout(r,40));
+            if((conn.dataChannel?.bufferedAmount||0)>128000)return;
+            reply({track:result.track,language:result.language,format:result.format,index:i,total,part:result.raw.slice(i*size,(i+1)*size)});
+          }
+          return;
+        }
+      }catch{}
+      reply({empty:true});
+    },
+    handleResponse(data){
+      const p=pendingShared.get(data.id);if(!p||data.key!==p.key||!p.guard())return;
+      if(data.empty){p.finish(null);return;}
+      if(typeof data.track!=='string'||data.track.length>100||typeof data.language!=='string'||data.language.length>40||!['vtt','ass'].includes(data.format)||!Number.isInteger(data.total)||data.total<1||data.total>132||!Number.isInteger(data.index)||data.index<0||data.index>=data.total||typeof data.part!=='string'||data.part.length>16000){p.finish(null);return;}
+      if(p.total!==undefined&&(p.total!==data.total||p.track!==data.track||p.language!==data.language||p.format!==data.format)){p.finish(null);return;}
+      p.total=data.total;p.track=data.track;p.language=data.language;p.format=data.format;
+      if(p.chunks[data.index]!==undefined)return;
+      p.chunks[data.index]=data.part;p.length+=data.part.length;p.count++;
+      if(p.length>2*1024*1024){p.finish(null);return;}
+      if(p.count===p.total)p.finish({raw:p.chunks.join(''),track:p.track,language:p.language,format:p.format});
+    }
+  };
+  window.addEventListener('marmalade:media-cleared',()=>{resetHostCache('');for(const p of pendingShared.values())p.finish(null);});
   function schedule(){
     const key=mediaKey();
     if(key!==observedKey){observedKey=key;attempted='';manualKey='';manualLoad=false;alignedSource=null;invalidate();}

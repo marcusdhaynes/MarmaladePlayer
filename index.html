@@ -2259,12 +2259,14 @@ html[data-reduce-transparency="true"] .guest-welcome-card{background:var(--surfa
   }
   async function restoreSavedSubtitle(){
     const key=subtitleMediaKey();
+    try{const owner=window.MarmaladeAccountPreferences?.owner?.()||'local';if(JSON.parse(localStorage.getItem('marmalade:subtitle-off:v1:'+owner)||'{}')[key])return;}catch{}
     if(!key||state.subtitlesEnabled||state.subtitleRestoreKey===key)return;
     state.subtitleRestoreKey=key;
     const ticket=++subtitleRestoreSequence;
     let record;
     try{record=await subtitleHandleStore('get',key);}catch{return;}
     if(!record||ticket!==subtitleRestoreSequence||subtitleMediaKey()!==key)return;
+    try{const owner=window.MarmaladeAccountPreferences?.owner?.()||'local';if(JSON.parse(localStorage.getItem('marmalade:subtitle-off:v1:'+owner)||'{}')[key])return;}catch{}
     if(record.kind==='vobsub'){
       try{
         const frames=window.MarmaladeSubtitleCodec.decodeVobSub(record.privateText,record.entries);
@@ -4846,6 +4848,7 @@ html[data-reduce-transparency="true"] .guest-welcome-card{background:var(--surfa
           entry.hostPresentationReportAt=performance.now();
           if(state.hostMonitorRequested)updateHostMonitor();
         }
+        if(data.type==='subtitle-track-request')void window.MarmaladeSubtitleSharing?.handleRequest(conn,data,send);
         if(data.type==='seek-thumbnail-request')
           void window.MarmaladeSeekPreview?.handleRequest(conn,data,send);
         if(data.type==='segment-request' && state.source==='hosted' && state.peerAssistance){
@@ -6516,6 +6519,7 @@ html[data-reduce-transparency="true"] .guest-welcome-card{background:var(--surfa
             setStage('Reconnecting your video…',
               'The room is connected. Recovering the video stream.','RECONNECTING');
         }
+        if(data.type==='subtitle-track-response')window.MarmaladeSubtitleSharing?.handleResponse(data);
         if (data.type === 'seek-thumbnail-response')
           window.MarmaladeSeekPreview?.handleResponse(data);
         if (data.type === 'movie-info') window.MarmaladeInfoReceive?.(data.payload);
@@ -10004,6 +10008,10 @@ html[data-reduce-transparency="true"] .guest-welcome-card{background:var(--surfa
   }
   window.MarmaladeAddonBridge={state,media,el,ensureAudioPlayback,
     subtitleMediaKey,subtitleRestoreSequence:()=>subtitleRestoreSequence,
+    subtitleHostMedia:()=>state.role==='host'?(state.source==='file'&&state.localFingerprint?'hash:'+state.localFingerprint:state.source==='hosted'&&state.hostedUrl?'hosted:'+state.hostedUrl:''):'',
+    subtitleHostFile:embeddedSubtitleFile,
+    subtitleHostTextTracks:playerSubtitleTracks,
+    subtitleLoadShared:(raw,lang,id,format,guard)=>loadSelectedSubtitle(new File([raw],'Shared embedded captions.'+(format==='ass'?'ass':'vtt'),{type:'text/plain'}),null,{lang,id,encoding:'utf-8',guard}),
     subtitleSaved:async key=>{try{return await subtitleHandleStore('get',key);}catch{return null;}},
     subtitleNativeReference:()=>playerSubtitleTracks().map(track=>({language:track.language,cues:Array.from(track.cues||[]).map(c=>({start:c.startTime,end:c.endTime,text:String(c.text||'')}))})),
     liveCodecOrder:device=>videoCodecOrder(device?{device}:null).map(c=>c.mimeType.replace(/^video\//i,'')).filter((v,i,a)=>a.indexOf(v)===i),
