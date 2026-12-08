@@ -8,6 +8,10 @@ jobs:
   subtitles:
     runs-on: ubuntu-24.04
     timeout-minutes: 14
+    strategy:
+      fail-fast: false
+      matrix:
+        engine: [chromium, firefox]
     steps:
       - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09
         with:
@@ -20,7 +24,9 @@ jobs:
       - name: Install test browser and isolated signaling
         run: |
           npm install --no-save --no-package-lock playwright@1.56.1 peer@1.0.2 peerjs@1.5.4
-          npx playwright install --with-deps chromium
+          npx playwright install --with-deps ${{ matrix.engine }}
           (command -v ffmpeg && command -v zip) || (sudo apt-get update && sudo apt-get install -y ffmpeg zip)
       - name: Verify one real host and two independent WebRTC guests
+        env:
+          MARMALADE_E2E_BROWSER: ${{ matrix.engine }}
         run: node tests/personal-subtitle-room.mjs

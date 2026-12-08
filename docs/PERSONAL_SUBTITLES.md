@@ -42,3 +42,28 @@ automatic path deliberately never uses this method and will not overwrite
 unmatched dialogue. The current WebAudio analyser is optional output RMS
 normalization, not a safe speech/VAD detector; do not claim ASR or audio
 matching from it or call an external provider.
+
+## Opt-in provider and cross-browser qualification
+
+The additional `Auto Search Online` guest setting defaults off, is stored per
+current Somniel account scope or anonymous device, and never initiates a
+startup/provider request by itself. With a video active, after native or
+local matches fail and the already identified public IMDb identity, year and
+episode are available, it queries only the longstanding configured SubDL
+proxy with public ID, language, year, type and episode numbers. No local
+filename/title, subtitle text, raw media, user/room ID, cookies, referrer,
+or IP/geolocation field is sent. As with ordinary network requests, the
+provider necessarily sees the connection's source address. No new IP lookup
+or automatic use of a secondary provider was added.
+
+This path verifies the provider response's public ID and title/year before
+loading any result. When the existing proxy strips result identity metadata
+it safely abstains; manual search still works. Real provider auto-selection
+under that deployed proxy has not been demonstrated. Browser fixture routes
+instead check default-off/one opt-in request, safe query fields, omitted
+referrer and a known synthetic response.
+
+JVM-free Node benchmark times a cached-input, 3,200-cue mapping five times
+and logs median CPU time (about 23 ms locally before CI). A 2-second ceiling
+catches runaway work in a busy CI runner, not a mobile performance promise.
+The automatic path still never uses timing-only cross-language candidates.

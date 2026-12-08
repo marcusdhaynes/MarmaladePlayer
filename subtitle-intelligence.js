@@ -180,5 +180,24 @@
     const mapped=retime(cues,segments);
     return mapped.length>=cues.length*.85?{cues:mapped,segments}:{cues,segments:[]};
   }
-  w.MarmaladeSubtitleIntelligence=Object.freeze({normalize,filenameLanguage,choose,prefs,anchors,fit,retime,correct,correctEnvelope});
+
+  // Only explicit device/account opt-in plus already established movie
+  // information can reach the configured provider. Never send filenames,
+  // host/guest identity, room data, IP/geolocation fields, or account tokens.
+  function externalPlan(meta,preferences,{enabled=false}={}){
+    if(!enabled||!meta||!['movie','tv'].includes(meta.kind)||!/^tt\d{5,12}$/.test(String(meta.imdbId||'')))return null;
+    const title=String(meta.title||'').normalize('NFC').trim();
+    const year=Number(meta.year);
+    if(!title||title.length>120||/[\u0000-\u001f\/\\:@?#]/u.test(title)||
+        !Number.isInteger(year)||year<1880||year>2099)return null;
+    const season=Number(meta.season),episode=Number(meta.episode);
+    if(meta.kind==='tv'&&(!Number.isInteger(season)||season<1||season>999||
+        !Number.isInteger(episode)||episode<1||episode>4999))return null;
+    // SubDL's search endpoint asks for ISO short language codes.
+    const language=preferences.map(normalize).find(x=>/^[a-z]{2}(?:-|$)/.test(x))?.split('-')[0];
+    if(!language)return null;
+    return Object.freeze({id:meta.imdbId,title,year,kind:meta.kind,language,
+      season:meta.kind==='tv'?season:0,episode:meta.kind==='tv'?episode:0});
+  }
+  w.MarmaladeSubtitleIntelligence=Object.freeze({normalize,filenameLanguage,choose,prefs,anchors,fit,retime,correct,correctEnvelope,externalPlan});
 })();

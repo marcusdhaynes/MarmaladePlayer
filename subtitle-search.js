@@ -420,5 +420,59 @@
   window.addEventListener('marmalade:video-selected',refreshForSelectedVideo);
   window.addEventListener('marmalade:library-video-selected',refreshForSelectedVideo);
   window.setInterval(()=>{if(!panel.hidden){defaultFromFile();place();}},1200);
-  window.MarmaladeSubtitleFinder={parseFilename,subdlResults,defaultFromFile,findSubdl,findOpenSubtitles,fromOpenSubtitles};
+
+  async function findConfiguredAutomatic(plan,signal){
+    if(!plan||!matcher)return null;
+    const ai=window.MarmaladeSubtitleIntelligence;
+    // Known web provider; don't inherit request headers/credentials from other requests.
+    const params=matcher.searchParams({title:plan.title,year:plan.year,language:plan.language,
+      type:plan.kind,season:plan.season,episode:plan.episode});
+    params.delete('film_name');params.set('imdb_id',plan.id);
+    const target=new URL(proxyUrl);target.search=params.toString();
+    const response=await fetch(target.href,{headers:{Accept:'application/json'},credentials:'omit',
+      referrerPolicy:'no-referrer',redirect:'error',cache:'no-store',signal});
+    if(!response.ok||!response.body)return null;
+    const reader=response.body.getReader(),decoder=new TextDecoder();
+    let json='',bytes=0;
+    try{
+      for(;;){
+        const {done,value}=await reader.read();if(done)break;
+        if((bytes+=value.byteLength)>1024*1024){await reader.cancel();return null;}
+        json+=decoder.decode(value,{stream:true});
+      }
+      json+=decoder.decode();
+    }finally{reader.releaseLock();}
+    const data=JSON.parse(json);
+    // The configured proxy sometimes strips identity records. Do not silently
+    // select a subtitle if the provider cannot verify the public title/edition;
+    // existing manual search remains available for those cases.
+    const identity=matcher.selectTitle(data,plan.title,plan.year,plan.kind);
+    if(!identity||identity.index!==0)return null;
+    const year=matcher.resultYear(identity.title);
+    if(year!==plan.year)return null;
+    const knownId=identity.title?.imdb_id||identity.title?.imdbId;
+    if(!knownId||knownId!==plan.id)return null;
+    const choices=[];
+    for(const item of (Array.isArray(data.subtitles)?data.subtitles.slice(0,40):[])){
+      const files=Array.isArray(item.unpack_files)&&item.unpack_files.length?item.unpack_files.slice(0,80):[item];
+      for(const file of files){
+        const language=String(file.language||file.lang||item.language||item.lang||'');
+        const normalized=ai.normalize(language);if(!normalized||normalized.split('-')[0]!==plan.language)continue;
+        if(plan.kind==='tv'&&!matcher.matchesEpisode(file,item,plan.kind,plan.season,plan.episode))continue;
+        const name=String(file.release_name||item.release_name||file.name||'Subtitle').slice(0,180);
+        const filename=String(file.name||item.name||'').slice(0,125);
+        if(/\bforced\b/i.test(name+' '+filename))continue;
+        const compatibility=matcher.compareRelease(videoFilename(),name+' '+filename);
+        if(compatibility.editionMismatch||compatibility.sourceMismatch)continue;
+        const foundYear=matcher.releaseYear(name+' '+filename,plan.title);
+        if(plan.kind==='movie'&&foundYear&&foundYear!==plan.year)continue;
+        const url=dlUrl(file.url||item.url);if(!url)continue;
+        choices.push({source:'SubDL',name,filename,url,lang:normalized,
+          fps:Number(file.fps||item.fps)||0,quality:matcher.scoreRelease(videoFilename(),name+' '+filename)});
+      }
+    }
+    choices.sort((a,b)=>b.quality-a.quality);
+    return choices[0]||null;
+  }
+  window.MarmaladeSubtitleFinder={findConfiguredAutomatic,parseFilename,subdlResults,defaultFromFile,findSubdl,findOpenSubtitles,fromOpenSubtitles};
 })();

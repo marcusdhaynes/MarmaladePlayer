@@ -4,7 +4,7 @@ import {readFileSync,writeFileSync,mkdtempSync,rmSync} from 'node:fs';
 import {tmpdir} from 'node:os';
 import {join,extname} from 'node:path';
 import {execFileSync} from 'node:child_process';
-import {chromium} from 'playwright';
+import {chromium,firefox} from 'playwright';
 import {PeerServer} from 'peer';
 
 const WEB_PORT=38843,PEER_PORT=38844;
@@ -41,7 +41,10 @@ const web=createServer((req,res)=>{
 });
 await new Promise(resolve=>web.listen(WEB_PORT,'127.0.0.1',resolve));
 const signaling=PeerServer({port:PEER_PORT,host:'127.0.0.1',path:'/'});
-const browser=await chromium.launch({headless:true,args:['--no-sandbox','--autoplay-policy=no-user-gesture-required']});
+const engine=process.env.MARMALADE_E2E_BROWSER==='firefox'?'firefox':'chromium';
+const browser=engine==='firefox'?await firefox.launch({headless:true,firefoxUserPrefs:{
+  'media.autoplay.default':0,'media.autoplay.blocking_policy':0
+}}):await chromium.launch({headless:true,args:['--no-sandbox','--autoplay-policy=no-user-gesture-required']});
 const errors=[];
 try {
   async function page(locale){
@@ -77,6 +80,44 @@ try {
     },null,{timeout:38000});
   }
   await Promise.all([joinGuest(fa),joinGuest(id)]);
+
+  // Validate this new opt-in without sending test or private media metadata
+  // to the real service; actual browser routing assertions observe requests.
+  let providerRequests=0,providerDownload=0;
+  await fa.route('https://marmalade-subdl-proxy-somnielsynchreaua-4637.vercel.app/api/subtitles?*',route=>{
+    providerRequests++;
+    const u=new URL(route.request().url());
+    assert.equal(u.searchParams.get('imdb_id'),'tt1234567');
+    assert.equal(u.searchParams.get('languages'),'FA');
+    assert.equal(u.searchParams.get('year'),'2025');
+    assert.deepEqual([...u.searchParams.keys()].sort(),['imdb_id','languages','subs_per_page','type','unpack','year']);
+    assert.equal(route.request().headers()['referer'],undefined);
+    return route.fulfill({json:{results:[{name:'Synthetic Fixture',year:2025,type:'movie',imdb_id:'tt1234567'}],
+      subtitles:[{name:'Synthetic.Fixture.2025.fas.vtt',language:'fa',url:'/subtitle/synthetic-test.vtt'}]},
+      headers:{'access-control-allow-origin':'*'}});
+  });
+  await fa.route('https://dl.subdl.com/subtitle/synthetic-test.vtt',route=>{
+    providerDownload++;
+    assert.equal(route.request().headers()['referer'],undefined);
+    return route.fulfill({contentType:'text/vtt',headers:{'access-control-allow-origin':'*'},
+      body:'WEBVTT\n\n00:00:00.100 --> 00:00:08.000\nProvider synthetic caption\n'});
+  });
+  await fa.evaluate(()=>{
+    window.MarmaladeInfoShare=()=>({imdbId:'tt1234567',title:'Synthetic Fixture',kind:'movie',year:'2025',
+      localFile:'/private/marmalade-movie.mkv',accountId:'not-for-transmission'});
+    window.dispatchEvent(new Event('marmalade:movie-artwork'));
+  });
+  await fa.waitForTimeout(350);
+  assert.equal(providerRequests,0);
+  assert.equal(providerDownload,0);
+  await fa.locator('#onlinePersonalSubtitle').evaluate(el=>el.click());
+  await fa.waitForFunction(()=>window.MarmaladeAddonBridge.state.subtitles[0]?.text==='Provider synthetic caption',null,{timeout:11000});
+  assert.equal(providerRequests,1);
+  assert.equal(providerDownload,1);
+  await fa.locator('#onlinePersonalSubtitle').evaluate(el=>el.click());
+  await fa.locator('#autoPersonalSubtitle').evaluate(el=>el.click());
+  console.log('PASS configured online fallback uses only opted-in public metadata and omits referrer');
+
   const textFor=lang=>lang==='fa'?'گفتگوی روشن شماره ':'Dialog percakapan nomor ';
   async function addFixtureTracks(guest){
     await guest.evaluate(data=>{

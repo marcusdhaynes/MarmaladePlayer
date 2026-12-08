@@ -68,3 +68,31 @@ test('automatic path cannot overwrite different dialogue even at identical share
   // correctEnvelope is a separate opt-in research method, never supplied to
   // the automatic path. Timing alone cannot verify dialogue identity.
 });
+
+test('online plan limits opted-in requests to a valid public metadata identity',()=>{
+  const media={title:'Synthetic Fixture',kind:'movie',year:'2025',imdbId:'tt1234567',
+    localPath:'/private/video.mkv',lan:'10.1.1.2',accessToken:'SHOULD NEVER LEAVE DEVICE'};
+  assert.equal(a.externalPlan(media,['fa-IR']),null);
+  const plan=a.externalPlan(media,['fa-IR'],{enabled:true});
+  assert.deepEqual(JSON.parse(JSON.stringify(plan)),{id:'tt1234567',title:'Synthetic Fixture',year:2025,
+    kind:'movie',language:'fa',season:0,episode:0});
+  assert.equal(a.externalPlan({...media,imdbId:''},['fa'],{enabled:true}),null);
+  assert.equal(a.externalPlan({...media,title:'C:/private/video'},['fa'],{enabled:true}),null);
+  assert.equal(a.externalPlan({...media,kind:'tv',season:1},['fa'],{enabled:true}),null);
+  assert.equal(a.externalPlan({...media,kind:'tv',season:1,episode:4},['fa'],{enabled:true}).episode,4);
+});
+
+test('movie-length alignment stays bounded and repeated unknown cues remain unchanged',()=>{
+  const source=Array.from({length:3200},(_,i)=>cue(i*2.6,'Verified unique dialogue '+i));
+  const ref=source.map(c=>cue(c.start*1.04+1,c.text));
+  const times=[];
+  for(let i=0;i<5;i++){
+    const start=performance.now(),result=a.correct(source,ref);
+    times.push(performance.now()-start);
+    assert.ok(result.segments.length);
+    assert.ok(Math.abs(result.cues[3000].start-ref[3000].start)<.05);
+  }
+  times.sort((a,b)=>a-b);
+  assert.ok(times[2]<2000);
+  console.log('3200-cue alignment median ms: '+times[2].toFixed(1));
+});
