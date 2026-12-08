@@ -2251,6 +2251,7 @@ html[data-reduce-transparency="true"] .guest-welcome-card{background:var(--surfa
     state.subtitleRestoreKey='';
     state.subtitleIdentity='';
     state.subtitleLanguage='';
+    state.subtitleAlignedCues=null;state.subtitleAlignmentRevision=(state.subtitleAlignmentRevision||0)+1;
     window.MarmaladeSubtitleTiming?.activate('','');
   }
   function cachedSubtitleFile(text,name){
@@ -2908,7 +2909,7 @@ html[data-reduce-transparency="true"] .guest-welcome-card{background:var(--surfa
     // Cues are ordered: logarithmic lookup instead of scanning thousands of cues
     // on every displayed frame. End is exclusive to avoid adjacent overlap.
     drawPgsSubtitle(window.MarmaladeSubtitleCodec?.pgsFrameAt(state.pgsFrames,subtitleTime));
-    const primaryCues=window.MarmaladeSubtitleCodec?.activeCues(state.subtitles,subtitleTime)||[];
+    const primaryCues=window.MarmaladeSubtitleCodec?.activeCues(state.subtitleAlignedCues||state.subtitles,subtitleTime)||[];
     const active=primaryCues.map(c=>c.text).join('\n');
     // A sample cue can be inspected live while the editor is open—even when
     // playback is paused or seeking outside subtitle dialogue.
@@ -7972,7 +7973,7 @@ html[data-reduce-transparency="true"] .guest-welcome-card{background:var(--surfa
     }catch(error){if(error?.name!=='AbortError')el.subtitleFile.click();}
   });
   el.hideSubtitle.addEventListener('click',()=>{
-    state.subtitlesEnabled=false;
+    ++subtitleRestoreSequence;state.subtitlesEnabled=false;
     state.subtitlePreviewSuppressed=true;
     updateSubtitles();el.subtitleName.textContent='Off';
     window.dispatchEvent(new Event('marmalade:subtitles-changed'));
@@ -7992,6 +7993,8 @@ html[data-reduce-transparency="true"] .guest-welcome-card{background:var(--surfa
   }
   async function applyBitmapSubtitles(frames,name,id,source={}){
     const key=source.mediaKey||subtitleMediaKey();
+    if(source.guard&&!source.guard())throw Error('Subtitle selection changed');
+    state.subtitleAlignedCues=null;state.subtitleAlignmentRevision=(state.subtitleAlignmentRevision||0)+1;
     state.subtitles=[];state.pgsFrames=frames;state.subtitlesEnabled=true;
     state.subtitlePreviewSuppressed=true;state.subtitleIdentity=id;state.subtitleLanguage=source.lang||'';state.subtitleRestoreKey=key;
     el.subtitleName.textContent=name+' · '+frames.filter(f=>f.layers.length).length+' Bitmap Cues';
@@ -8020,10 +8023,11 @@ html[data-reduce-transparency="true"] .guest-welcome-card{background:var(--surfa
     const raw=await readSubtitleText(file,source.fromCache?'utf-8':encoding);
     const decoded=parseSubtitles(raw,file.name,source.fps);
     if(!decoded.cues.length)throw Error(decoded.error||'No Readable Subtitle Cues');
-    if(token!==subtitleRestoreSequence||key!==subtitleMediaKey())
+    if(token!==subtitleRestoreSequence||key!==subtitleMediaKey()||(source.guard&&!source.guard()))
       throw Error('Video Changed While Loading Subtitles');
     const id=source.id||subtitleId(file,source);
     state.pgsFrames=null;drawPgsSubtitle(null);
+    state.subtitleAlignedCues=null;state.subtitleAlignmentRevision=(state.subtitleAlignmentRevision||0)+1;
     state.subtitles=decoded.cues;
     state.subtitlesEnabled=true;
     state.subtitlePreviewSuppressed=false;
@@ -8067,7 +8071,8 @@ html[data-reduce-transparency="true"] .guest-welcome-card{background:var(--surfa
       index,label:String(track.label||track.language||'Text Track '+(index+1)).slice(0,120),
       language:String(track.language||'').slice(0,30)
     })),
-    async load(index){
+    async load(index,options={}){
+      if(options.guard&&!options.guard())throw Error('Subtitle selection changed');
       if(!el.stage.classList.contains('has-video'))throw Error('Load a video first');
       const track=playerSubtitleTracks()[index],key=subtitleMediaKey();
       if(!track)throw Error('Player subtitle track is no longer available');
@@ -8079,7 +8084,7 @@ html[data-reduce-transparency="true"] .guest-welcome-card{background:var(--surfa
         const label=String(track.label||track.language||'Text Track '+(index+1)).replace(/[\\/:*?"<>|\x00-\x1f]/g,' ').slice(0,100);
         const file=new File([raw],label+'.vtt',{type:'text/vtt'});
         await loadSelectedSubtitle(file,null,{mediaKey:key,lang:track.language||'',
-          id:'player-track:'+index+':'+String(track.id||'')+':'+label,encoding:'utf-8'});
+          id:'player-track:'+index+':'+String(track.id||'')+':'+label,encoding:'utf-8',...options});
         return true;
       }catch(error){
         // A previously disabled track stays hidden so asynchronous cue
@@ -8110,17 +8115,18 @@ html[data-reduce-transparency="true"] .guest-welcome-card{background:var(--surfa
       if(controller.signal.aborted||embeddedSubtitleFile()!==file)throw Error('Video changed');
       return result.tracks;
     },
-    async load(number,onProgress){
+    async load(number,onProgress,options={}){
+      if(options.guard&&!options.guard())throw Error('Subtitle selection changed');
       const file=embeddedSubtitleFile(),key=subtitleMediaKey();
       if(!file)throw Error('Select a local or Minternet library MKV/WebM video first');
       cancelEmbeddedSubtitle();const controller=new AbortController();embeddedSubtitleAbort=controller;
       const token=++subtitleRestoreSequence;
       const result=await window.MarmaladeSubtitleCodec.matroskaText(file,{trackNumber:number,signal:controller.signal,onProgress});
-      if(controller.signal.aborted||embeddedSubtitleFile()!==file||token!==subtitleRestoreSequence||key!==subtitleMediaKey())throw Error('Video or subtitle selection changed');
+      if(controller.signal.aborted||embeddedSubtitleFile()!==file||token!==subtitleRestoreSequence||key!==subtitleMediaKey()||(options.guard&&!options.guard()))throw Error('Video or subtitle selection changed');
       const label=String(result.track.name||result.track.language||'Track '+number).replace(/[\\/:*?"<>|\x00-\x1f]/g,' ').slice(0,100);
       if(result.format==='vobsub'){
         const name=label+' (VobSub)',id='mkv-track:'+number,lang=result.track.language;
-        await applyBitmapSubtitles(result.frames,name,id,{mediaKey:key,lang});
+        await applyBitmapSubtitles(result.frames,name,id,{mediaKey:key,lang,...options});
         if(key)try{
           await subtitleHandleStore('put',key,{kind:'vobsub',name,id,lang,privateText:result.track.privateText,entries:result.entries});
         }catch{notify('VobSub loaded, but could not be saved on this device.');}
@@ -8128,7 +8134,7 @@ html[data-reduce-transparency="true"] .guest-welcome-card{background:var(--surfa
       }
       const bitmap=result.format==='pgs',extension=bitmap?'.sup':result.format==='ass'?'.ass':'.vtt';
       await loadSelectedSubtitle(new File([result.raw],label+extension,{type:bitmap?'application/octet-stream':result.format==='ass'?'text/plain':'text/vtt'}),null,{
-        mediaKey:key,restoreToken:token,id:'mkv-track:'+number,lang:result.track.language,encoding:'utf-8'});
+        mediaKey:key,restoreToken:token,id:'mkv-track:'+number,lang:result.track.language,encoding:'utf-8',...options});
       return {inferred:result.inferred};
     }
   };
@@ -8171,16 +8177,17 @@ html[data-reduce-transparency="true"] .guest-welcome-card{background:var(--surfa
     catch(error){notify('Subtitle Could Not Be Loaded: '+String(error.message||error).slice(0,120));}
     el.subtitleFile.value='';
   });
-  window.MarmaladeSubtitleUseSearchResult=async item=>{
+  window.MarmaladeSubtitleUseSearchResult=async (item,options={})=>{
+    if(options.guard&&!options.guard())throw Error('Subtitle selection changed');
     const mediaKey=subtitleMediaKey(),ticket=++subtitleRestoreSequence;
     const name=/\.(srt|vtt|sub|ass|ssa|sbv|zip)$/i.test(String(item.filename||''))
       ?item.filename:/\.zip(?:$|\?)/i.test(item.url||'')?'searched.zip':'searched.srt';
     const cached=loadedSearchSubtitles.get(searchSubtitleKey(item.url,mediaKey));
     const file=cached?.file||await fetchSubtitleUrl(item.url,name);
-    if(ticket!==subtitleRestoreSequence||subtitleMediaKey()!==mediaKey)
+    if(ticket!==subtitleRestoreSequence||subtitleMediaKey()!==mediaKey||(options.guard&&!options.guard()))
       throw Error('Video Or Subtitle Selection Changed');
     return loadSelectedSubtitle(file,null,{...cached?.source,kind:'search',url:item.url,
-      name:item.name,filename:cached?.source?.filename||item.filename,lang:cached?.source?.lang||item.lang||'',fps:cached?.source?.fps||item.fps||0,mediaKey,restoreToken:ticket});
+      name:item.name,filename:cached?.source?.filename||item.filename,lang:cached?.source?.lang||item.lang||'',fps:cached?.source?.fps||item.fps||0,mediaKey,restoreToken:ticket,...options});
   };
   const nativeVideoOnlyStyle=document.createElement('style');
   nativeVideoOnlyStyle.textContent='body.native-pip-active:not(.floating-overlay-active){margin:0!important;padding:0!important;overflow:hidden!important;background:#000!important}'+
@@ -8357,12 +8364,12 @@ html[data-reduce-transparency="true"] .guest-welcome-card{background:var(--surfa
     // Local movies can use the browser's native cue scheduler, including when
     // the tab is backgrounded. Remote live streams need clock mapping.
     const local=state.role==='host'||state.localVerified||state.bufferedMode||state.source==='hosted-guest';
-    const signature=String(state.subtitlesEnabled)+'|'+state.subtitleIdentity+'|'+state.subtitles.length+'|'+String(state.subtitleOffsetSeconds||0)+'|'+String(state.subtitleTimingScale||1)+'|'+state.secondarySubtitleRevision;
+    const signature=String(state.subtitlesEnabled)+'|'+state.subtitleIdentity+'|'+state.subtitles.length+'|'+String(state.subtitleOffsetSeconds||0)+'|'+String(state.subtitleTimingScale||1)+'|'+state.secondarySubtitleRevision+'|'+(state.subtitleAlignmentRevision||0);
     if(local){
       if(nativePipLocalCues&&nativePipLocalSignature===signature)return;
       for(const cue of Array.from(nativePipTrack.cues||[]))nativePipTrack.removeCue(cue);
       nativePipCue=null;nativePipLocalCues=true;nativePipLocalSignature=signature;
-      if(state.subtitlesEnabled&&typeof VTTCue==='function')for(const cue of state.subtitles){
+      if(state.subtitlesEnabled&&typeof VTTCue==='function')for(const cue of (state.subtitleAlignedCues||state.subtitles)){
         const offset=Number(state.subtitleOffsetSeconds)||0;
         const scale=Number(state.subtitleTimingScale)||1;
         const start=Math.max(0,cue.start*scale+offset),end=cue.end*scale+offset;
@@ -9996,6 +10003,9 @@ html[data-reduce-transparency="true"] .guest-welcome-card{background:var(--surfa
     });
   }
   window.MarmaladeAddonBridge={state,media,el,ensureAudioPlayback,
+    subtitleMediaKey,subtitleRestoreSequence:()=>subtitleRestoreSequence,
+    subtitleSaved:async key=>{try{return await subtitleHandleStore('get',key);}catch{return null;}},
+    subtitleNativeReference:()=>playerSubtitleTracks().map(track=>({language:track.language,cues:Array.from(track.cues||[]).map(c=>({start:c.startTime,end:c.endTime,text:String(c.text||'')}))})),
     liveCodecOrder:device=>videoCodecOrder(device?{device}:null).map(c=>c.mimeType.replace(/^video\//i,'')).filter((v,i,a)=>a.indexOf(v)===i),
     expectedHostTime,applyVolume,showStage,badge,syncSeekablePlayback,updateBufferDisplay,recoveryCheck,stopGuestAudioRelay,updateQualityHint,holdGuestPicture,armGuestPictureRelease,resumeGuestPlayback,armGuestElements:unlockGuestOutput,showLiveDuringBuffer,seekWithoutSnapBack,
     chooseVideo:selectHostFile,chooseNativeStream,openMoviePicker,resumeHostMovie,openFriendInvitation,notify,roomLog:(reason,detail)=>noteRoomLog(reason,state.code||'',state.code||'',detail),
@@ -10047,7 +10057,8 @@ html[data-reduce-transparency="true"] .guest-welcome-card{background:var(--surfa
 <script src="./settings-layout.js?v=20261203-condensed"></script>
 <script src="./updates.js?v=20261203-condensed"></script>
 <script src="./subtitle-match.js?v=20261112-matching-v1"></script>
-<script src="./subtitle-search.js?v=20261203-corner"></script>
+<script src="./subtitle-intelligence.js?v=1"></script>
+<script src="./subtitle-search.js?v=20261208-auto"></script>
 <script src="./rapid-controls.js?v=20261203-unified-party"></script>
 <script src="./subtitle-compact.js?v=20261126-audit-v3"></script>
 <script src="./seek-preview.js?v=20261127-timeline-acceptance-v4"></script>
