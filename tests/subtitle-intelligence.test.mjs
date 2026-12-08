@@ -158,3 +158,65 @@ test('trusted mapping also retimes exact WebVTT inline markers without mutating 
   }
   assert.equal(source[0].markers[0].start,2.45);
 });
+
+test('already-aligned timestamps and marker objects stay byte-for-byte unchanged',()=>{
+  const x=Array.from({length:15},(_,i)=>({...cue(i*3+.5,'Contiguous trusted subtitle line '+i),
+    markers:[{index:6,start:i*3+.9}]}));
+  const y=x.map((c,i)=>cue(c.start+(i%2===0?.111:-.089),c.text));
+  const result=a.correct(x,y);
+  assert.equal(result.cues,x);
+  assert.equal(result.cues[6].markers,x[6].markers);
+  assert.equal(result.segments.length,0);
+});
+
+test('verified 24/25 drift with irregular anchor gaps keeps calibrated word markers',()=>{
+  const gaps=[3,4,2,6,9,2,5,4,3,7,6,2,8,4,6,11,9,3,7,4,6,7,3,5];
+  let t=.4;
+  const x=gaps.map((gap,i)=>({...cue(t+=gap,'An independently matched line '+i),markers:[{index:3,start:t+.4}]}));
+  const y=x.map((c,i)=>cue(c.start*24/25+.73+(i%4===0?.07:0),c.text));
+  const result=a.correct(x,y);
+  assert.equal(result.segments.length,1);
+  assert.ok(result.cues.every((c,i)=>Math.abs(c.start-(x[i].start*24/25+.73))<.09));
+  assert.ok(result.cues.every((c,i)=>Math.abs(c.markers[0].start-(x[i].markers[0].start*24/25+.73))<.09));
+  assert.ok(result.cues.every((c,i)=>!i||c.start>=result.cues[i-1].start));
+});
+
+test('removed-scene slivers at both cut edges never survive or become flashes',()=>{
+  const spoken=Array.from({length:14},(_,i)=>cue(i*4+2+(i>=7?12:0),'A known line from this exact movie '+i));
+  const inner=[{start:26.52,end:26.64,text:'Removed opening sliver'},
+    {start:40.8,end:42.25,text:'Removed tail crossing good dialogue'},
+    {start:27,end:44,text:'Ghost spanning the cut'}];
+  const x=[...spoken,...inner].sort((a,b)=>a.start-b.start);
+  const y=spoken.map((c,i)=>cue(c.start+(i<7?1:-11),c.text));
+  const result=a.correct(x,y);
+  assert.equal(result.segments.length,2);
+  assert.equal(result.cues.length,spoken.length);
+  assert.ok(result.cues.every((c,i)=>c.text===spoken[i].text&&Math.abs(c.start-y[i].start)<.03));
+});
+
+test('plausible held-out mismatch, sparse glue and unsorted edits preserve original cues',()=>{
+  const x=Array.from({length:35},(_,i)=>cue(i*4+2,'Known source dialogue phrase '+i));
+  const wrong=x.map((c,i)=>cue(c.start+2+(i%4===2?.44:0),c.text));
+  assert.equal(a.correct(x,wrong).cues,x);
+  const sparse=x.filter((_,i)=>i%3===0||i===34).map(c=>cue(c.start+2,c.text));
+  // Good overall span and more than a dozen persuasive matches is still
+  // insufficient when a key stretch lacks independent coverage.
+  const splitGaps=sparse.filter(c=>c.start<40||c.start>95);
+  assert.equal(a.correct(x,splitGaps).cues,x);
+  const widelySeparated=x.filter((_,i)=>i<9||i>25).map(c=>cue(c.start+2,c.text));
+  assert.equal(a.correct(x,widelySeparated).cues,x); // high ratio but a huge unobserved middle
+  const misordered=wrong.map((c,i)=>i===12?{...c,start:10,end:11}:c);
+  assert.equal(a.correct(x,misordered).cues,x);
+  const good=x.map(c=>cue(c.start+2,c.text));
+  assert.equal(a.correct(x,good.slice(1,-1)).cues,x);
+  const conflicting=good.map((c,i)=>i===10?{...c,text:good[11].text}:
+    i===11?{...c,text:good[10].text}:c);
+  assert.equal(a.correct(x,conflicting).cues,x);
+});
+
+test('evidence of a matched cue straddling a cut fails closed as one edit',()=>{
+  const x=Array.from({length:14},(_,i)=>cue(i*4+2+(i>=7?12:0),'A distinctive cue matched twice '+i));
+  x[6]={...x[6],end:45};
+  const y=x.map((c,i)=>cue(c.start+(i<7?1:-11),c.text));
+  assert.equal(a.correct(x,y).cues,x);
+});
