@@ -3,7 +3,7 @@
 'use strict';
 const aliases={eng:'en',ara:'ar',ind:'id',spa:'es',fra:'fr',fre:'fr',deu:'de',ger:'de',por:'pt',ita:'it',rus:'ru',tur:'tr',fas:'fa',per:'fa',hin:'hi',jpn:'ja',kor:'ko',zho:'zh',chi:'zh',nld:'nl',dut:'nl',ces:'cs',cze:'cs',ell:'el',gre:'el',ron:'ro',rum:'ro',pol:'pl',ukr:'uk',vie:'vi',tha:'th',heb:'he',ben:'bn',urd:'ur',msa:'ms',may:'ms',swe:'sv',nor:'no',dan:'da',fin:'fi',hun:'hu',hrv:'hr',srp:'sr',bul:'bg',slk:'sk',slo:'sk',slv:'sl',cat:'ca',tam:'ta',tel:'te',mal:'ml',mar:'mr',swa:'sw',fil:'fil',tgl:'tl',pob:'pt-BR',pbr:'pt-BR'};
 function language(value){
- let v=String(value||'').trim().replace(/_/g,'-');if(!v||/^(und|mul|zxx|auto)$/i.test(v))return '';
+ let v=String(value||'').trim().split('@')[0].split('.')[0].replace(/_/g,'-');if(!v||/^(und|mul|zxx|auto)$/i.test(v))return '';
  const parts=v.split('-');parts[0]=aliases[parts[0].toLowerCase()]||parts[0];v=parts.join('-');
  try{return Intl.getCanonicalLocales(v)[0]||'';}catch{return '';}
 }
@@ -22,32 +22,48 @@ const normalized=s=>String(s||'').normalize('NFKC').toLowerCase().replace(/[^\p{
 function unique(cues){
  const m=new Map();for(const c of cues.slice(0,15000)){const k=normalized(c.text);if(k.length<12||k.length>500||!Number.isFinite(c.start)||!Number.isFinite(c.end)||c.end<=c.start)continue;m.set(k,m.has(k)?null:c);}return m;
 }
-// Exact, unique dialogue anchors. Only correct in locally corroborated regions;
-// never stretch a cue across a scene insertion/deletion or extrapolate far.
+// Small local shifts only. Never rewrite subtitle duration, text or order.
+const MAX_SHIFT=.85;
 function align(source,reference){
  if(!Array.isArray(source)||!Array.isArray(reference)||source.length>15000||reference.length>15000)return null;
  const left=unique(source),right=unique(reference),pairs=[];
- for(const [k,c] of left){const r=right.get(k);if(c&&r&&Math.abs(r.start-c.start)<=3600)pairs.push({c,r});}
+ for(const [k,c] of left){const r=right.get(k);if(c&&r)pairs.push({c,r,delta:r.start-c.start});}
  pairs.sort((a,b)=>a.c.start-b.c.start);
  if(pairs.length<5)return null;
- const ordered=pairs.filter((p,i)=>{const before=pairs[i-1],after=pairs[i+1];return (!before||before.r.start<p.r.start)&&(!after||p.r.start<after.r.start);});
- if(ordered.length<5||ordered.length/pairs.length<.85||ordered.at(-1).c.start-ordered[0].c.start<30)return null;
- const good=(a,b)=>{if(!a||!b)return false;const x=b.c.start-a.c.start,y=b.r.start-a.r.start;return x>=.2&&x<=180&&y>0&&Math.abs(y-x)<=Math.max(1.1,x*.075);};
- const anchors=ordered.filter((p,i)=>good(ordered[i-1],p)||good(p,ordered[i+1]));
+ // A different edition or a large drift is not a micro-adjustment.
+ const near=pairs.filter(p=>Math.abs(p.delta)<=MAX_SHIFT&&Math.abs((p.r.end-p.r.start)-(p.c.end-p.c.start))<=.8);
+ if(near.length<5||near.length/pairs.length<.85)return null;
+ const good=(a,b)=>!!a&&!!b&&b.c.start>a.c.start&&b.r.start>a.r.start&&b.c.start-a.c.start<=120&&Math.abs(a.delta-b.delta)<=.35;
+ const anchors=near.filter((p,i)=>good(near[i-1],p)||good(p,near[i+1]));
  if(anchors.length<5)return null;
- const exact=new Map(anchors.map(p=>[p.c,p.r]));let cursor=0,corrected=0;
- const cues=source.map(c=>{
-  const r=exact.get(c);if(r){corrected++;return {...c,start:r.start,end:r.end};}
+ const exact=new Map(anchors.map(p=>[p.c,p.delta]));let cursor=0,corrected=0;
+ const shifts=source.map(c=>{
+  if(exact.has(c))return exact.get(c);
   while(cursor<anchors.length&&anchors[cursor].c.start<c.start)cursor++;
   const a=anchors[cursor-1],b=anchors[cursor];
-  if(!good(a,b)||c.start<a.c.end||c.end>b.c.start)return c;
-  const scale=(b.r.start-a.r.start)/(b.c.start-a.c.start);
-  const start=a.r.start+(c.start-a.c.start)*scale,end=a.r.start+(c.end-a.c.start)*scale;
-  if(start<a.r.end||end>b.r.start||end<=start)return c;
-  corrected++;return {...c,start,end};
+  if(!good(a,b)||c.start<a.c.end||c.end>b.c.start)return 0;
+  const fraction=(c.start-a.c.start)/(b.c.start-a.c.start);
+  return a.delta+(b.delta-a.delta)*fraction;
  });
- if(corrected<5)return null;
- return {cues:cues.sort((a,b)=>a.start-b.start||a.end-b.end),corrected,anchors:anchors.length,total:source.length};
+ // Do not manufacture overlap or reverse chronological order. If a group
+ // cannot move safely, leave that group in its original positions.
+ for(let i=1;i<source.length;i++){
+  const a=source[i-1],b=source[i];
+  if(b.start+shifts[i]<a.start+shifts[i-1]||
+     (b.start>=a.end&&b.start+shifts[i]<a.end+shifts[i-1])){
+   shifts[i-1]=shifts[i]=0;
+  }
+ }
+ for(let i=source.length-1;i>0;i--){
+  const a=source[i-1],b=source[i];
+  if(b.start+shifts[i]<a.start+shifts[i-1]||
+     (b.start>=a.end&&b.start+shifts[i]<a.end+shifts[i-1]))shifts[i-1]=shifts[i]=0;
+ }
+ const cues=source.map((c,i)=>{
+  const d=shifts[i];if(!Number.isFinite(d)||Math.abs(d)<.04||Math.abs(d)>MAX_SHIFT||c.start+d<0)return c;
+  corrected++;return {...c,start:c.start+d,end:c.end+d};
+ });
+ return corrected?{cues,corrected,anchors:anchors.length,total:source.length}:null;
 }
 const api={language,preferences,match,rank,align};if(typeof module==='object'&&module.exports)module.exports=api;root.MarmaladeSubtitleIntelligence=api;
 })(typeof window!=='undefined'?window:globalThis);

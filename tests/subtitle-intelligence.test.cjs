@@ -10,12 +10,16 @@ test('guests independently select highest ranked matching language',()=>{
  const tracks=[{lang:'en',source:'embedded'},{lang:'ar',source:'uploaded'},{lang:'ar',source:'embedded'},{lang:'ar',source:'embedded',label:'Forced'}];
  assert.equal(a.rank(tracks,['ar'])[0],tracks[2]);assert.equal(a.rank(tracks,['en'])[0],tracks[0]);assert.deepEqual(a.rank(tracks,['ja']),[]);
 });
-test('piecewise reference timestamps track drift and discontinuity without mutating source',()=>{
- const source=Array.from({length:12},(_,i)=>({start:i*20,end:i*20+2,text:'Distinct dialogue number '+i}));
- const ref=source.map((c,i)=>({...c,start:c.start*1.04+2+(i>=6?25:0),end:c.end*1.04+2+(i>=6?25:0)}));
+test('micro-adjustment preserves cue lengths and order and rejects major drift',()=>{
+ const source=Array.from({length:12},(_,i)=>({start:1+i*20,end:3+i*20,text:'Distinct dialogue number '+i}));
+ const ref=source.map((c,i)=>({...c,start:c.start+.15+i*.03,end:c.end+.15+i*.03}));
  const result=a.align(source,ref);
- assert.equal(result.corrected,12);assert.equal(result.cues[9].start,ref[9].start);assert.equal(source[9].start,180);
+ assert.equal(result.corrected,12);
+ for(let i=0;i<source.length;i++){assert.ok(Math.abs(result.cues[i].start-source[i].start)<=.85);assert.ok(Math.abs(result.cues[i].end-result.cues[i].start-2)<1e-9);assert.equal(result.cues[i].text,source[i].text);}
+ assert.equal(a.align(source,source.map(c=>({...c,start:c.start+25,end:c.end+25}))),null);
  assert.equal(a.align(source,ref.map(c=>({...c,text:'unrelated'}))),null);
+ assert.equal(a.language('en-US@posix'),'en-US');
+ assert.equal(a.language('pt_BR.UTF-8'),'pt-BR');
 });
 test('ambiguous repeated dialogue and reversed anchors fail closed',()=>{
  const source=Array.from({length:12},(_,i)=>({start:i*20,end:i*20+2,text:'Repeated dialogue here'}));
