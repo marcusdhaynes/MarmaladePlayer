@@ -220,3 +220,14 @@ test('evidence of a matched cue straddling a cut fails closed as one edit',()=>{
   const y=x.map((c,i)=>cue(c.start+(i<7?1:-11),c.text));
   assert.equal(a.correct(x,y).cues,x);
 });
+
+test('normal author-specific cue length difference does not look like a cut overhang',()=>{
+  const x=Array.from({length:10},(_,i)=>({...cue(i*3+2.5+(i>=5?10:0),'Verified exact author wording '+i),
+    end:i*3+4.5+(i>=5?10:0)}));
+  const y=Array.from({length:10},(_,i)=>({...cue(i*3+.5,'Verified exact author wording '+i),end:i*3+2}));
+  const result=a.correct(x,y);
+  assert.equal(result.segments.length,2);
+  assert.equal(result.cues.length,10);
+  assert.ok(result.cues.every((c,i)=>Math.abs(c.start-y[i].start)<.025));
+  assert.ok(result.cues.every(c=>Math.abs(c.end-c.start-2)<.025));
+});

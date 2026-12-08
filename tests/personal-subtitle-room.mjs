@@ -208,8 +208,8 @@ try {
   }
   await seekPaused(7.18);
   await Promise.all([seesPaused(fa,7.18,'گفتگوی روشن شماره 2'),seesPaused(id,7.18,'Dialog percakapan nomor 2')]);
-  await seekPaused(14.38);
-  await Promise.all([seesPaused(fa,14.38,null),seesPaused(id,14.38,null)]);
+  await seekPaused(14.82);
+  await Promise.all([seesPaused(fa,14.82,null),seesPaused(id,14.82,null)]);
   await seekPaused(16.22);
   await Promise.all([seesPaused(fa,16.22,'گفتگوی روشن شماره 5'),seesPaused(id,16.22,'Dialog percakapan nomor 5')]);
   // Confirm those in-memory word boundaries survived real seeks in each

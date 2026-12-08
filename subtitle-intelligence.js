@@ -214,7 +214,12 @@
       // A confirmed final cue earns only its evidenced duration, never a
       // fixed extra second into a removed scene. Its end can be slightly
       // different between subtitle sources without implying a different cut.
-      const end=Math.min(last.src.end,(last.dst.end+presentationTolerance-model.offset)/model.slope);
+      // A subtitle author may consistently hold phrases longer than the
+      // native track. Learn a small, bounded allowance from earlier matching
+      // cue durations, never from the boundary cue being tested.
+      const durationDelta=group.slice(0,-1).map(p=>(p.src.end-p.x)*model.slope-(p.dst.end-p.y));
+      const authorTail=Math.min(.65,Math.max(0,med(durationDelta)));
+      const end=Math.min(last.src.end,(last.dst.end+presentationTolerance+authorTail-model.offset)/model.slope);
       const prev=segments.at(-1);
       if(end<=last.x||(prev&&(prev.end>first.x||prev.end*prev.slope+prev.offset>project(first.x))))return [];
       segments.push({...model,lo:first.x,hi:last.x,end,count:group.length});
