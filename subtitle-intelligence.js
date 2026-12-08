@@ -47,6 +47,7 @@ function align(source,reference){
  });
  // Do not manufacture overlap or reverse chronological order. If a group
  // cannot move safely, leave that group in its original positions.
+ for(let i=0;i<source.length;i++)if(!Number.isFinite(shifts[i])||Math.abs(shifts[i])<.04||Math.abs(shifts[i])>MAX_SHIFT||source[i].start+shifts[i]<0)shifts[i]=0;
  for(let i=1;i<source.length;i++){
   const a=source[i-1],b=source[i];
   if(b.start+shifts[i]<a.start+shifts[i-1]||
@@ -59,6 +60,7 @@ function align(source,reference){
   if(b.start+shifts[i]<a.start+shifts[i-1]||
      (b.start>=a.end&&b.start+shifts[i]<a.end+shifts[i-1]))shifts[i-1]=shifts[i]=0;
  }
+ for(let i=1;i<source.length;i++){const a=source[i-1],b=source[i];if(b.start+shifts[i]<a.start+shifts[i-1]||(b.start>=a.end&&b.start+shifts[i]<a.end+shifts[i-1]))return null;}
  const cues=source.map((c,i)=>{
   const d=shifts[i];if(!Number.isFinite(d)||Math.abs(d)<.04||Math.abs(d)>MAX_SHIFT||c.start+d<0)return c;
   corrected++;return {...c,start:c.start+d,end:c.end+d};

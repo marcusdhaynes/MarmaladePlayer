@@ -430,6 +430,7 @@
   try{const saved=localStorage.getItem(preferredLanguageKey);if(saved!==null){if(!Array.from(lang.options).some(o=>o.value===saved)&&intelligence.language(saved))lang.add(new Option(saved,saved));lang.value=saved;}}catch{}
   const deviceLanguages=()=>[...(navigator.languages||[]),navigator.language,Intl.DateTimeFormat().resolvedOptions().locale];
   const preferred=()=>{try{return localStorage.getItem(preferredLanguageKey)||'';}catch{return '';}};
+  if(!preferred()){const inferred=intelligence.preferences('',deviceLanguages())[0];if(inferred){if(!Array.from(lang.options).some(o=>o.value===inferred))lang.add(new Option(inferred,inferred));lang.value=inferred;}}
   const userScope=()=>String(window.MarmaladeAccountPreferences?.owner?.()||'local');
   const offKey=()=> 'marmalade:subtitle-off:v1:'+userScope();
   function offRecords(){try{return JSON.parse(localStorage.getItem(offKey())||'{}')||{};}catch{return {};}}
@@ -452,9 +453,8 @@
   document.addEventListener('change',event=>{
     if(event.target===el.subtitleFile)manual();
     if(event.target===lang||event.target.id==='preferredSubtitleLanguage'){
-      // A preference change takes effect on the next movie; do not overwrite
-      // the currently active manually selected track.
-      invalidate();if(!state.subtitlesEnabled){attempted='';attempts=0;nextAttempt=0;manualKey='';saveOff(mediaKey(),false);schedule();}
+      invalidate();if(state.subtitleAutomatic){state.subtitlesEnabled=false;state.subtitleAutomatic=false;window.MarmaladeSubtitleRefresh?.();}
+      if(!state.subtitlesEnabled){attempted='';attempts=0;nextAttempt=0;manualKey='';saveOff(mediaKey(),false);schedule();}
     }
   },true);
   window.addEventListener('marmalade:subtitles-loaded',()=>{
@@ -537,7 +537,7 @@
     if(!prefs.length){try{const response=await fetch(location.href,{method:'HEAD',cache:'no-store',signal:AbortSignal.timeout(2500)});const country=(response.headers.get('cf-ipcountry')||response.headers.get('x-country-code')||'').toUpperCase();const byCountry={US:'en',GB:'en',AU:'en',CA:'en',MX:'es',ES:'es',FR:'fr',DE:'de',BR:'pt-BR',PT:'pt-PT',ID:'id',SA:'ar',YE:'ar',EG:'ar',AE:'ar',IR:'fa',TR:'tr',JP:'ja',KR:'ko',CN:'zh-CN',TW:'zh-TW',IN:'hi',RU:'ru',IT:'it',NL:'nl',PL:'pl',UA:'uk',VN:'vi',TH:'th'};prefs=intelligence.preferences('',[],[byCountry[country]]);}catch{}}
     if(!prefs.length)return;
     prefs=prefs.slice(0,1); // saved or first device language is authoritative; never silently switch to a different language
-    const options={guard};
+    const options={guard,automatic:true};
     const native=(window.MarmaladePlayerTextTracks?.list()||[]).map(t=>({...t,source:'embedded'}));
     for(const track of intelligence.rank(native,prefs)){
       if(!guard()||state.subtitlesEnabled)return;
