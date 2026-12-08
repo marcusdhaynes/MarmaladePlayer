@@ -96,3 +96,17 @@ test('movie-length alignment stays bounded and repeated unknown cues remain unch
   assert.ok(times[2]<2000);
   console.log('3200-cue alignment median ms: '+times[2].toFixed(1));
 });
+
+test('trusted mapping also retimes exact WebVTT inline markers without mutating original cue',()=>{
+  const source=Array.from({length:15},(_,i)=>({...cue(i*5+2,'A carefully mapped caption '+i),markers:[{index:2,start:i*5+2.45}]}));
+  const ref=source.map(c=>cue(c.start*1.04-1,c.text));
+  const result=a.correct(source,ref);
+  assert.ok(result.segments.length);
+  for(let i=0;i<source.length;i++){
+    assert.equal(result.cues[i].markers[0].index,2);
+    assert.ok(Math.abs(result.cues[i].markers[0].start-(source[i].markers[0].start*1.04-1))<.03);
+    assert.ok(result.cues[i].markers[0].start>result.cues[i].start);
+    assert.ok(result.cues[i].markers[0].start<result.cues[i].end);
+  }
+  assert.equal(source[0].markers[0].start,2.45);
+});

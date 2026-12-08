@@ -141,11 +141,14 @@ try {
   console.log('PASS separate live WebRTC guests picked Persian and Indonesian without changing host; native track superseded online fallback');
 
   const stamp=seconds=>'00:00:'+String(Math.floor(seconds)).padStart(2,'0')+'.'+(seconds%1===0?'000':'500');
-  const shifted=Array.from({length:10},(_,i)=>stamp(i*3+2.5)+' --> '+stamp(i*3+4.5)+'\n'+textFor('fa')+i+'\n').join('\n');
+  const shifted=Array.from({length:10},(_,i)=>stamp(i*3+2.5)+' --> '+stamp(i*3+4.5)+'\n'+
+    'گفتگوی <'+stamp(i*3+3)+'>روشن شماره '+i+'\n').join('\n');
   await fa.locator('#subtitleFile').setInputFiles({name:'fixture.fas.vtt',mimeType:'text/vtt',buffer:Buffer.from('WEBVTT\n\n'+shifted)});
   await fa.waitForFunction(()=>document.querySelector('#subtitleName').textContent.includes('Auto Aligned'),null,{timeout:10000});
   const timing=await fa.evaluate(()=>window.MarmaladeAddonBridge.state.subtitles.slice(0,3).map(c=>c.start));
   for(let i=0;i<timing.length;i++)assert.ok(Math.abs(timing[i]-(i*3+.5))<.08,'timing '+timing);
+  const firstWordBoundary=await fa.evaluate(()=>window.MarmaladeAddonBridge.state.subtitles[0].markers?.[0]?.start);
+  assert.ok(Math.abs(firstWordBoundary-1)<.08,'absolute word marker moved with its cue');
   assert.equal(await id.evaluate(()=>window.MarmaladeAddonBridge.state.subtitleLanguage),'id');
   console.log('PASS real guest upload was retimed from trusted same-language player cues');
   // Exercise authoritative transport and actual overlay, not only cue arrays.

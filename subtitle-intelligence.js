@@ -118,7 +118,15 @@
         return [];
       }
       const start=Math.max(0,segment.slope*cue.start+segment.offset),end=segment.slope*cue.end+segment.offset;
-      return end>start&&end-start<=Math.max(15,(cue.end-cue.start)*1.26)?[{...cue,start,end}]:[];
+      if(!(end>start&&end-start<=Math.max(15,(cue.end-cue.start)*1.26)))return [];
+      const projected={...cue,start,end};
+      // WebVTT word markers carry absolute cue-media timestamps. Moving the
+      // enclosing cue without moving them breaks the word-alignment editor.
+      if(Array.isArray(cue.markers)){
+        projected.markers=cue.markers.map(marker=>({...marker,start:segment.slope*marker.start+segment.offset}))
+          .filter(marker=>Number.isFinite(marker.start)&&marker.start>start&&marker.start<end);
+      }
+      return [projected];
     }).sort((a,b)=>a.start-b.start);
   }
   function correct(cues,reference){
