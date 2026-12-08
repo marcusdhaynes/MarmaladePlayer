@@ -1,7 +1,7 @@
 name: Marmaladeum personal subtitles qualification
 on:
   push:
-    branches: ['verify/personal-smart-subtitles']
+    branches: ['verify/personal-smart-subtitles', 'verify/personal-subtitle-locale-refinement']
 permissions:
   contents: read
 jobs:
