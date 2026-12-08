@@ -1,0 +1,18 @@
+name: Subtitle intelligence unit checks
+on:
+  pull_request:
+    branches: [main]
+  push:
+    branches: [feature/intelligent-subtitles]
+permissions:
+  contents: read
+jobs:
+  unit:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+      - run: node --check subtitle-intelligence.js && node --check subtitle-search.js
+      - run: node --test tests/subtitle-intelligence.test.cjs tests/subtitle-codec.test.cjs tests/subtitle-search-regression.cjs

@@ -466,10 +466,11 @@
     }
     manualLoad=false;alignedSource=null;alignReference();
   });
+  window.addEventListener('marmalade:subtitle-timing-changed',()=>{if(state.subtitleAlignedCues){state.subtitleAlignedCues=null;state.subtitleAlignmentRevision=(state.subtitleAlignmentRevision||0)+1;window.MarmaladeSubtitleRefresh?.();}});
   // The authoritative reference is a text track on this exact media, not an
   // arbitrary second downloaded file. Existing manual offsets remain additive.
   function alignReference(){
-    if(!state.subtitlesEnabled||!state.subtitles?.length||!state.subtitleLanguage||
+    if(!state.subtitlesEnabled||!state.subtitles?.length||!state.subtitleLanguage||Number(state.subtitleOffsetSeconds||0)!==0||Number(state.subtitleTimingScale||1)!==1||
        /^(?:player-track:|mkv-track:|shared-embedded:)/.test(state.subtitleIdentity||'')||alignedSource===state.subtitles)return;
     if(state.role==='guest'&&!state.localVerified&&!state.bufferedMode&&state.source!=='hosted-guest')return;
     const refs=bridge.subtitleNativeReference?.()||[];
@@ -524,7 +525,10 @@
     // existing IndexedDB restoration or replacing a saved selection.
     const saved=await bridge.subtitleSaved?.(key);
     if(!guard()||state.subtitlesEnabled||saved)return;
-    const prefs=intelligence.preferences(preferred(),deviceLanguages());
+    let prefs=intelligence.preferences(preferred(),deviceLanguages());
+    // If the device cannot identify a language, use a country hint supplied
+    // by the existing origin/CDN. Do not disclose the IP to a new provider.
+    if(!prefs.length){try{const response=await fetch(location.href,{method:'HEAD',cache:'no-store',signal:AbortSignal.timeout(2500)});const country=(response.headers.get('cf-ipcountry')||response.headers.get('x-country-code')||'').toUpperCase();const byCountry={US:'en',GB:'en',AU:'en',CA:'en',MX:'es',ES:'es',FR:'fr',DE:'de',BR:'pt-BR',PT:'pt-PT',ID:'id',SA:'ar',YE:'ar',EG:'ar',AE:'ar',IR:'fa',TR:'tr',JP:'ja',KR:'ko',CN:'zh-CN',TW:'zh-TW',IN:'hi',RU:'ru',IT:'it',NL:'nl',PL:'pl',UA:'uk',VN:'vi',TH:'th'};prefs=intelligence.preferences('',[],[byCountry[country]]);}catch{}}
     if(!prefs.length)return;
     const options={guard};
     const native=(window.MarmaladePlayerTextTracks?.list()||[]).map(t=>({...t,source:'embedded'}));
