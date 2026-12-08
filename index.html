@@ -2923,7 +2923,6 @@ html[data-reduce-transparency="true"] .guest-welcome-card{background:var(--surfa
     if(archive?.isZip(buffer)){
       const match=await archive.extract(buffer,{video:String(state.file?.name||state.remoteFileName||'')});
       file=new File([match.bytes],match.name,{type:'text/plain'});
-      if(!source.lang)source.lang=window.MarmaladeSubtitleIntelligence?.filenameLanguage(file.name)||'';
     }
     if(file.size>5*1024*1024)throw Error('Subtitle text exceeds 5 MB');
     const raw=await readSubtitleText(file,options.restored?'utf-8':options.encoding||'auto');
@@ -8134,6 +8133,7 @@ html[data-reduce-transparency="true"] .guest-welcome-card{background:var(--surfa
         filename:source.filename||'',video:String(state.file?.name||state.remoteFileName||el.fileName.textContent||'')
       });
       file=new File([match.bytes],match.name,{type:'text/plain'});
+      if(!source.lang)source.lang=window.MarmaladeSubtitleIntelligence?.filenameLanguage(file.name)||'';
     }else if(file.name.toLowerCase().endsWith('.zip')){
       throw Error('Subtitle ZIP is damaged or not a ZIP archive');
     }
@@ -8144,7 +8144,7 @@ html[data-reduce-transparency="true"] .guest-welcome-card{background:var(--surfa
     if(!decoded.cues.length)throw Error(decoded.error||'No Readable Subtitle Cues');
     if(token!==subtitleRestoreSequence||key!==subtitleMediaKey())
       throw Error('Video Changed While Loading Subtitles');
-    const id=source.id||subtitleId(file,source);
+    const id=source.id||(file===original||source.kind==='search'?subtitleId(original,source):subtitleId(original,source)+'|'+file.name);
     state.pgsFrames=null;drawPgsSubtitle(null);
     state.subtitles=decoded.cues;
     state.subtitlesEnabled=true;

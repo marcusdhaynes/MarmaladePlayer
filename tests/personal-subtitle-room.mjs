@@ -132,7 +132,11 @@ try {
   await fa.locator('#subtitleFile').setInputFiles(zipPath);
   await fa.waitForFunction(()=>document.querySelector('#subtitleName').textContent.includes('Auto Aligned')&&
     window.MarmaladeAddonBridge.state.subtitleLanguage==='fa'&&
-    document.querySelector('#subtitleName').textContent.includes('subtitle-fixture.fas.vtt'));
+    document.querySelector('#subtitleName').textContent.includes('subtitle-fixture.fas.vtt'),null,{timeout:9000}).catch(async error=>{
+      console.error('ZIP state:',await fa.evaluate(()=>({label:document.querySelector('#subtitleName').textContent,
+        language:window.MarmaladeAddonBridge.state.subtitleLanguage,toast:window.MarmaladeAddonBridge.el.toast.textContent})));
+      throw error;
+    });
   console.log('PASS archived VTT follows the same upload, retime and rendering path');
 
 
