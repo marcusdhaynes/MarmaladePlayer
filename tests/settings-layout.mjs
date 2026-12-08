@@ -102,8 +102,14 @@ try{
     const boxes=await page.evaluate(()=>{
       const p=document.getElementById('settingsPanel'),r=p.getBoundingClientRect();
       const vis=[...p.querySelectorAll('.settings-page')].filter(el=>!el.hidden);
-      const rows=[...vis[0].querySelectorAll('.settings-row,.settings-action-row')].filter(el=>
-        !el.hidden&&el.getClientRects().length>0&&getComputedStyle(el).display!=='none');
+      const rows=[...vis[0].querySelectorAll('.settings-row,.settings-action-row')].filter(el=>{
+        // Chromium can report positive geometry for nodes in the native
+        // content-visibility-hidden body of a closed details disclosure.
+        // Those rows are not painted and cannot overlap visible settings.
+        const collapsed=el.parentElement?.closest('details:not([open])');
+        if(collapsed&&!collapsed.querySelector(':scope > summary')?.contains(el))return false;
+        return !el.hidden&&el.getClientRects().length>0&&getComputedStyle(el).display!=='none';
+      });
       const positions=rows.filter(el=>!rows.some(other=>other!==el&&el.contains(other))).map(el=>{const q=el.getBoundingClientRect();return {id:el.id||el.querySelector('input,select,button')?.id||el.textContent.trim().slice(0,60),top:q.top,bottom:q.bottom,left:q.left,right:q.right};}).filter(r=>r.bottom>r.top&&r.right>r.left);
       return {panel:{top:r.top,left:r.left,right:r.right,bottom:r.bottom,width:r.width,height:r.height},
         viewport:{width:innerWidth,height:innerHeight},visible:vis.map(el=>el.dataset.settingsPage),
@@ -144,6 +150,17 @@ try{
     return boxes;
   }
   await layout('video');
+  // These rows occupy different native accordion groups. Probe both in
+  // their visible state instead of comparing the boxes of closed sections.
+  await openSettingsGroup(page,'Picture & Playback');
+  const picture=await layout('video','picture-open');
+  assert(picture.positions.some(r=>r.id==='mobileAspectSetting'),'Open Picture group measures aspect setting');
+  assert(!picture.positions.some(r=>r.id==='displayFPS'),'Closed Player Displays group has no measured FPS row');
+  await openSettingsGroup(page,'Player Displays');
+  const displays=await layout('video','displays-open');
+  assert(displays.positions.some(r=>r.id==='displayFPS'),'Open Player Displays group measures FPS setting');
+  assert(!displays.positions.some(r=>r.id==='mobileAspectSetting'),'Closed Picture group has no measured aspect row');
+  console.log('PASS separate native settings groups are measured while they are open');
   // Every original audit category can be reached directly without changing
   // the compact three-tab architecture or duplicating actual inputs.
   const jumpTargets={video:'qualitySelect',audio:'volumeIncrement',subtitles:'preferredSubtitleLanguage',party:'stabilityMode',buffering:'allowOriginalBuffer',library:'mlVisibilityToggle',games:'gamesVisibilityToggle',controls:'skipInterval',miniPlayer:'miniPlayerFadeDelay',appearance:'backgroundTheme',privacy:'rememberLastRoom',performance:'diagnosticsToggle',updates:'automaticUpdateChecks'};
