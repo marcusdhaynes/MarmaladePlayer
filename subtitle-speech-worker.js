@@ -22,11 +22,20 @@ async function analyse(file,duration,trackIndex,trackCount){
  const core=await createFFmpegCore({locateFile:path=>path.endsWith('.wasm')?wasm:path,
   mainScriptUrlOrBlob:new URL('./vendor/libav-wasm/ffmpeg-core/ffmpeg-core.js',self.location.href).href+'#'+btoa(JSON.stringify({wasmURL:wasm}))});
  core.FS.mkdir('/input');core.FS.mount(core.FS.filesystems.WORKERFS,{blobs:[{name:'movie',data:file}]},'/input');
- const logs=[];core.setLogger(({message})=>logs.push(message));
- core.ffprobe('-v','error','-select_streams','a','-show_entries','stream=index','-of','csv=p=0','/input/movie');
- const ret=core.ret;core.reset();
- const audioTracks=logs.map(x=>String(x).trim()).filter(x=>/^\d+$/.test(x)).length;
- if(ret!==0||!audioTracks)throw Error('No supported movie audio track');
+ // Read structured ffprobe output from the WASM filesystem, not the
+ // console logger (whose stdout chunks and line boundaries are unspecified).
+ const logs=[],probe='/audio-probe.json';
+ core.setLogger(({message})=>{if(logs.length<12)logs.push(String(message).slice(0,160));});
+ let audioTracks=0;
+ try{
+  core.ffprobe('-v','error','-select_streams','a','-show_entries','stream=index,codec_type','-of','json','-o',probe,'/input/movie');
+  const ret=core.ret;core.reset();
+  if(ret!==0)throw Error('ffprobe exit '+ret);
+  const report=JSON.parse(core.FS.readFile(probe,{encoding:'utf8'}));
+  audioTracks=Array.isArray(report.streams)?report.streams.filter(s=>Number.isInteger(s.index)&&s.codec_type==='audio').length:0;
+  if(!audioTracks)throw Error('No audio streams in probe report');
+ }catch(error){throw Error('Movie audio probe failed: '+String(error?.message||error)+' '+logs.join(' ').slice(-140));}
+ finally{try{core.FS.unlink(probe);}catch{}}
  let index=0;
  if(audioTracks!==1){
   if(trackCount!==audioTracks||!Number.isInteger(trackIndex)||trackIndex<0||trackIndex>=audioTracks)throw Error('Active movie audio track is ambiguous');

@@ -1242,7 +1242,21 @@ try {
         if(s.source!=='buffered-guest'||!s.guestConn?.open||v.videoHeight!==720||v.currentTime<min||v.paused)return false;
         for(let i=0;i<v.buffered.length;i++)if(v.buffered.start(i)<=v.currentTime&&v.buffered.end(i)-v.currentTime>=180)return true;
         return false;
-      },min,{timeout:120000});
+      },min,{timeout:120000}).catch(async error=>{
+        // Preserve the original acceptance requirements; report the state
+        // of each peer and host rate control when an actual buffer stalls.
+        const snapshots=await Promise.allSettled([sender,...guests].map(p=>p.evaluate(()=>{
+          const s=window.MarmaladeAddonBridge.state,v=document.querySelector('#player');
+          const status=window.MarmaladeRollingBuffer?.getStatus();
+          return {role:s.role,source:s.source,connected:s.guestConn?.open??null,
+            paused:v.paused,time:v.currentTime,height:v.videoHeight,hostTime:s.sharedTime,
+            buffered:Array.from({length:v.buffered.length},(_,i)=>[v.buffered.start(i),v.buffered.end(i)]),
+            buffer:status,rateLimit:s.originalFileRateLimit,
+            peers:s.role==='host'?[...s.connections.values()].map(e=>({open:e.conn?.open,bufferedFile:e.bufferedFile,slowLink:e.slowLink,fileLink:e.fileLink,liveTargetBps:e.liveTargetBps})):undefined};
+        })));
+        console.error('MULTI BUFFER TIMEOUT',JSON.stringify({minimumTime:min,snapshots}));
+        throw error;
+      });
       const joined=Date.now();
       await Promise.all(guests.map(page=>page.goto(invite)));
       await Promise.all(guests.map(page=>page.locator('#guestWelcomeJoin').click()));
