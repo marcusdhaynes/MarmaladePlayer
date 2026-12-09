@@ -48,3 +48,16 @@ test('presented frame clock uses calibrated host timestamps and never interpolat
  assert.equal(a.frameMovieTime(samples,4000,10000),null);
  assert.ok(Math.abs(a.frameMovieTime(samples,1300,10100)-20.4)<1e-9);
 });
+
+test('independent speech windows recover a verified global offset without changing duration or text',()=>{
+ let t=4,seed=3817;const rand=()=>{seed=(seed*48271)%2147483647;return seed/2147483647;};
+ const source=[];for(let i=0;i<160;i++){t+=.7+rand()*3.5;const duration=.6+rand()*1.5;source.push({start:t,end:t+duration,text:'Original caption '+i});t+=duration;}
+ const ref=source.map(c=>({start:c.start+4.2,end:c.end+4.2,text:'Translated reference'}));
+ const result=a.alignSpeech(source,ref);
+ assert.ok(result);assert.ok(Math.abs(result.offset-4.2)<.11);assert.ok(result.evidenceWindows>=4);
+ for(let i=0;i<source.length;i++){assert.equal(result.cues[i].text,source[i].text);assert.ok(Math.abs((result.cues[i].end-result.cues[i].start)-(source[i].end-source[i].start))<1e-9);}
+ assert.equal(a.alignSpeech(source,source),null,'Already synchronized cues remain unchanged');
+ assert.equal(a.alignSpeech(source,ref.map((c,i)=>({...c,start:c.start+(i>80?15:0),end:c.end+(i>80?15:0)}))),null,'Different cuts are not treated as global shifts');
+ const periodic=Array.from({length:100},(_,i)=>({start:4+i*4,end:6+i*4,text:'Caption'}));
+ assert.equal(a.alignSpeech(periodic,periodic.map(c=>({...c,start:c.start+2,end:c.end+2}))),null,'Ambiguous periodic matches fail closed');
+});
