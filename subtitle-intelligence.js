@@ -92,7 +92,7 @@ function frameMovieTime(samples,capture,offset){
 // either an actual movie's embedded caption intervals or measured speech
 // intervals, NEVER a random downloaded subtitle. Original cues stay immutable.
 // Inspired by published signal-alignment methods; no third-party code copied.
-function alignSpeech(source,reference){
+function alignSpeech(source,reference,coverage=null){
  if(!Array.isArray(source)||!Array.isArray(reference)||source.length<25||reference.length<25||source.length>15000||reference.length>15000)return null;
  const step=.1,limit=300,windowBins=400;
  const valid=c=>Number.isFinite(c.start)&&Number.isFinite(c.end)&&c.start>=0&&c.end>c.start&&c.end<43200;
@@ -113,8 +113,12 @@ function alignSpeech(source,reference){
  // reject files whose evidence is confined to a single dense dialogue scene.
  const lo=Math.floor(first/step),hi=Math.floor(last/step)-windowBins;
  const count=Math.min(10,Math.floor((hi-lo)/windowBins)+1);
- for(let i=0;i<count;i++){
-  const from=Math.round(lo+(hi-lo)*i/(count-1));let ones=0,edges=0;
+ const starts=coverage?coverage.flatMap(c=>{
+  const start=Math.max(lo,Math.ceil(c.start/step)+limit),end=Math.min(hi,Math.floor(c.end/step)-windowBins-limit);
+  return end<start?[]:[Math.round((start+end)/2)];
+ }):Array.from({length:count},(_,i)=>Math.round(lo+(hi-lo)*i/(count-1)));
+ for(const from of starts){let ones=0,edges=0;
+  if(coverage&&!coverage.some(c=>c.start<=Math.max(0,(from-limit)*step)&&c.end>=(from+windowBins+limit)*step))continue;
   for(let j=from;j<from+windowBins;j++){ones+=x[j];if(j>from&&x[j]!==x[j-1])edges++;}
   if(ones>=windowBins*.15&&ones<=windowBins*.85&&edges>=10)windows.push({from,ones});
  }

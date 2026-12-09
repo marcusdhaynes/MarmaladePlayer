@@ -39,6 +39,10 @@ async function stamp(commit){
     // Older rollback snapshots do not have the video fallback.
     if(html.includes('auto-mkv-audio.js'))try{files[path]=hash(await readFile(path));}catch(error){if(error.code!=='ENOENT')throw error;}
   }
+  // Speech analysis assets are lazy-loaded in a separate worker.
+  for(const path of ['subtitle-speech-worker.js','vendor/libav-wasm/subtitle-vad/ort.wasm.min.mjs','vendor/libav-wasm/subtitle-vad/ort-wasm-simd-threaded.mjs','vendor/libav-wasm/subtitle-vad/ort-wasm-simd-threaded.wasm','vendor/libav-wasm/subtitle-vad/silero_vad_v5.onnx']){
+    try{files[path]=hash(await readFile(path));}catch(error){if(error.code!=='ENOENT')throw error;}
+  }
   const info={commit,files:Object.fromEntries(Object.entries(files).sort(([a],[b])=>a.localeCompare(b,'en')))};
   await writeFile('build-info.json',JSON.stringify(info,null,2)+'\n');
   console.log('Stamped '+commit+' with '+Object.keys(files).length+' hashed assets');

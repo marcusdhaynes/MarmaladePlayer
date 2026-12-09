@@ -6,7 +6,7 @@ const root=resolve(import.meta.dirname,'../..');
 const dest=resolve(root,'mobile/www');
 execFileSync(process.execPath,[join(root,'scripts/install-mkv-decoder.mjs')],{stdio:'inherit'});
 const files=['index.html','favicon.svg','favicon.ico','favicon-32.png','assets/marmalade-icon.webp','assets/marmalade-transparent.png','assets/marmalade-maskable.png','assets/cosmic-02.svg','assets/apple-touch-icon.png','manifest.webmanifest','movie-info.css','movie-info.js','media-library.css','media-library.js','games.css','games.js','assets/onlyframes-official-poster.png',
-  'public-movie-info.js','subtitle-codec.js','subtitle-archive.js','settings-layout.css','settings-layout.js','rapid-controls.css','rapid-controls.js','adaptive-brightness.js','standalone-pip.js','subtitle-compact.js','seek-preview.js','subtitle-match.js','subtitle-intelligence.js','subtitle-search.js','sw.js','relay-config.json','watch-sync-subtitles.js','mkv-decoder-io.js','mkv-asyncify-worker.js','mkv-transcode-worker.js','auto-mkv-audio.js','rolling-buffer.js'];
+  'public-movie-info.js','subtitle-codec.js','subtitle-archive.js','settings-layout.css','settings-layout.js','rapid-controls.css','rapid-controls.js','adaptive-brightness.js','standalone-pip.js','subtitle-compact.js','seek-preview.js','subtitle-match.js','subtitle-intelligence.js','subtitle-search.js','sw.js','relay-config.json','watch-sync-subtitles.js','mkv-decoder-io.js','mkv-asyncify-worker.js','mkv-transcode-worker.js','subtitle-speech-worker.js','auto-mkv-audio.js','rolling-buffer.js'];
 // Include every local script, stylesheet and image referenced by the shared HTML.
 const sourceHtml=readFileSync(join(root,'index.html'),'utf8');
 for(const match of sourceHtml.matchAll(/\b(?:src|href)=["']\.\/([^"'?#]+)(?:\?[^"']*)?["']/g)){
