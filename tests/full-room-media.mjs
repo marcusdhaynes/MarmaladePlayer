@@ -994,12 +994,15 @@ try {
           const s=window.MarmaladeAddonBridge.state;window.__warmCall=s.guestCall;window.__warmControl=s.guestConn;
           window.MarmaladeRollingBuffer.stop(true,'Injected recoverable buffered playback failure');
           if(document.querySelector('#guestPictureGuard')?.hidden!==false)throw Error('Video transition lost its retained picture');
-          const v=document.querySelector('#player');window.__lowQualityExposed=false;
+          const v=document.querySelector('#player');window.__lowQualityExposed=false;window.__standbyFrameSamples=[];
           const inspect=()=>{
             const state=window.MarmaladeAddonBridge.state,c=document.querySelector('#guestPictureGuard');
             if(state.source==='remote'&&v.videoHeight>0&&v.videoHeight<Math.min(state.sourceHeight,Number(state.requestedQuality)||1080)&&c?.hidden)
               window.__lowQualityExposed=true;
-            if(state.source==='remote')v.requestVideoFrameCallback(inspect);
+            if(state.source==='remote'){
+              if(window.__standbyFrameSamples.length<1200)window.__standbyFrameSamples.push({height:v.videoHeight,guardHidden:c?.hidden,requested:state.requestedQuality});
+              v.requestVideoFrameCallback(inspect);
+            }
           };
           v.requestVideoFrameCallback(inspect);
         });
@@ -1009,7 +1012,7 @@ try {
         },null,{timeout:10000});
         await full('automatic original-quality restoration from live standby',0);
         await viewer.waitForFunction(()=>document.querySelector('#guestPictureGuard')?.hidden===true);
-        assert.equal(await viewer.evaluate(()=>window.__lowQualityExposed),false,'Low-resolution standby must not be exposed after original-quality playback');
+        assert.equal(await viewer.evaluate(()=>window.__lowQualityExposed),false,'Low-resolution standby must not be exposed after original-quality playback: '+JSON.stringify(await viewer.evaluate(()=>window.__standbyFrameSamples.filter(f=>f.guardHidden).slice(-20))));
         console.log('PASS retained picture cleared only after qualified replacement frames',height);
         assert.equal(await viewer.evaluate(()=>{const s=window.MarmaladeAddonBridge.state;return s.guestCall===window.__warmCall&&s.guestConn===window.__warmControl;}),true);
         console.log('PASS live standby used temporarily and original-file buffering automatically restored',height);
