@@ -250,13 +250,31 @@
    const fetching=new Set();
    for(const c of hostChannels)if(c.open)fetching.add(hostLaneInfo.get(c)?.entry);
    const entries=[...(state?.connections?.values()||[])].filter(e=>e.conn?.open&&e.call&&!e.localMirror&&!fetching.has(e));
-   const rate=livePriorityBudget(entries.map(e=>e.liveTransferHealth),entries.length>0);
+   let rate=livePriorityBudget(entries.map(e=>e.liveTransferHealth),entries.length>0);
+   // Preserve the already-qualified single-receiver slow-link pacing. Its
+   // RTP and bulk lanes share one physical link even when loss reports lag.
+   // With multiple receivers this restriction belongs to the individual peer.
+   if(fetching.size===1)rate=Math.min(rate,singleGuestTransferRate([...fetching][0],bridge()?.media?.paused===false));
    if(state)state.originalFileRateLimit=rate;
    return rate;
  }
  // Pace the constrained guest only. Observed file goodput under our own
  // limiter is not an independent estimate of available link capacity.
  // An uncongested or unmeasured link must periodically be allowed to grow.
+ function singleGuestTransferRate(entry,playing,wall=Date.now()){
+   const f=entry?.fileLink;
+   if(!playing||entry?.phoneOnCopy||!entry?.slowLink||!f||wall-f.at>10000)return 32*BLOCK;
+   return Math.min(32*BLOCK,Math.round(Math.max(256000,f.linkBps*1.1-(entry.liveTargetBps||f.liveBps||0))/8));
+ }
+ function hasMultipleBulkGuests(){
+   let first;
+   for(const c of hostChannels)if(c.open){
+     const entry=hostLaneInfo.get(c)?.entry;if(!entry)continue;
+     if(first&&entry!==first)return true;
+     first=entry;
+   }
+   return false;
+ }
  function guestTransferRate(entry,playing,wall=Date.now(),mono=root?.performance?.now?.()??wall){
    const f=entry?.fileLink,h=entry?.liveTransferHealth;
    if(!playing||entry?.phoneOnCopy||!entry?.slowLink||!f||wall-f.at>10000)return 32*BLOCK;
@@ -271,7 +289,7 @@
  function peerTransferScheduler(entry){
    let schedule=peerSchedulers.get(entry);
    if(!schedule){
-     schedule=createTransferScheduler({rate:()=>guestTransferRate(entry,bridge()?.media?.paused===false),now:()=>root?.performance?.now?.()??Date.now()});
+     schedule=createTransferScheduler({rate:()=>hasMultipleBulkGuests()?guestTransferRate(entry,bridge()?.media?.paused===false):32*BLOCK,now:()=>root?.performance?.now?.()??Date.now()});
      peerSchedulers.set(entry,schedule);
    }
    return schedule;
@@ -370,7 +388,7 @@
        const offset=pos;
        pos+=count;
        const allowed=()=>authorized()&&abortId!==m.id;
-       if(!await peerTransferScheduler(entry)(payload.length,allowed,()=>{}))return false;
+       if(hasMultipleBulkGuests()&&!await peerTransferScheduler(entry)(payload.length,allowed,()=>{}))return false;
        if(!await scheduleHostPart(payload.length,allowed,()=>reply({type:'part',id:m.id,offset,bytes:payload})))return false;
      }
      reply({type:'done',id:m.id});
@@ -1446,7 +1464,7 @@
      memoryTight:memoryTight(),diskPending:s.disk?.pending||0,
      hedges:s.hedges||0,stepSwitches:s.stepSwitches||0,slowLink:s.slowLink||null,playFileMbps:s.playFileBps!=null?Math.round(s.playFileBps/1e4)/100:null,laneMbps:[s.conn,...(s.aux?.values()||[])].filter(c=>c?.open).map(c=>Math.round((s.laneRates?.get(c)||0)/1e4)/100),timeline:(s.timeline||[]).slice(-40),...transferHealth(s,root?.performance?.now?.()??Date.now())};
  }
- if(typeof module!=='undefined'&&module.exports)module.exports={memoryTight,ahead,changedWindow,goal,playable,validRange,openDiskCache,bufferStatus,createTransferScheduler,createLivePriorityBudget,guestTransferRate,createTransferWindow,waitTransferCapacity,resumeRange,interruptedRange,transferHealth,splitRange,readParallel,recordBlockGoodput,rejectChannelRequests,retryBufferDelay,preflightPlayable,rangeDeadline,rangeTimeoutError,recoverableRangeFailure,TARGET};
+ if(typeof module!=='undefined'&&module.exports)module.exports={memoryTight,ahead,changedWindow,goal,playable,validRange,openDiskCache,bufferStatus,createTransferScheduler,createLivePriorityBudget,singleGuestTransferRate,guestTransferRate,createTransferWindow,waitTransferCapacity,resumeRange,interruptedRange,transferHealth,splitRange,readParallel,recordBlockGoodput,rejectChannelRequests,retryBufferDelay,preflightPlayable,rangeDeadline,rangeTimeoutError,recoverableRangeFailure,TARGET};
  if(!root)return;
  root.MarmaladeRollingBuffer={offer,hostChannel,closeHost,observe,stop,rebind,announce,kick:()=>{if(session)kick(session);},
    mediaUrl:()=>session&&!session.closed?session.url||'':'',

@@ -2591,7 +2591,7 @@ html[data-reduce-transparency="true"] .guest-welcome-card{background:var(--surfa
         }
         if(state.role==='guest')rememberGuestPicture(now);
         // Refresh captions against presented frames, not a 500 ms polling grid.
-        window.MarmaladeSubtitleRefresh?.();
+        if(state.subtitlesEnabled||!el.subtitlePanel.hidden)window.MarmaladeSubtitleRefresh?.();
         if (!el.fpsOverlay.hidden && !media.paused && media.readyState >= 2) {
           if (!state.fpsAt) { state.fpsAt = now; state.fpsFrames = 0; }
           state.fpsFrames++;
@@ -5271,7 +5271,7 @@ html[data-reduce-transparency="true"] .guest-welcome-card{background:var(--surfa
       // Other guests, audio, and verified local playback stay untouched.
       if(height>STREAM_HEIGHT && state.source==='file' && state.broadcasting &&
          !media.paused && previous && secs>=1.4) {
-        if(fps<18){
+        if(fps<20){
           entry.goodFpsWindows=0;
           entry.lowFpsWindows=(entry.lowFpsWindows||0)+1;
           if(entry.lowFpsWindows>=2 && !entry.motionRescue){
@@ -10083,7 +10083,7 @@ html[data-reduce-transparency="true"] .guest-welcome-card{background:var(--surfa
 </script>
 <script src="./mkv-decoder-io.js?v=20261120-webview-range-audio-v2"></script>
 <script src="./auto-mkv-audio.js?v=20261204-isolated-codec-recovery"></script>
-<script src="./rolling-buffer.js?v=20261202-phone-copy"></script>
+<script src="./rolling-buffer.js?v=20261209-live-priority"></script>
 <script src="./public-movie-info.js?v=20261120-metascore-lookup-v1" defer></script>
 <script src="./movie-info.js?v=20261120-metascore-lookup-v1" defer></script>
 <script src="./media-library.js?v=20261126-audit-v5" defer></script>

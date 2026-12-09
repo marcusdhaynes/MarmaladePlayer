@@ -421,3 +421,12 @@ test('slow measured goodput alone cannot throttle every guest or trap a healthy 
  assert.equal(guestTransferRate(peer,false,10000,500),32*1024*1024);
  assert.equal(guestTransferRate(peer,true,10000,7000),32*1024*1024);
 });
+
+test('single distant receiver retains live-bridge headroom independently of delayed loss telemetry',()=>{
+ const {singleGuestTransferRate,guestTransferRate}=require('../rolling-buffer.js');
+ const entry={slowLink:true,fileLink:{at:10000,fileBps:1600000,liveBps:1800000,linkBps:3400000},liveTargetBps:1800000,liveTransferHealth:{at:500,pressure:false}};
+ assert.equal(singleGuestTransferRate(entry,true,10000),242500);
+ assert.equal(guestTransferRate(entry,true,10000,500),32*1024*1024);
+ assert.equal(singleGuestTransferRate(entry,false,10000),32*1024*1024);
+ assert.equal(singleGuestTransferRate(entry,true,21000),32*1024*1024);
+});
