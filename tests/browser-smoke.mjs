@@ -93,8 +93,14 @@ const server = createServer((req,res) => {
     res.end(readFileSync(new URL('../media-library.css', import.meta.url), 'utf8'));
   } else if (req.url?.startsWith('/sw.js')) {
     res.writeHead(200, {'content-type':'application/javascript'}); res.end('');
-  } else {
+  } else if(pathname==='/'||pathname==='/index.html') {
     res.writeHead(200, {'content-type':'text/html;charset=utf-8'});res.end(html);
+  } else {
+    // Serve all real bundled modules and styles, including new assets;
+    // never return index HTML for a JavaScript request.
+    if(!/^\/(?:[a-zA-Z0-9_-]+\/)*[a-zA-Z0-9._-]+$/.test(pathname)||pathname.includes('..')){res.writeHead(404).end();return;}
+    const extension=pathname.split('.').at(-1),types={js:'application/javascript',mjs:'application/javascript',css:'text/css',svg:'image/svg+xml',png:'image/png',webp:'image/webp',ico:'image/x-icon',json:'application/json',wasm:'application/wasm'};
+    try{const bytes=readFileSync(new URL('..'+pathname,import.meta.url));res.writeHead(200,{'content-type':types[extension]||'application/octet-stream'});res.end(bytes);}catch{res.writeHead(404).end();}
   }
 });
 await new Promise(resolve=>server.listen(port,'127.0.0.1',resolve));

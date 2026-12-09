@@ -13,7 +13,7 @@ mkdirSync(join(directory,'Season 1'));
 writeFileSync(join(directory,'Movie.mp4'),'test movie');
 writeFileSync(join(directory,'Season 1','Episode.mkv'),'test episode');
 writeFileSync(join(directory,'desktop.ini'),'not video');
-const types={'.html':'text/html','.js':'application/javascript',
+const types={'.html':'text/html','.js':'application/javascript','.mjs':'application/javascript',
   '.css':'text/css','.svg':'image/svg+xml'};
 const server=createServer((req,res)=>{
   const file=resolve(root,decodeURIComponent(new URL(req.url,'http://localhost').pathname.slice(1)||'index.html'));

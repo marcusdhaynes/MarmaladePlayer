@@ -511,7 +511,7 @@ html[data-reduce-transparency="true"] #mediaLibraryPanel #mlSettingsPanel{backgr
 #settingsPanel .settings-display-grid .settings-row{min-width:0;min-height:29px;padding:4px 6px}
 #settingsPanel .settings-footer{justify-content:flex-start;flex-wrap:wrap}
 #settingsPanel .settings-footer small{margin-left:auto}
-#settingsPanel .settings-category-jump{display:none}
+#settingsPanel .settings-category-jump{display:flex;min-height:27px;padding:3px 6px;flex-shrink:0}
 @media(pointer:coarse){#settingsPanel .settings-group>summary{min-height:36px}#settingsPanel .settings-group-body>.settings-row{min-height:36px}}
 
 /* Compact, consistent accordion and row rhythm. */
@@ -527,3 +527,9 @@ html[data-reduce-transparency="true"] #mediaLibraryPanel #mlSettingsPanel{backgr
 #settingsPanel #settingsBackup>summary{padding:5px 8px;min-height:26px}
 #settingsPanel .settings-backup-group{min-width:0}
 @media(pointer:coarse){#settingsPanel .settings-group>summary{min-height:34px}#settingsPanel .settings-group-body>.settings-row{min-height:34px}}
+
+/* Closed accordions must contribute no boxes, including in Chromium's
+   hidden details-content layout. Keep open groups at intrinsic height. */
+#settingsPanel .settings-group:not([open])>.settings-group-body{display:none!important}
+#settingsPanel .settings-page,#settingsPanel .settings-stack,#settingsPanel .settings-stack>.settings-group{flex-shrink:0;min-height:0}
+#settingsPanel.settings-floating:not(.player-docked) .settings-heading{position:sticky;top:0;z-index:5;flex-shrink:0;background:inherit;backdrop-filter:blur(14px)}

@@ -9,7 +9,7 @@ import {chromium} from 'playwright';
 const root=resolve(fileURLToPath(new URL('../',import.meta.url)));
 const capture=resolve(root,'test-artifacts/settings-layout');
 mkdirSync(capture,{recursive:true});
-const mime={'.html':'text/html','.js':'application/javascript','.css':'text/css',
+const mime={'.html':'text/html','.js':'application/javascript','.mjs':'application/javascript','.css':'text/css',
  '.json':'application/json','.svg':'image/svg+xml','.png':'image/png','.webp':'image/webp'};
 const server=createServer((req,res)=>{
  const name=new URL(req.url,'http://local').pathname.slice(1)||'index.html';
@@ -108,7 +108,7 @@ try{
       return {panel:{top:r.top,left:r.left,right:r.right,bottom:r.bottom,width:r.width,height:r.height},
         viewport:{width:innerWidth,height:innerHeight},visible:vis.map(el=>el.dataset.settingsPage),
         positions,scrollHeight:p.scrollHeight,clientHeight:p.clientHeight,
-        background:getComputedStyle(p).backgroundImage,tabCount:p.querySelectorAll('[role=tab]').length,docked:p.classList.contains('player-docked'),dockWidth:p.parentElement.clientWidth};
+        background:getComputedStyle(p).backgroundImage,tabCount:p.querySelectorAll('.settings-tabs > [role=tab]').length,docked:p.classList.contains('player-docked'),dockWidth:p.parentElement.clientWidth};
     });
     const {panel,viewport:vp,positions}=boxes;
     assert(panel.left>=-1&&panel.right<=vp.width+1,'Settings must not be horizontally clipped');
@@ -235,7 +235,7 @@ try{
     const fixtures=[
       ['video','mobile:match-video-aspect','true','false','mobileMatchVideoAspect','checkbox'],
       ['audio','volume-maximum','400','200','volumeMaximum','select'],
-      ['subtitles','preferred-subtitle-language','ar','en','preferredSubtitleLanguage','select'],
+      ['subtitles','preferred-subtitle-language','ar','','preferredSubtitleLanguage','select'],
       ['party','strict-sync','false','true','strictSync','checkbox'],
       ['buffering','original-file-buffer','false','true','allowOriginalBuffer','checkbox'],
       ['library','media-library:auto-next','true','false','mlAutoNext','checkbox'],
@@ -261,14 +261,16 @@ try{
       party:{'stability-mode':'smooth'},buffering:{'peer-assist':'false'},
       library:{'media-library:visible':'true','media-library:auto-posters':'false','media-library:poster-columns':'7','media-library:list':'true'},
       controls:{'control-fade-seconds':'8','tap-video-playback':'false'},
-      appearance:{'background-theme':'cosmic02','cosmic-background':'false','reduce-transparency':'true','reduce-motion':'true'}
+      appearance:{'background-theme':'cosmic02','cosmic-background':'false','reduce-transparency':'true','reduce-motion':'true'},
+      performance:{'show-player-status':'true','show-player-rotate':'true','show-player-fps':'true','show-player-buffer':'true'},
+      privacy:{'resume-playback':'false','guest-rejoin-minutes':'45'}
     };
     const storageKey=k=>k==='marmalade-subtitle-style-v1'?k:'marmalade:'+k;
     const groups=Object.fromEntries(fixtures.map(([category,key,value])=>
       [category,Object.fromEntries(Object.entries({[key]:value,...extras[category]}).map(([k,v])=>[storageKey(k),v]))]));
     const preferences=Object.assign({},...Object.values(groups));
     const keys=Object.keys(preferences);
-    assert.equal(keys.length,40,'Explicit fixture for each portable preference');
+    assert.equal(keys.length,46,'Explicit fixture for each portable preference');
     // Guard against schema drift: a new portable setting must get a fixture.
     const schemaSource=readFileSync(resolve(root,'settings-layout.js'),'utf8');
     const schemaText=schemaSource.slice(schemaSource.indexOf(' const schema={'),schemaSource.indexOf(' const validators='));

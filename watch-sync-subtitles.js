@@ -570,8 +570,18 @@
   window.MarmaladeSubtitleClockBase=(time)=>{
     const base=state.role==='host'&&state.hostSyncActive?
       (Number.isFinite(preview.currentTime)?preview.currentTime:time):time;
+    // Match the actual captured frame to the timestamp history rather than
+    // subtracting a possibly stale average from the current host position.
+    if(state.role==='guest'&&state.source==='remote'&&!state.localVerified){
+      const capture=state.subtitleFrameCaptureAt,samples=state.subtitleClockSamples||[];
+      if(Number.isFinite(capture)&&samples.length&&capture>=samples[0].at){
+        let sample=null;for(let i=samples.length-1;i>=0;i--)if(samples[i].at<=capture){sample=samples[i];break;}
+        if(sample&&capture-sample.at<=1500){const elapsed=sample.run?Math.max(0,Math.min(.8,(capture-sample.at)/1000))*sample.rate:0;
+          return Math.max(0,sample.time+elapsed);}
+      }
+    }
     const fresh=performance.now()-(state.lastFrameLatencyReportAt||0)<5000;
-    const remoteCorrection=state.role==='guest'&&state.source==='remote'&&fresh?
+    const remoteCorrection=state.role==='guest'&&state.source==='remote'&&!state.localVerified&&!state.bufferedMode&&fresh?
       clamp((state.guestPresentationMs||0)/1000,0,8):0;
     return (Number.isFinite(base)?base:0)-remoteCorrection;
   };

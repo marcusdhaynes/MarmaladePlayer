@@ -1,3 +1,4 @@
+import {openSettingsGroup} from './lib/settings-navigation.mjs';
 // Native Minternet library integration: a library card must behave like a
 // selected local video with active controls. Exercises an actual MP4 streamed
 // from a loopback Range server, not a fake data URL or direct File picker.
@@ -31,7 +32,7 @@ const app=createServer((req,res)=>{
   try{
     const content=readFileSync(full);
     const mime={
-      '.js':'application/javascript','.html':'text/html','.css':'text/css',
+      '.js':'application/javascript','.mjs':'application/javascript','.html':'text/html','.css':'text/css',
       '.svg':'image/svg+xml','.webmanifest':'application/manifest+json'
     };
     res.writeHead(200,{'content-type':mime[extname(full)]||'application/octet-stream','cache-control':'no-store'});
@@ -104,6 +105,8 @@ try{
   const imported=await page.evaluate(()=>window.MarmaladeMediaLibrary.syncFromNative());
   assert.equal(imported.count,1,'Granted native catalog is available through the optional bridge');
   await page.locator('#settingsBtn').click();
+  await page.locator('#settingsTabVideo').click();
+  await openSettingsGroup(page,'Library & Games');
   await page.locator('#mlVisibilityToggle').check();
   await page.locator('#closeSettingsPanel').click();
   await page.waitForFunction(()=>window.MarmaladeMediaLibrary.getLibraries().some(

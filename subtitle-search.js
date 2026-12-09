@@ -421,4 +421,240 @@
   window.addEventListener('marmalade:library-video-selected',refreshForSelectedVideo);
   window.setInterval(()=>{if(!panel.hidden){defaultFromFile();place();}},1200);
   window.MarmaladeSubtitleFinder={parseFilename,subdlResults,defaultFromFile,findSubdl,findOpenSubtitles,fromOpenSubtitles};
+  // Automatic selection is private to this receiver. It never broadcasts
+  // settings or competes with an explicit manual selection.
+  const intelligence=window.MarmaladeSubtitleIntelligence;
+  if(!intelligence)return;
+  const settingsSelect=document.getElementById('preferredSubtitleLanguage');
+  if(settingsSelect)for(const option of settingsSelect.options)if(!Array.from(lang.options).some(o=>o.value===option.value))lang.add(new Option(option.text,option.value));
+  try{const saved=localStorage.getItem(preferredLanguageKey);if(saved!==null){if(!Array.from(lang.options).some(o=>o.value===saved)&&intelligence.language(saved))lang.add(new Option(saved,saved));lang.value=saved;}}catch{}
+  const deviceLanguages=()=>[...(navigator.languages||[]),navigator.language,Intl.DateTimeFormat().resolvedOptions().locale];
+  const preferred=()=>{try{return localStorage.getItem(preferredLanguageKey)||'';}catch{return '';}};
+  if(!preferred()){const inferred=intelligence.preferences('',deviceLanguages())[0];if(inferred){if(!Array.from(lang.options).some(o=>o.value===inferred))lang.add(new Option(inferred,inferred));lang.value=inferred;}}
+  const userScope=()=>String(window.MarmaladeAccountPreferences?.owner?.()||'local');
+  const offKey=()=> 'marmalade:subtitle-off:v1:'+userScope();
+  function offRecords(){try{return JSON.parse(localStorage.getItem(offKey())||'{}')||{};}catch{return {};}}
+  function saveOff(key,off){
+    if(!key)return;const records=offRecords();if(off)records[key]=Date.now();else delete records[key];
+    try{localStorage.setItem(offKey(),JSON.stringify(Object.fromEntries(Object.entries(records).sort((a,b)=>b[1]-a[1]).slice(0,250))));}catch{}
+  }
+  let generation=0,observedKey='',attempted='',manualKey='',job=null,timer=0,searchAbort=null,manualLoad=false,attempts=0,nextAttempt=0;
+  let alignedSource=null;
+  const mediaKey=()=>bridge.subtitleMediaKey?.()||'';
+  const invalidate=()=>{generation++;searchAbort?.abort();searchAbort=null;};
+  const manual=()=>{const key=mediaKey();manualKey=key;invalidate();manualLoad=true;saveOff(key,false);};
+  document.addEventListener('click',event=>{
+    const button=event.target.closest?.('button');
+    if(!button)return;
+    if(button===el.hideSubtitle){manual();manualLoad=false;saveOff(mediaKey(),true);return;}
+    if(button===el.loadSubtitle||button.classList.contains('sub-result-use')||
+       /^(?:subPlayerTrackLoad|subMkvLoad|subMkvScan|subVobChoose|subVobLoad)$/i.test(button.id))manual();
+  },true);
+  document.addEventListener('change',event=>{
+    if(event.target===el.subtitleFile)manual();
+    if(event.target===lang||event.target.id==='preferredSubtitleLanguage'){
+      invalidate();if(state.subtitleAutomatic){state.subtitlesEnabled=false;state.subtitleAutomatic=false;window.MarmaladeSubtitleRefresh?.();}
+      if(!state.subtitlesEnabled){attempted='';attempts=0;nextAttempt=0;manualKey='';saveOff(mediaKey(),false);schedule();}
+    }
+  },true);
+  window.addEventListener('marmalade:subtitles-loaded',()=>{
+    if(manualLoad&&state.subtitleLanguage){
+      const code=intelligence.language(state.subtitleLanguage);
+      if(code){try{localStorage.setItem(preferredLanguageKey,code);}catch{}
+        for(const select of [lang,document.getElementById('preferredSubtitleLanguage')])if(select){
+          if(!Array.from(select.options).some(o=>o.value===code))select.add(new Option(code,code));
+          select.value=code;
+        }
+      }
+    }
+    manualLoad=false;alignedSource=null;alignReference();
+  });
+  window.addEventListener('marmalade:subtitle-timing-changed',()=>{alignedSource=state.subtitles;if(state.subtitleAlignedCues){state.subtitleAlignedCues=null;state.subtitleAlignmentRevision=(state.subtitleAlignmentRevision||0)+1;window.MarmaladeSubtitleRefresh?.();}});
+  // The authoritative reference is a text track on this exact media, not an
+  // arbitrary second downloaded file. Existing manual offsets remain additive.
+  function alignReference(){
+    if(!state.subtitlesEnabled||!state.subtitles?.length||!state.subtitleLanguage||Number(state.subtitleOffsetSeconds||0)!==0||Number(state.subtitleTimingScale||1)!==1||
+       /^(?:player-track:|mkv-track:|shared-embedded:)/.test(state.subtitleIdentity||'')||alignedSource===state.subtitles)return;
+    if(state.role==='guest'&&!state.localVerified&&!state.bufferedMode&&state.source!=='hosted-guest')return;
+    const refs=bridge.subtitleNativeReference?.()||[];
+    for(const ref of refs){
+      if(!intelligence.match(ref.language,state.subtitleLanguage)||!ref.cues.length)continue;
+      const fit=intelligence.align(state.subtitles,ref.cues);
+      if(fit){state.subtitleAlignedCues=fit.cues;state.subtitleAlignmentRevision=(state.subtitleAlignmentRevision||0)+1;
+        alignedSource=state.subtitles;window.MarmaladeSubtitleRefresh?.();return;}
+    }
+    if(refs.some(r=>r.cues.length))alignedSource=state.subtitles;
+  }
+  // Keep automatic discovery separate from the manual search form and its
+  // AbortController. A year/episode mismatch is never silently selected.
+  async function automaticExternal(name,prefs,signal){
+    const info=parseFilename(name);
+    if(!info.title||info.kind==='tv'&&(!info.season||!info.episode))return [];
+    const headers={Accept:'application/json'},type=info.kind==='tv'?'series':'movie';
+    const term=info.title;
+    const lookup=async()=>{
+      const catalog=await get('https://v3-cinemeta.strem.io/catalog/'+type+'/top/search='+encodeURIComponent(term)+'.json',{headers},signal);
+      const media=matcher.selectCatalogTitle(catalog?.metas,term,info.year,info.kind);if(!media)return [];
+      if(!info.year&&(catalog?.metas||[]).filter(x=>matcher.normalizeTitle(x.name)===matcher.normalizeTitle(term)&&x.type===type).length!==1)return [];
+      const id=media.id+(type==='series'?':'+Number(info.season)+':'+Number(info.episode):'');
+      const data=await get('https://opensubtitles-v3.strem.io/subtitles/'+type+'/'+encodeURIComponent(id)+'.json',{headers},signal);
+      return (data?.subtitles||[]).flatMap(sub=>{
+        const url=trustedSubtitleUrl(sub.url),filename=String(sub.subtitleFileName||sub.fileName||''),language=sub.lang||sub.language;
+        if(!url||!matcher.matchesEpisode(sub,sub,info.kind,info.season,info.episode))return [];
+        return [{source:'OpenSubtitles',name:String(sub.movieReleaseName||sub.releaseName||filename||'Subtitle'),filename,url,lang:language}];
+      });
+    };
+    const subdl=async()=>{
+      const requested=prefs[0]?.split('-')[0];if(!requested)return [];
+      let params=matcher.searchParams({title:term,year:info.year,language:requested,type:info.kind,season:info.season,episode:info.episode});
+      let data=await get(proxyUrl+'?'+params,{headers},signal);
+      let selected=matcher.selectTitle(data,term,info.year,info.kind);
+      if(selected&&selected.index!==0){const p=matcher.lookupParams(params,selected.title);if(!p)return [];data=await get(proxyUrl+'?'+p,{headers},signal);selected=matcher.selectTitle(data,term,info.year,info.kind);}
+      if(selected?.index!==0||!selected.title||!info.year&&info.kind!=='tv')return [];
+      return (data.subtitles||[]).flatMap(sub=>(sub.unpack_files?.length?sub.unpack_files:[sub]).flatMap(file=>{
+        const filename=String(file.name||sub.name||''),name=String(file.release_name||sub.release_name||filename),url=dlUrl(file.url||sub.url);
+        if(!url||!matcher.matchesEpisode(file,sub,info.kind,info.season,info.episode))return [];
+        if(info.year&&[filename,name].map(v=>matcher.releaseYear(v,term)).some(y=>y&&y!==Number(info.year)))return [];
+        return [{source:'SubDL',name,filename,url,lang:file.language||file.lang||sub.language||sub.lang,fps:Number(file.fps||sub.fps)||0}];
+      }));
+    };
+    const outcome=await Promise.allSettled([lookup(),subdl()]);
+    const candidates=outcome.flatMap(v=>v.status==='fulfilled'?v.value:[]);
+    return intelligence.rank(candidates.filter(t=>!matcher.compareRelease(name,t.name+' '+t.filename).editionMismatch),prefs,t=>matcher.scoreRelease(name,t.name+' '+t.filename));
+  }
+  async function autoSelect(key,epoch){
+    const guard=()=>generation===epoch&&mediaKey()===key&&manualKey!==key&&state.role==='guest'&&el.stage.classList.contains('has-video')&&!offRecords()[key];
+    if(!guard()||state.subtitlesEnabled)return;
+    // Restoration is authoritative, including uploaded tracks. Avoid racing
+    // existing IndexedDB restoration or replacing a saved selection.
+    const saved=await bridge.subtitleSaved?.(key);
+    if(!guard()||state.subtitlesEnabled)return;
+    // A stale or inaccessible cached subtitle must not prevent discovery.
+    if(saved&&state.subtitleRestoreKey===key){await new Promise(r=>setTimeout(r,1000));if(!guard()||state.subtitlesEnabled)return;}
+    let prefs=intelligence.preferences(preferred(),deviceLanguages());
+    // If the device cannot identify a language, use a country hint supplied
+    // by the existing origin/CDN. Do not disclose the IP to a new provider.
+    if(!prefs.length){try{const response=await fetch(location.href,{method:'HEAD',cache:'no-store',signal:AbortSignal.timeout(2500)});const country=(response.headers.get('cf-ipcountry')||response.headers.get('x-country-code')||'').toUpperCase();const byCountry={US:'en',GB:'en',AU:'en',CA:'en',MX:'es',ES:'es',FR:'fr',DE:'de',BR:'pt-BR',PT:'pt-PT',ID:'id',SA:'ar',YE:'ar',EG:'ar',AE:'ar',IR:'fa',TR:'tr',JP:'ja',KR:'ko',CN:'zh-CN',TW:'zh-TW',IN:'hi',RU:'ru',IT:'it',NL:'nl',PL:'pl',UA:'uk',VN:'vi',TH:'th'};prefs=intelligence.preferences('',[],[byCountry[country]]);}catch{}}
+    if(!prefs.length)return;
+    prefs=prefs.slice(0,1); // saved or first device language is authoritative; never silently switch to a different language
+    const options={guard,automatic:true};
+    const native=(window.MarmaladePlayerTextTracks?.list()||[]).map(t=>({...t,source:'embedded'}));
+    for(const track of intelligence.rank(native,prefs)){
+      if(!guard()||state.subtitlesEnabled)return;
+      try{await window.MarmaladePlayerTextTracks.load(track.index,options);return;}catch{}
+    }
+    if(window.MarmaladeEmbeddedSubtitles?.available()){
+      try{
+        const tracks=(await window.MarmaladeEmbeddedSubtitles.scan()).map(t=>({...t,source:'embedded'}));
+        for(const track of intelligence.rank(tracks,prefs)){
+          if(!guard()||state.subtitlesEnabled)return;
+          try{await window.MarmaladeEmbeddedSubtitles.load(track.number,undefined,options);return;}catch{}
+        }
+      }catch{}
+    }
+    const shared=await requestShared(key,prefs,guard);
+    if(shared&&guard()&&!state.subtitlesEnabled){try{await bridge.subtitleLoadShared(shared.raw,shared.language,'shared-embedded:'+shared.track,shared.format,guard);return;}catch{}}
+    const name=videoFilename();if(!name||!guard()||state.subtitlesEnabled)return;
+    const controller=new AbortController();searchAbort=controller;
+    const timeout=setTimeout(()=>controller.abort(),16000);
+    try{
+      const list=await automaticExternal(name,prefs,controller.signal);
+      for(const item of list.slice(0,3)){
+        if(!guard()||state.subtitlesEnabled||controller.signal.aborted)return;
+        try{await window.MarmaladeSubtitleUseSearchResult(item,options);return;}catch{}
+      }
+    }finally{clearTimeout(timeout);if(searchAbort===controller)searchAbort=null;}
+  }
+  // Host extracts each embedded text track once per media; guests choose
+  // independently. Rate limits, bounded memory and ordered small chunks.
+  let hostKey='',hostScan=null,hostAbort=null,hostTracks=new Map(),hostBytes=0;
+  const lastRequest=new WeakMap(),pendingShared=new Map();
+  function resetHostCache(key){
+    if(key===hostKey)return;
+    hostAbort?.abort();hostKey=key;hostAbort=new AbortController();hostScan=null;hostTracks.clear();hostBytes=0;
+  }
+  function requestShared(key,prefs,guard){
+    const conn=state.guestConn;if(!conn?.open||!guard())return Promise.resolve(null);
+    const id=crypto.randomUUID?.()||String(Date.now())+'-'+Math.random().toString(36).slice(2);
+    return new Promise(resolve=>{
+      const finish=value=>{clearTimeout(timer);pendingShared.delete(id);resolve(value);};
+      const timer=setTimeout(()=>finish(null),12000);
+      pendingShared.set(id,{key,guard,finish,chunks:[],length:0,count:0});
+      try{conn.send({type:'subtitle-track-request',id,key,langs:prefs.slice(0,8)});}catch{finish(null);}
+    });
+  }
+  window.MarmaladeSubtitleSharing={
+    async handleRequest(conn,data,send){
+      const key=bridge.subtitleHostMedia?.(),id=data.id;
+      if(!key||key!==data.key||typeof id!=='string'||id.length>100||!Array.isArray(data.langs)||data.langs.length>8||data.langs.some(x=>typeof x!=='string'||x.length>40))return;
+      if(Date.now()-(lastRequest.get(conn)||0)<3000)return;lastRequest.set(conn,Date.now());
+      resetHostCache(key);const signal=hostAbort.signal,reply=value=>{if(!signal.aborted&&key===bridge.subtitleHostMedia()&&conn.open)send(conn,{type:'subtitle-track-response',id,key,...value});};
+      try{
+        const file=bridge.subtitleHostFile?.();
+        if(!hostScan)hostScan=(async()=>{
+          const native=(bridge.subtitleHostTextTracks?.()||[]).map((t,i)=>({index:i,track:t,language:t.language,label:t.label,source:'embedded',supported:!!t.cues?.length}));
+          let mkv=[];if(file)try{mkv=(await window.MarmaladeSubtitleCodec.matroskaText(file,{signal})).tracks.filter(t=>t.codec?.startsWith('S_TEXT')).map(t=>({...t,source:'embedded'}));}catch{}
+          return [...native,...mkv];
+        })().catch(()=>[]);
+        const prefs=intelligence.preferences('',data.langs),tracks=intelligence.rank(await hostScan,prefs);
+        for(const t of tracks){
+          if(signal.aborted||key!==bridge.subtitleHostMedia())return;
+          const track=t.track?'native:'+t.index:'mkv:'+t.number;
+          let p=hostTracks.get(track);
+          if(!p){
+            if(hostTracks.size>=8||hostBytes>=8*1024*1024)break;
+            p=(async()=>{
+              const result=t.track?{raw:window.MarmaladeSubtitleCodec.snapshotTextTrack(t.track.cues),format:'vtt'}:await window.MarmaladeSubtitleCodec.matroskaText(file,{trackNumber:t.number,signal});
+              const raw=result.raw,format=result.format==='ass'?'ass':'vtt';
+              if(signal.aborted||typeof raw!=='string'||raw.length>2*1024*1024||hostBytes+raw.length>8*1024*1024||!window.MarmaladeSubtitleCodec.decode(raw,'track.'+format).cues.length)return null;
+              hostBytes+=raw.length;return {raw,language:t.language,track,format};
+            })().catch(()=>null);
+            hostTracks.set(track,p);
+          }
+          const result=await p;if(!result)continue;
+          const size=16000,total=Math.ceil(result.raw.length/size);
+          for(let i=0;i<total;i++){
+            if(signal.aborted||!conn.open||key!==bridge.subtitleHostMedia())return;
+            const until=Date.now()+3000;
+            while((conn.dataChannel?.bufferedAmount||0)>128000&&Date.now()<until&&!signal.aborted)await new Promise(r=>setTimeout(r,40));
+            if((conn.dataChannel?.bufferedAmount||0)>128000)return;
+            reply({track:result.track,language:result.language,format:result.format,index:i,total,part:result.raw.slice(i*size,(i+1)*size)});
+          }
+          return;
+        }
+      }catch{}
+      reply({empty:true});
+    },
+    handleResponse(data){
+      const p=pendingShared.get(data.id);if(!p||data.key!==p.key||!p.guard())return;
+      if(data.empty){p.finish(null);return;}
+      if(typeof data.track!=='string'||data.track.length>100||typeof data.language!=='string'||data.language.length>40||!['vtt','ass'].includes(data.format)||!Number.isInteger(data.total)||data.total<1||data.total>132||!Number.isInteger(data.index)||data.index<0||data.index>=data.total||typeof data.part!=='string'||data.part.length>16000){p.finish(null);return;}
+      if(p.total!==undefined&&(p.total!==data.total||p.track!==data.track||p.language!==data.language||p.format!==data.format)){p.finish(null);return;}
+      p.total=data.total;p.track=data.track;p.language=data.language;p.format=data.format;
+      if(p.chunks[data.index]!==undefined)return;
+      p.chunks[data.index]=data.part;p.length+=data.part.length;p.count++;
+      if(p.length>2*1024*1024){p.finish(null);return;}
+      if(p.count===p.total)p.finish({raw:p.chunks.join(''),track:p.track,language:p.language,format:p.format});
+    }
+  };
+  window.addEventListener('marmalade:media-cleared',()=>{resetHostCache('');for(const p of pendingShared.values())p.finish(null);});
+  function schedule(){
+    const key=mediaKey();
+    if(key!==observedKey){observedKey=key;attempted='';attempts=0;nextAttempt=0;manualKey='';manualLoad=false;alignedSource=null;invalidate();}
+    if(!key||state.role!=='guest'||!el.stage.classList.contains('has-video')||state.subtitlesEnabled||manualKey===key||offRecords()[key]||attempted===key||attempts>=3||Date.now()<nextAttempt||job)return;
+    clearTimeout(timer);
+    timer=setTimeout(()=>{
+      if(mediaKey()!==key||state.subtitlesEnabled||manualKey===key||attempted===key||job)return;
+      attempted=key;attempts++;const epoch=generation;
+      job=autoSelect(key,epoch).catch(()=>{}).finally(()=>{job=null;if(generation===epoch&&!state.subtitlesEnabled&&manualKey!==key&&!offRecords()[key]){attempted='';nextAttempt=Date.now()+12000;}});
+    },750);
+  }
+  for(const event of ['loadedmetadata','playing','durationchange'])bridge.media.addEventListener(event,schedule);
+  for(const event of ['marmalade:room-joined','marmalade:video-selected','marmalade:library-video-selected','marmalade:media-cleared'])window.addEventListener(event,schedule);
+  bridge.media.textTracks?.addEventListener?.('addtrack',()=>{alignReference();if(!state.subtitlesEnabled){attempted='';schedule();}});
+  // Guest metadata can arrive after the WebRTC stream. Cheap identity polling
+  // only while a movie is present, no repeated provider requests per movie.
+  setInterval(()=>{schedule();alignReference();},2000);
+  schedule();
+
 })();

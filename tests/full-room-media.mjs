@@ -14,7 +14,7 @@ const video=join(dir,'full-stream.webm');
 // resolution check while the live stream is barely moving at 0-2 FPS.
 // An animated overlay preserves the center red-pixel assertions.
 const scenario=process.argv[2]||'all';
-if(!['all','live','720','1080','multi','network'].includes(scenario))throw Error('Unknown room scenario: '+scenario);
+if(!['all','live','720','1080','multi','network','subtitles'].includes(scenario))throw Error('Unknown room scenario: '+scenario);
 const runLive=scenario==='all'||scenario==='live';
 // Only run packet shaping on a dedicated, explicitly opted-in Linux CI VM.
 if(scenario==='network'&&(process.platform!=='linux'||process.env.MARMALADE_NETEM!=='1'||process.env.GITHUB_ACTIONS!=='true'))
@@ -183,7 +183,43 @@ try {
       body:'window.MediaInfo=async()=>({analyzeData:async()=>({media:{track:[]}})});'}));
     return page;
   };
-  if(runLive){
+  if(scenario==='subtitles'){
+    execFileSync('ffmpeg',['-v','error','-f','lavfi','-i','testsrc2=size=320x180:rate=24','-f','lavfi','-i','sine=frequency=440:sample_rate=48000','-t','75','-c:v','libvpx','-deadline','realtime','-cpu-used','5','-c:a','libopus','-y',video],{timeout:90000});
+    const host=await makePage(),guests=await Promise.all([makePage(),makePage()]);
+    try{
+      await host.goto('http://127.0.0.1:'+WEB_PORT,{waitUntil:'load'});
+      await host.locator('#allowOriginalBuffer').evaluate(el=>{el.checked=false;el.dispatchEvent(new Event('change',{bubbles:true}));});
+      await host.locator('#fileInput').setInputFiles({name:'full-stream.webm',mimeType:'video/webm',buffer:readFileSync(video)});
+      await host.waitForFunction(()=>window.MarmaladeAddonBridge.state.localFingerprint&&!document.querySelector('#hostActive').hidden);
+      // Real media element caption tracks, distinct text and language. The
+      // app transfers them via the real room data channel, not a mock.
+      await host.evaluate(()=>{
+        const v=document.querySelector('#player');
+        for(const [lang,label] of [['en','English'],['ar','Arabic']]){
+          const t=v.addTextTrack('subtitles',label,lang);t.mode='hidden';
+          t.addCue(new VTTCue(0,28,lang==='en'?'English opening':'العربية البداية'));
+          t.addCue(new VTTCue(30,72,lang==='en'?'English second scene':'العربية المشهد الثاني'));
+        }
+      });
+      await host.locator('#playPause').click({force:true});
+      await host.waitForFunction(()=>document.querySelector('#connectionText').textContent==='Broadcasting live',null,{timeout:30000});
+      const invite=await host.locator('#inviteLink').inputValue();
+      await Promise.all(guests.map((g,i)=>g.addInitScript(lang=>localStorage.setItem('marmalade:preferred-subtitle-language',lang),['en','ar'][i])));
+      await Promise.all(guests.map(g=>g.goto(invite,{waitUntil:'load'})));
+      await Promise.all(guests.map(g=>g.locator('#guestWelcomeJoin').click()));
+      await Promise.all(guests.map((g,i)=>g.waitForFunction(lang=>{const s=window.MarmaladeAddonBridge.state;return s.subtitlesEnabled&&s.subtitleLanguage===lang&&s.subtitleIdentity.startsWith('shared-embedded:')},['en','ar'][i],{timeout:45000})));
+      assert.equal(await host.evaluate(()=>window.MarmaladeAddonBridge.state.subtitlesEnabled),false,'Guest selection must not enable host captions');
+      await Promise.all(guests.map((g,i)=>g.waitForFunction(text=>document.querySelector('#subtitleOverlay').textContent.includes(text)&&!document.querySelector('#subtitleOverlay').hidden,['English opening','العربية البداية'][i],{timeout:12000})));
+      await host.evaluate(()=>window.MarmaladeAddonBridge.seekToTime(35));
+      await Promise.all(guests.map((g,i)=>g.waitForFunction(text=>document.querySelector('#subtitleOverlay').textContent.includes(text)&&!document.querySelector('#subtitleOverlay').hidden,['English second scene','العربية المشهد الثاني'][i],{timeout:18000})));
+      await guests[0].evaluate(()=>window.MarmaladeAddonBridge.el.hideSubtitle.click());
+      await guests[0].waitForTimeout(3000);
+      assert.equal(await guests[0].evaluate(()=>window.MarmaladeAddonBridge.state.subtitlesEnabled),false,'Manual Off must win');
+      assert.equal(await guests[1].evaluate(()=>window.MarmaladeAddonBridge.state.subtitlesEnabled),true,'Other guest must remain enabled');
+      assert.deepEqual(errors,[],'Subtitle room runtime errors');
+      console.log('PASS real host and two independent remote guests: language, caption delivery, seek, manual Off');
+    }finally{await Promise.allSettled([host,...guests].map(g=>g.close()));}
+  }else if(runLive){
   const bytes=makeLiveFixture();
   console.log('E2E host opening');
   const host=await makePage();
@@ -861,7 +897,7 @@ try {
   await guest.close();await host.close();
   }
   // Use the same decoder assets as the published player for original-file rooms.
-  if(scenario!=='live')execFileSync(process.execPath,['scripts/install-mkv-decoder.mjs'],{stdio:'inherit',timeout:120000});
+  if(!['live','subtitles'].includes(scenario))execFileSync(process.execPath,['scripts/install-mkv-decoder.mjs'],{stdio:'inherit',timeout:120000});
   for(const height of [720,1080].filter(h=>scenario==='all'||scenario===String(h)||(scenario==='network'&&h===720))){
     const width=height===720?1280:1920;
     const clip=join(dir,'buffer-clip-'+height+'.webm');
