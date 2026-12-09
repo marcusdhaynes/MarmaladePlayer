@@ -71,6 +71,7 @@ try{
   const folderChooserPromise=page.waitForEvent('filechooser');
   await page.locator('#mlPickFolder').click();
   const folderChooser=await folderChooserPromise;
+  assert.equal(await folderChooser.element().getAttribute('id'),'mlDirectoryInput','Folder picker must target the actual directory input');
   await folderChooser.setFiles(directory);
   await page.waitForFunction(()=>
     (document.getElementById('mlScanPreview')?.textContent||'').includes('2 videos'));

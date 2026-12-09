@@ -859,7 +859,7 @@ html[data-reduce-transparency="true"] .guest-welcome-card{background:var(--surfa
                 <div id="mlCards" class="ml-cards" aria-label="Videos in the selected library"></div>
               </div>
             </div>
-            <input id="mlDirectoryInput" type="file" webkitdirectory directory multiple hidden aria-label="Select a video folder without requiring persistent folder permissions">
+            <input id="mlDirectoryInput" type="file" webkitdirectory directory multiple tabindex="-1" style="position:absolute;width:1px;height:1px;opacity:0;pointer-events:none;overflow:hidden" aria-label="Select a video folder without requiring persistent folder permissions">
             <input id="mlFilesInput" type="file" multiple accept="video/*,.mkv,.mp4,.avi,.mov,.webm,.m4v,.wmv,.mpeg,.mpg,.ts,.vob" hidden aria-label="Select video files directly">
             <input id="mlQuickFiles" type="file" multiple accept="video/*,.mkv,.mp4,.avi,.mov,.webm,.m4v,.wmv,.mpeg,.mpg,.ts,.vob" hidden aria-label="Import video files into the current library">
             <div id="mlDialog" class="ml-dialog" role="dialog" aria-modal="true" aria-labelledby="mlDialogTitle" hidden>
@@ -10086,7 +10086,7 @@ html[data-reduce-transparency="true"] .guest-welcome-card{background:var(--surfa
 <script src="./rolling-buffer.js?v=20261209-live-priority"></script>
 <script src="./public-movie-info.js?v=20261120-metascore-lookup-v1" defer></script>
 <script src="./movie-info.js?v=20261120-metascore-lookup-v1" defer></script>
-<script src="./media-library.js?v=20261126-audit-v5" defer></script>
+<script src="./media-library.js?v=20261209-directory-selection" defer></script>
 <script src="./games.js?v=20261126-audit-v4" defer></script>
 <script src="./subtitle-codec.js?v=20261126-natural-subtitles-v1"></script>
 <script src="./subtitle-archive.js?v=20261112-subdl-zip-v2"></script>
