@@ -67,5 +67,26 @@ function align(source,reference){
  });
  return corrected?{cues,corrected,anchors:anchors.length,total:source.length}:null;
 }
-const api={language,preferences,match,rank,align};if(typeof module==='object'&&module.exports)module.exports=api;root.MarmaladeSubtitleIntelligence=api;
+// Query the movie clock at the displayed frame's capture time. A new
+// transport revision (seek/pause) is a discontinuity, not a speed change.
+function frameMovieTime(samples,capture,offset){
+ if(!Array.isArray(samples)||!Number.isFinite(capture))return null;
+ let before=null,after=null;
+ for(const s of samples){
+  const at=Number.isFinite(offset)&&Number.isFinite(s.hostAt)?s.hostAt-offset:s.at;
+  if(!Number.isFinite(at)||!Number.isFinite(s.time))continue;
+  if(at<=capture&&(!before||at>before.at))before={...s,at};
+  if(at>capture&&(!after||at<after.at))after={...s,at};
+ }
+ if(!before||capture-before.at>1600)return null;
+ if(!before.run)return before.time;
+ const elapsed=(capture-before.at)/1000,rate=Number.isFinite(before.rate)?before.rate:1;
+ const projected=before.time+elapsed*rate;
+ if(after&&after.revision===before.revision&&after.at-before.at<=1600&&
+    Math.abs(after.time-before.time-(after.at-before.at)/1000*rate)<=.25){
+   return Math.max(0,before.time+(after.time-before.time)*(capture-before.at)/(after.at-before.at));
+ }
+ return Math.max(0,projected);
+}
+const api={language,preferences,match,rank,align,frameMovieTime};if(typeof module==='object'&&module.exports)module.exports=api;root.MarmaladeSubtitleIntelligence=api;
 })(typeof window!=='undefined'?window:globalThis);

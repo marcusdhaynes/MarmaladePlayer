@@ -32,3 +32,19 @@ test('ambiguous repeated dialogue and reversed anchors fail closed',()=>{
  const distinct=source.map((c,i)=>({...c,text:'Unique dialogue number '+i}));
  assert.equal(a.align(distinct,distinct.map((c,i)=>({...c,start:(11-i)*20,end:(11-i)*20+2}))),null);
 });
+
+test('presented frame clock uses calibrated host timestamps and never interpolates a seek',()=>{
+ const samples=[
+  {at:1000,hostAt:11000,time:20,run:true,rate:1,revision:1},
+  {at:1400,hostAt:11400,time:20.4,run:true,rate:1,revision:1},
+  {at:1800,hostAt:11800,time:90,run:false,rate:1,revision:2},
+  {at:2200,hostAt:12200,time:90,run:false,rate:1,revision:2}
+ ];
+ assert.ok(Math.abs(a.frameMovieTime(samples,1200,10000)-20.2)<1e-9);
+ assert.ok(Math.abs(a.frameMovieTime(samples,1600,10000)-20.6)<1e-9);
+ assert.equal(a.frameMovieTime(samples,2000,10000),90);
+ assert.equal(a.frameMovieTime(samples,2500,10000),90);
+ assert.equal(a.frameMovieTime(samples,900,10000),null);
+ assert.equal(a.frameMovieTime(samples,4000,10000),null);
+ assert.ok(Math.abs(a.frameMovieTime(samples,1300,10100)-20.4)<1e-9);
+});
