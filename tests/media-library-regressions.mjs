@@ -1,3 +1,4 @@
+import {openSettingsGroup} from './lib/settings-navigation.mjs';
 // Regression tests for the REAL-WORLD folder-import failures reported
 // Nov 19-20, 2026 — the scenarios the mocked desktop test did not cover:
 //  1. Fallback picker returning bare files (empty webkitRelativePath),
@@ -19,7 +20,7 @@ import {fileURLToPath} from 'node:url';
 import {chromium} from 'playwright';
 
 const root=resolve(fileURLToPath(new URL('../',import.meta.url)));
-const mime={'.html':'text/html','.js':'application/javascript','.css':'text/css',
+const mime={'.html':'text/html','.js':'application/javascript','.mjs':'application/javascript','.css':'text/css',
  '.svg':'image/svg+xml','.webmanifest':'application/manifest+json'};
 const server=createServer((req,res)=>{
   const url=new URL(req.url,'http://localhost');
@@ -47,6 +48,8 @@ async function newPage(){
   await page.waitForFunction(()=>Boolean(window.MarmaladeMediaLibrary?.ready));
   await page.evaluate(()=>window.MarmaladeMediaLibrary.ready);
   await page.locator('#settingsBtn').click();
+  await page.locator('#settingsTabVideo').click();
+  await openSettingsGroup(page,'Library & Games');
   await page.locator('#mlVisibilityToggle').check();
   await page.locator('#closeSettingsPanel').click();
   return page;
@@ -220,6 +223,8 @@ try{
     await page.evaluate(()=>window.MarmaladeMediaLibrary.ready);
     assert.equal(await page.evaluate(()=>window.MarmaladeMediaLibrary.hasNativeLibrary()),true);
     await page.locator('#settingsBtn').click();
+    await page.locator('#settingsTabVideo').click();
+    await openSettingsGroup(page,'Library & Games');
     await page.locator('#mlVisibilityToggle').check();
     await page.locator('#closeSettingsPanel').click();
     // Catalog appears on load with NO folder picking in the page at all.

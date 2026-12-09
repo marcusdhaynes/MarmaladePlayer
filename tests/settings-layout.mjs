@@ -108,7 +108,7 @@ try{
       return {panel:{top:r.top,left:r.left,right:r.right,bottom:r.bottom,width:r.width,height:r.height},
         viewport:{width:innerWidth,height:innerHeight},visible:vis.map(el=>el.dataset.settingsPage),
         positions,scrollHeight:p.scrollHeight,clientHeight:p.clientHeight,
-        background:getComputedStyle(p).backgroundImage,tabCount:p.querySelectorAll('[role=tab]').length,docked:p.classList.contains('player-docked'),dockWidth:p.parentElement.clientWidth};
+        background:getComputedStyle(p).backgroundImage,tabCount:p.querySelectorAll('.settings-tabs > [role=tab]').length,docked:p.classList.contains('player-docked'),dockWidth:p.parentElement.clientWidth};
     });
     const {panel,viewport:vp,positions}=boxes;
     assert(panel.left>=-1&&panel.right<=vp.width+1,'Settings must not be horizontally clipped');
@@ -235,7 +235,7 @@ try{
     const fixtures=[
       ['video','mobile:match-video-aspect','true','false','mobileMatchVideoAspect','checkbox'],
       ['audio','volume-maximum','400','200','volumeMaximum','select'],
-      ['subtitles','preferred-subtitle-language','ar','en','preferredSubtitleLanguage','select'],
+      ['subtitles','preferred-subtitle-language','ar','','preferredSubtitleLanguage','select'],
       ['party','strict-sync','false','true','strictSync','checkbox'],
       ['buffering','original-file-buffer','false','true','allowOriginalBuffer','checkbox'],
       ['library','media-library:auto-next','true','false','mlAutoNext','checkbox'],
