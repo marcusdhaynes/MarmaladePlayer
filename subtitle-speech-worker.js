@@ -30,8 +30,11 @@ async function analyse(file,duration,trackIndex,trackCount){
  try{
   core.ffprobe('-v','error','-select_streams','a','-show_entries','stream=index,codec_type','-of','json','-o',probe,'/input/movie');
   const ret=core.ret;core.reset();
-  if(ret!==0)throw Error('ffprobe exit '+ret);
+  // @ffmpeg/core 0.12.10 can return -1 after a successful ffprobe
+  // (upstream issue #817). Accept only a fresh, valid structured report.
+  if(ret!==0&&ret!==-1)throw Error('ffprobe exit '+ret);
   const report=JSON.parse(core.FS.readFile(probe,{encoding:'utf8'}));
+  if(report.error||!Array.isArray(report.streams)||logs.some(Boolean))throw Error('Invalid audio probe report');
   audioTracks=Array.isArray(report.streams)?report.streams.filter(s=>Number.isInteger(s.index)&&s.codec_type==='audio').length:0;
   if(!audioTracks)throw Error('No audio streams in probe report');
  }catch(error){throw Error('Movie audio probe failed: '+String(error?.message||error)+' '+logs.join(' ').slice(-140));}

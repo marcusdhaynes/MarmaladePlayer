@@ -410,3 +410,14 @@ test('phone copy MP4 helpers (tests/phone-copy.test.mjs)',()=>{
  const r=spawnSync(process.execPath,['--test',require('node:path').join(__dirname,'phone-copy.test.mjs')],{encoding:'utf8'});
  assert.equal(r.status,0,r.stdout+r.stderr);
 });
+
+test('slow measured goodput alone cannot throttle every guest or trap a healthy link',()=>{
+ const {guestTransferRate}=require('../rolling-buffer.js');
+ const peer={slowLink:true,fileLink:{at:10000,fileBps:145195,liveBps:930120,linkBps:1075315},liveTargetBps:900000,liveTransferHealth:{at:500,pressure:false}};
+ assert.equal(guestTransferRate(peer,true,10000,500),32*1024*1024);
+ peer.liveTransferHealth.pressure=true;
+ assert.ok(guestTransferRate(peer,true,10000,500)<1024*1024);
+ assert.equal(guestTransferRate({...peer,slowLink:false},true,10000,500),32*1024*1024);
+ assert.equal(guestTransferRate(peer,false,10000,500),32*1024*1024);
+ assert.equal(guestTransferRate(peer,true,10000,7000),32*1024*1024);
+});
