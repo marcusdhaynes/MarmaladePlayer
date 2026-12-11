@@ -715,8 +715,20 @@ try {
     const [hostA,guestA]=await Promise.all([
       rtpSample(host,'host'),rtpSample(guest,'guest')]);
     await guest.waitForTimeout(3400);
-    const [hostB,guestB]=await Promise.all([
+    let [hostB,guestB]=await Promise.all([
       rtpSample(host,'host'),rtpSample(guest,'guest')]);
+    // A one-frame boundary difference in a 3.4s sample can report
+    // 19.98 rather than 20. Extend the same measurement for borderline
+    // results; keep the existing FPS floors and report the actual rate.
+    const target=hostB.compatibilityCanvas&&tier==='720'?18:20;
+    const hostExpected=target*(hostB.time-hostA.time)/1000;
+    const guestExpected=target*(guestB.time-guestA.time)/1000;
+    const hostDeficit=hostExpected-(hostB.frames-hostA.frames);
+    const guestDeficit=guestExpected-(guestB.frames-guestA.frames);
+    if((hostDeficit>0||guestDeficit>0)&&hostDeficit<=1&&guestDeficit<=1){
+      await guest.waitForTimeout(3400);
+      [hostB,guestB]=await Promise.all([rtpSample(host,'host'),rtpSample(guest,'guest')]);
+    }
     const encodedFps=(hostB.frames-hostA.frames)*1000/(hostB.time-hostA.time);
     const decodedFps=(guestB.frames-guestA.frames)*1000/(guestB.time-guestA.time);
     const renderedFps=(guestB.rendered-guestA.rendered)*1000/(guestB.time-guestA.time);
@@ -929,6 +941,10 @@ try {
       await sender.waitForFunction(()=>!!window.MarmaladeRollingBuffer?.offer());
       let began=Date.now();
       await viewer.addInitScript(()=>{
+        // This scenario verifies full-resolution standby on a healthy desktop.
+        // The runner's advertised deviceMemory is bucketed and varies by VM;
+        // explicitly select the normal-memory branch, not the low-RAM policy.
+        Object.defineProperty(navigator,'deviceMemory',{configurable:true,get:()=>8});
         window.__earlyBufferedAttach=[];
         const original=Object.getOwnPropertyDescriptor(HTMLMediaElement.prototype,'src');
         Object.defineProperty(HTMLMediaElement.prototype,'src',{...original,set(value){
@@ -971,12 +987,22 @@ try {
       await sender.waitForFunction(()=>[...window.MarmaladeAddonBridge.state.connections.values()].some(e=>e.bufferedFile&&e.call?.open));
       console.log('PASS simultaneous original-file buffer and live standby without duplicate media output',height);
       // Measure actual full-quality live sender during buffering.
-      await sender.waitForFunction(height=>{
-        const e=[...window.MarmaladeAddonBridge.state.connections.values()].find(x=>x.bufferedFile&&x.call?.open);
-        const video=e?.call.peerConnection?.getSenders().find(x=>x.track?.kind==='video');
-        const p=video?.getParameters().encodings?.[0];
-        return video?.track?.getSettings().height>=height&&p?.maxBitrate>=2000000&&p?.maxFramerate>=24;
-      },height,{timeout:30000});
+      try{
+        await sender.waitForFunction(height=>{
+          const e=[...window.MarmaladeAddonBridge.state.connections.values()].find(x=>x.bufferedFile&&x.call?.open);
+          const video=e?.call.peerConnection?.getSenders().find(x=>x.track?.kind==='video');
+          const p=video?.getParameters().encodings?.[0];
+          return video?.track?.getSettings().height>=height&&p?.maxBitrate>=2000000&&p?.maxFramerate>=24;
+        },height,{timeout:30000});
+      }catch(error){
+        console.error('Standby sender diagnostics',await sender.evaluate(()=>{
+          const e=[...window.MarmaladeAddonBridge.state.connections.values()].find(x=>x.bufferedFile&&x.call?.open);
+          const v=e?.call?.peerConnection?.getSenders().find(x=>x.track?.kind==='video');
+          return {mode:e?.mode,standbyLow:e?.standbyLow,phoneOnCopy:e?.phoneOnCopy,slowLink:e?.slowLink,
+            qualityStepsDown:e?.qualityStepsDown,track:v?.track?.getSettings(),encodings:v?.getParameters()?.encodings};
+        }),await viewer.evaluate(()=>window.MarmaladeRollingBuffer?.getStatus()));
+        throw error;
+      }
       await viewer.waitForFunction(()=>{const c=document.querySelector('#guestPictureGuard');return c?.hidden&&c.width>0;});
       console.log('PASS full-quality live encoder remains active during original-file buffering',height);
       if(scenario!=='network'){
