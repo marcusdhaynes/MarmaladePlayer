@@ -3,7 +3,7 @@
 (()=>{
 'use strict';
 const $=id=>document.getElementById(id);
-const media=$('player'),monitor=$('hostMonitor'),subtitles=$('subtitleOverlay');
+const media=$('player'),monitor=$('hostMonitor'),subtitles=$('subtitleOverlay'),bitmapSubtitles=$('pgsSubtitleOverlay');
 if(!media)return;
 const canvas=document.createElement('canvas');
 const ctx=canvas.getContext('2d',{alpha:false});
@@ -22,12 +22,15 @@ let frameSource=null,frameCallback=null,lastFrameAt=0,lastMediaTime=NaN,manualCa
 let captionKey='',captionVisible=false,lastCaptionRefresh=0;
 let worker=null,workerTrack=null,workerInput=null,workerSource=null,workerFailed=false,workerFrames=0;
 let windowRatio=0,pipWindow=null,resizeHandler=null,captionSerial=0;
-let pictureWidth=0,pictureHeight=0;
+let pictureWidth=0,pictureHeight=0,lastBitmapFrame=null;
 const segmenter=typeof Intl.Segmenter==='function'?new Intl.Segmenter(undefined,{granularity:'word'}):null;
 const piPControls=['play','pause','previoustrack','nexttrack','seekbackward','seekforward','seekto'];
 let width=0,height=0,frame=0,notified=false;
-const source=()=>document.querySelector('.stage.host-monitor-active') &&
-  monitor?.readyState>=2 && monitor.videoWidth>0?monitor:media;
+const source=()=>{
+ const cover=$('guestLiveCover');
+ if(cover&&!cover.hidden&&cover.readyState>=2&&cover.videoWidth>0)return cover;
+ return document.querySelector('.stage.host-monitor-active')&&monitor?.readyState>=2&&monitor.videoWidth>0?monitor:media;
+};
 const gamma=()=>window.MarmaladeAdaptiveBrightness?.getLevel?.()?
   Math.max(.43,Math.min(1,Number(window.MarmaladeAdaptiveBrightness?.getGamma?.())||1)):1;
 function ensureDimensions(){
@@ -124,6 +127,8 @@ function stopWorker(){
  workerTrack=null;workerInput=null;workerSource=null;workerFrames=0;captionSerial++;
 }
 function startWorker(video){
+ // The canvas follows guest live/file handoffs without replacing the PiP track.
+ if(window.MarmaladeAddonBridge?.state.role==='guest')return false;
  if(workerFailed||typeof Worker!=='function'||typeof OffscreenCanvas!=='function'||
     typeof MediaStreamTrackProcessor!=='function'||typeof MediaStreamTrackGenerator!=='function'||
     typeof VideoFrame!=='function'||typeof createImageBitmap!=='function')return false;
@@ -189,12 +194,16 @@ function paintSubtitles(){
  if(now-lastCaptionRefresh>=65){lastCaptionRefresh=now;window.MarmaladeSubtitleRefresh?.();}
  const text=subtitles.hidden?'':subtitles.textContent||'';
  // Only reflow and rasterize on actual cue/style/size changes.
+ const bitmap=bitmapSubtitles&&!bitmapSubtitles.hidden&&bitmapSubtitles.width>0?bitmapSubtitles:null;
+ const bitmapFrame=bitmap?bitmap._pgsFrame||bitmap:null;
  const key=width+'x'+height+'|'+text+'|'+subtitles.style.cssText;
- if(key===captionKey)return;
+ if(key===captionKey&&bitmapFrame===lastBitmapFrame)return;
+ lastBitmapFrame=bitmapFrame;
  captionKey=key;
  captionCtx.clearRect(0,0,width,height);
- captionVisible=!!text.trim();
- if(!captionVisible){publishCaption();return;}
+ captionVisible=!!text.trim()||!!bitmap;
+ if(bitmap)captionCtx.drawImage(bitmap,(width-pictureWidth)/2,(height-pictureHeight)/2,pictureWidth,pictureHeight);
+ if(!text.trim()){publishCaption();return;}
  const style=getComputedStyle(subtitles),lines=text.split('\n');
  const userSize=Math.max(12,Math.min(64,Number(window.MarmaladeSubtitleFontSize?.())||24));
  // 10% of picture height at the normal 24px setting: ~20px on a
@@ -372,6 +381,7 @@ function clean(){
  window.MarmaladeAdaptiveBrightness?.setExternalPlayback?.(false);
 }
 pip.addEventListener('leavepictureinpicture',clean);
+pip.addEventListener('webkitpresentationmodechanged',()=>{if(pip.webkitPresentationMode!=='picture-in-picture'&&active)clean();});
 // Native PiP buttons must use the same transport events as the main player,
 // so host and guest playback stay synchronized.
 pip.addEventListener('pause',()=>{
@@ -404,21 +414,41 @@ media.addEventListener('pause',()=>{
  }
 });
 window.addEventListener('pagehide',clean);
+async function exit(){
+ if(document.pictureInPictureElement===pip)await document.exitPictureInPicture();
+ else if(pip.webkitPresentationMode==='picture-in-picture')pip.webkitSetPresentationMode('inline');
+ else clean();
+}
 async function enter(){
  if(starting)return false;
- if(document.pictureInPictureElement===pip){await document.exitPictureInPicture();return true;}
- if(!document.pictureInPictureEnabled||!pip.requestPictureInPicture)
-   throw new Error('This browser does not support standalone system Picture-in-Picture.');
+ if(active||document.pictureInPictureElement===pip){await exit();return true;}
+ const standard=!!(document.pictureInPictureEnabled&&pip.requestPictureInPicture);
+ const webkit=typeof pip.webkitSetPresentationMode==='function';
+ if(!standard&&!webkit)throw new Error('This browser does not support standalone system Picture-in-Picture.');
  if(media.readyState<2)throw new Error('Load a movie first.');
  if(!prepare()||!stream)throw new Error('The video could not be rendered for the mini-player.');
- if(pip.readyState<2)throw new Error('Preparing the video feed. Press Pop-Out again if it does not open.');
  starting=true;
  // Register before opening PiP so Chromium knows which native controls to show.
  installControls();
  try{
-   draw(); // Movie, subtitles and adaptive gamma composited BEFORE native PiP.
    worker?.postMessage({type:'active',value:true});
-   const win=await pip.requestPictureInPicture();
+   draw(); // Movie, subtitles and adaptive gamma composited BEFORE native PiP.
+   if(pip.readyState<2){
+     // A short readiness wait permits the first click and reopening after exit.
+     // It is bounded to avoid exhausting the browser's transient user gesture.
+     await new Promise((resolve,reject)=>{
+       const ready=()=>{if(pip.readyState>=2){clearTimeout(timer);pip.removeEventListener('loadeddata',ready);resolve();}};
+       const timer=setTimeout(()=>{pip.removeEventListener('loadeddata',ready);reject(Error('Video-only feed is not ready. Try Pop-Out again.'));},750);
+       pip.addEventListener('loadeddata',ready);ready();
+     });
+   }
+   let win;
+   if(standard)win=await pip.requestPictureInPicture();
+   else{
+     if(pip.webkitSupportsPresentationMode&&!pip.webkitSupportsPresentationMode('picture-in-picture'))throw Error('Video-only PiP unsupported for this stream');
+     pip.webkitSetPresentationMode('picture-in-picture');
+     if(pip.webkitPresentationMode!=='picture-in-picture')throw Error('Native video PiP did not open');
+   }
    active=true;trackWindowGeometry(win);window.MarmaladeAdaptiveBrightness?.setExternalPlayback?.(true);
    positionState();
    startLoop();
@@ -426,7 +456,7 @@ async function enter(){
  }catch(error){clean();throw error;}
  finally{starting=false;}
 }
-window.MarmaladeStandalonePiP={enter,isActive:()=>active,draw,getFrames:()=>worker?workerFrames:frame,
+window.MarmaladeStandalonePiP={enter,exit,isActive:()=>active,draw,getFrames:()=>worker?workerFrames:frame,
   hasVideoOnlySurface:()=>!!pip.srcObject,stop:clean,
   getDiagnostics:()=>({frames:worker?workerFrames:frame,pipeline:worker?'media-worker':'canvas-fallback',pictureWidth,pictureHeight,windowRatio,sourceReady:source()?.readyState||0,
     pipReady:pip.readyState,canvasWidth:width,canvasHeight:height,active})};

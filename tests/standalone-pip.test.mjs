@@ -119,7 +119,7 @@ handlers.pause();handlers.previoustrack();handlers.nexttrack();handlers.seekto({
 check('13: Native controls act on authoritative player',
  clicks.play===1&&clicks.back===1&&clicks.forward===1&&clicks.seek===1);
 check('14: No Document PiP or WebView overlay used',
- !source.includes('documentPictureInPicture')&&!source.includes('getUserMedia')&&
+ !source.includes('documentPictureInPicture')&&!html.includes('documentPictureInPicture.requestWindow')&&!source.includes('getUserMedia')&&
  !source.includes('getDisplayMedia'));
 events.get('pip:leavepictureinpicture')();
 check('15: PiP exit clears temporary handlers',Object.values(handlers).every(value=>value===null));
