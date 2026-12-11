@@ -13,7 +13,7 @@ raw=p.read_text()
 assert 'applicationId "app.marmaladeplayer.mobile.stable"' in raw
 raw,count=re.subn(r'(?m)^(\s*versionCode\s+)\d+\s*$',lambda m:m[1]+sys.argv[1],raw)
 assert count==1
-p.write_text(raw)
+p.write_text(raw + '\nandroid.buildTypes.debug.signingConfig = null\n' if 'android.buildTypes.debug.signingConfig = null' not in raw else raw)
 PY
 chmod +x gradlew
 for attempt in 1 2 3; do
@@ -22,6 +22,6 @@ for attempt in 1 2 3; do
   sleep "$((attempt*20))"
 done
 case "$kind" in
- Debug) cp app/build/outputs/apk/debug/app-debug.apk "$out" ;;
+ Debug) cp app/build/outputs/apk/debug/app-debug-unsigned.apk "$out" ;;
  Release) cp app/build/outputs/apk/release/app-release-unsigned.apk "$out" ;;
 esac
