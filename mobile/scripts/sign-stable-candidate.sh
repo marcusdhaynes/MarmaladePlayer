@@ -8,8 +8,10 @@ sdk="${ANDROID_HOME:-${ANDROID_SDK_ROOT:?Android SDK missing}}"
 tools="$(find "$sdk/build-tools" -type f -name apksigner | sort -V | tail -n1 | xargs dirname)"
 "$tools/apksigner" sign --ks "$ANDROID_KEYSTORE" --ks-key-alias "${ANDROID_KEY_ALIAS:?signing alias}" --ks-pass env:ANDROID_KS_PASS --key-pass env:ANDROID_KEY_PASS --out "$out" "$src"
 cert_report="$("$tools/apksigner" verify --print-certs "$out")"
-digest="$(printf '%s\n' "$cert_report" | sed -n 's/^Signer #1 certificate SHA-256 digest: //p')"
-printf 'Signed APK certificate SHA-256: %s\n' "$digest"
+# Newer apksigner may show a scheme or platform qualifier before "certificate".
+# Require exactly one unique public certificate digest across every report line.
+printf '%s\n' "$cert_report"
+digest="$(printf '%s\n' "$cert_report" | sed -nE 's/.*[Cc]ertificate SHA-256 digest:[[:space:]]*([0-9A-Fa-f]{64})[[:space:]]*$/\1/p' | tr '[:upper:]' '[:lower:]' | sort -u)"
 [[ "$digest" = "${ANDROID_CERT_SHA256,,}" ]] || { rm -f "$out"; echo 'Unexpected signing identity' >&2; exit 1; }
 "$tools/aapt" dump badging "$out" | grep -F "package: name='app.marmaladeplayer.mobile.stable' versionCode='$v'"
 ! "$tools/aapt" dump permissions "$out" | grep -E 'REQUEST_INSTALL_PACKAGES|UPDATE_PACKAGES_WITHOUT_USER_ACTION'
