@@ -15,4 +15,4 @@ jobs:
         with:
           node-version: '22'
       - run: node --check subtitle-intelligence.js && node --check subtitle-search.js
-      - run: node --test tests/subtitle-intelligence.test.cjs tests/subtitle-codec.test.cjs tests/subtitle-search-regression.cjs
+      - run: node --test tests/subtitle-intelligence.test.cjs tests/auto-subtitle-sync.test.cjs tests/subtitle-codec.test.cjs tests/subtitle-search-regression.cjs

@@ -439,7 +439,6 @@
     try{localStorage.setItem(offKey(),JSON.stringify(Object.fromEntries(Object.entries(records).sort((a,b)=>b[1]-a[1]).slice(0,250))));}catch{}
   }
   let generation=0,observedKey='',attempted='',manualKey='',job=null,timer=0,searchAbort=null,manualLoad=false,attempts=0,nextAttempt=0;
-  let alignedSource=null;
   const mediaKey=()=>bridge.subtitleMediaKey?.()||'';
   const invalidate=()=>{generation++;searchAbort?.abort();searchAbort=null;};
   const manual=()=>{const key=mediaKey();manualKey=key;invalidate();manualLoad=true;saveOff(key,false);};
@@ -467,24 +466,8 @@
         }
       }
     }
-    manualLoad=false;alignedSource=null;alignReference();
+    manualLoad=false;
   });
-  window.addEventListener('marmalade:subtitle-timing-changed',()=>{alignedSource=state.subtitles;if(state.subtitleAlignedCues){state.subtitleAlignedCues=null;state.subtitleAlignmentRevision=(state.subtitleAlignmentRevision||0)+1;window.MarmaladeSubtitleRefresh?.();}});
-  // The authoritative reference is a text track on this exact media, not an
-  // arbitrary second downloaded file. Existing manual offsets remain additive.
-  function alignReference(){
-    if(!state.subtitlesEnabled||!state.subtitles?.length||!state.subtitleLanguage||Number(state.subtitleOffsetSeconds||0)!==0||Number(state.subtitleTimingScale||1)!==1||
-       /^(?:player-track:|mkv-track:|shared-embedded:)/.test(state.subtitleIdentity||'')||alignedSource===state.subtitles)return;
-    if(state.role==='guest'&&!state.localVerified&&!state.bufferedMode&&state.source!=='hosted-guest')return;
-    const refs=bridge.subtitleNativeReference?.()||[];
-    for(const ref of refs){
-      if(!intelligence.match(ref.language,state.subtitleLanguage)||!ref.cues.length)continue;
-      const fit=intelligence.align(state.subtitles,ref.cues);
-      if(fit){state.subtitleAlignedCues=fit.cues;state.subtitleAlignmentRevision=(state.subtitleAlignmentRevision||0)+1;
-        alignedSource=state.subtitles;window.MarmaladeSubtitleRefresh?.();return;}
-    }
-    if(refs.some(r=>r.cues.length))alignedSource=state.subtitles;
-  }
   // Keep automatic discovery separate from the manual search form and its
   // AbortController. A year/episode mismatch is never silently selected.
   async function automaticExternal(name,prefs,signal){
@@ -640,7 +623,7 @@
   window.addEventListener('marmalade:media-cleared',()=>{resetHostCache('');for(const p of pendingShared.values())p.finish(null);});
   function schedule(){
     const key=mediaKey();
-    if(key!==observedKey){observedKey=key;attempted='';attempts=0;nextAttempt=0;manualKey='';manualLoad=false;alignedSource=null;invalidate();}
+    if(key!==observedKey){observedKey=key;attempted='';attempts=0;nextAttempt=0;manualKey='';manualLoad=false;invalidate();}
     if(!key||state.role!=='guest'||!el.stage.classList.contains('has-video')||state.subtitlesEnabled||manualKey===key||offRecords()[key]||attempted===key||attempts>=3||Date.now()<nextAttempt||job)return;
     clearTimeout(timer);
     timer=setTimeout(()=>{
@@ -651,10 +634,10 @@
   }
   for(const event of ['loadedmetadata','playing','durationchange'])bridge.media.addEventListener(event,schedule);
   for(const event of ['marmalade:room-joined','marmalade:video-selected','marmalade:library-video-selected','marmalade:media-cleared'])window.addEventListener(event,schedule);
-  bridge.media.textTracks?.addEventListener?.('addtrack',()=>{alignReference();if(!state.subtitlesEnabled){attempted='';schedule();}});
+  bridge.media.textTracks?.addEventListener?.('addtrack',()=>{if(!state.subtitlesEnabled){attempted='';schedule();}});
   // Guest metadata can arrive after the WebRTC stream. Cheap identity polling
   // only while a movie is present, no repeated provider requests per movie.
-  setInterval(()=>{schedule();alignReference();},2000);
+  setInterval(schedule,2000);
   schedule();
 
 })();

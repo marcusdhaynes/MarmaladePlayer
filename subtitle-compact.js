@@ -33,6 +33,16 @@
  timing.id='subSyncView';timing.className='sub-view sub-timing-pane';
  timing.setAttribute('role','tabpanel');timing.setAttribute('aria-labelledby','subSyncTab');
  timing.hidden=true;style.after(timing);
+ const autoSync=document.createElement('div');autoSync.className='sub-more-filters';
+ autoSync.innerHTML='<label style="display:flex;align-items:center;justify-content:space-between;gap:8px;font-weight:600" for="subAutomaticSync">Automatic Matching <input type="checkbox" role="switch" id="subAutomaticSync" aria-describedby="subAutomaticSyncStatus"></label><p class="sub-note" id="subAutomaticSyncStatus" aria-live="polite">Off · Original timestamps and manual Sync settings.</p>';
+ timing.prepend(autoSync);
+ const autoToggle=$('subAutomaticSync'),autoStatus=$('subAutomaticSyncStatus');
+ const refreshAuto=()=>{
+  const engine=window.MarmaladeAutoSubtitleSync;
+  autoToggle.checked=!!engine?.enabled();autoStatus.textContent=engine?.status()||'Off · Original timestamps and manual Sync settings.';
+ };
+ autoToggle.addEventListener('change',()=>window.MarmaladeAutoSubtitleSync?.setEnabled(autoToggle.checked));
+ window.addEventListener('marmalade:auto-subtitle-sync',refreshAuto);refreshAuto();
  const actions=panel.querySelector('.popover-actions');
  const subtitleName=$('subtitleName');
  if(subtitleName){subtitleName.classList.add('sub-caption-status');find.prepend(subtitleName);}
