@@ -8334,28 +8334,11 @@ html[data-reduce-transparency="true"] .guest-welcome-card{background:var(--surfa
       void window.MarmaladeNativeFloatingPlayer.returnToApp().catch(error=>notify('Cannot restore mini-player: '+error?.message));
     } else if(window.MarmaladeNativePictureInPicture?.returnToApp&&nativePipActive){
       void window.MarmaladeNativePictureInPicture.returnToApp().catch(()=>{});
-    } else if(window.documentPictureInPicture?.window){
-      window.documentPictureInPicture.window.close();
-    } else if(typeof pipWindow!=='undefined'&&pipWindow){
-      pipWindow.close();
     }
     document.body.classList.remove('native-pip-active','floating-overlay-active');
     setInteractivePip(false);
   });
 
-  // Document Picture-in-Picture keeps the actual video, timed subtitles,
-  // existing controls and shared playback state in one independently resizable OS window.
-  let pipWindow=null,stagePlaceholder=null,restoringPip=false;
-  const restoreDocumentPip=()=>{
-    if(restoringPip||!stagePlaceholder)return;
-    restoringPip=true;
-    if(stagePlaceholder.parentNode)stagePlaceholder.replaceWith(el.stage);
-    else document.querySelector('.screen-column')?.prepend(el.stage);
-    stagePlaceholder=null;pipWindow=null;restoringPip=false;
-    setInteractivePip(false);
-    window.MarmaladeAdaptiveBrightness?.setExternalPlayback?.(false);
-    revealControls();
-  };
   // Fullscreen from an interactive mini-window returns the actual player
   // to its primary window before requesting OS/browser fullscreen. An
   // external PiP window cannot fullscreen the original application's chrome.
@@ -8363,12 +8346,6 @@ html[data-reduce-transparency="true"] .guest-welcome-card{background:var(--surfa
     if(!el.stage.classList.contains('pip-interactive'))return;
     event.preventDefault();
     event.stopImmediatePropagation();
-    if(pipWindow){
-      pipWindow.close();
-      restoreDocumentPip();
-      void toggleFullscreen();
-      return;
-    }
     if(document.body.classList.contains('floating-overlay-active') &&
        window.MarmaladeNativeFloatingPlayer?.returnToApp){
       void window.MarmaladeNativeFloatingPlayer.returnToApp()
@@ -8438,9 +8415,11 @@ html[data-reduce-transparency="true"] .guest-welcome-card{background:var(--surfa
       catch(error){notify('Cannot restore player: '+String(error?.message||error));}
       return;
     }
-    if(pipWindow){pipWindow.close();restoreDocumentPip();return;}
     if(document.pictureInPictureElement){
       try{await document.exitPictureInPicture();}catch{}return;
+    }
+    if(window.MarmaladeStandalonePiP?.isActive?.()&&window.MarmaladeStandalonePiP.exit){
+      await window.MarmaladeStandalonePiP.exit();return;
     }
     if(media.webkitPresentationMode==='picture-in-picture'&&media.webkitSetPresentationMode){
       try{media.webkitSetPresentationMode('inline');}catch{}return;
@@ -8485,70 +8464,9 @@ html[data-reduce-transparency="true"] .guest-welcome-card{background:var(--surfa
         notify('Android Picture-in-Picture could not start: '+(error?.message||String(error)).slice(0,130));return;
       }
     }
-    // Prefer the original video element in a real Document PiP window where
-    // supported: no duplicate decoding, canvas or background frame timers.
-    if(window.documentPictureInPicture?.requestWindow){
-      try{
-        const dims=miniVideoDimensions();
-        const pop=await window.documentPictureInPicture.requestWindow({width:Math.round(280*dims.width/dims.height),height:280});
-        pipWindow=pop;
-        pop.document.documentElement.dataset.windowTheme=document.documentElement.dataset.windowTheme||'classic';
-        for(const attr of ['reduceTransparency','reduceMotion'])pop.document.documentElement.dataset[attr]=document.documentElement.dataset[attr]||'false';
-        window.MarmaladeInstallTooltips?.(pop.document);
-        stagePlaceholder=document.createComment('Marmalade video pop-out position');
-        el.stage.replaceWith(stagePlaceholder);
-        // Document PiP uses its own CSS scope. Reuse all existing styles,
-        // including the video SVG filter and native subtitle appearance.
-        const base=pop.document.createElement('base');
-        base.href=document.baseURI;pop.document.head.appendChild(base);
-        for(const original of document.querySelectorAll('style,link[rel="stylesheet"]'))
-          pop.document.head.appendChild(original.cloneNode(true));
-        const style=pop.document.createElement('style');
-        style.textContent=
-          'html,body{margin:0!important;padding:0!important;background:#050509!important;width:100%!important;height:100%!important;overflow:hidden!important}'+
-          '.stage{position:absolute!important;inset:0!important;width:100%!important;height:100%!important;aspect-ratio:auto!important;border-radius:0!important;border:0!important}'+
-          '.stage.pip-interactive .mini-player-overlay{display:none!important}'+purePipStyle;
-        pop.document.head.appendChild(style);
-        // This is the same original <video>, subtitle overlay, slider and
-        // SVG gamma filter. No copied playback state or duplicate decoder.
-        pop.document.body.appendChild(el.stage);
-        setInteractivePip(true);
-        window.MarmaladeSubtitleRefresh?.();
-        // A visible PiP window owns this timer: when the source tab goes
-        // background, captions and adaptive brightness must still advance.
-        const pipTick=pop.setInterval(()=>{
-          window.MarmaladeSubtitleRefresh?.();
-          window.MarmaladeAdaptiveBrightness?.tick?.();
-        },180);
-        pop.addEventListener('pagehide',()=>{
-          pop.clearInterval(pipTick);
-          restoreDocumentPip();
-        },{once:true});
-        pop.document.addEventListener('keydown',event=>{
-          if(event.key==='Escape'){
-            if(!el.settingsPanel.hidden){
-              pop.document.getElementById('closeSettingsPanel')?.click();
-              event.preventDefault();
-            }else if(!el.subtitlePanel.hidden){
-              pop.document.getElementById('closeSubtitlePanel')?.click();
-              event.preventDefault();
-            }
-          }
-          if(event.code==='Space'&&!event.repeat&&
-             !event.target.closest?.('button,input,textarea,select,[contenteditable]')){
-            event.preventDefault();el.play.click();
-          }
-        });
-        return;
-      }catch(error){
-        console.debug('Interactive external PiP unavailable',error);
-        try{pipWindow?.close();}catch{}
-        restoreDocumentPip();
-      }
-    }
-    // Desktop browsers without Document PiP can still expose a native
-    // video-only window with composited captions and brightness. On mobile
-    // avoid the additional compositor and use the original decoded surface.
+    // Always prefer video-only system PiP, even when Document PiP exists.
+    // The independent, muted compositor includes captions and leaves the
+    // original player, controls, audio and room connection in this page.
     if(!isMobile&&window.MarmaladeStandalonePiP?.enter){
       try{if(await window.MarmaladeStandalonePiP.enter())return;}
       catch(error){console.debug('Standalone system PiP unavailable',error);}
@@ -8563,11 +8481,8 @@ html[data-reduce-transparency="true"] .guest-welcome-card{background:var(--surfa
       try{prepareNativePipCaptions();media.webkitSetPresentationMode('picture-in-picture');return;}
       catch(error){clearNativePipCaptions();console.debug('Native video PiP unavailable',error);}
     }
-    // Some browsers expose PiP only through their own video context menu.
-    // If no web API succeeds, retain a working in-page floating player.
-    el.stage.classList.add('floating-player');
-    syncMiniVideoAspect();window.MarmaladeSubtitleReposition?.();
-    notify('System PiP is unavailable in this browser. Using the floating player inside the app.');
+    // Never substitute an ordinary window or an in-page floating panel.
+    notify('Video-only system Picture-in-Picture is unavailable in this browser.');
   });
   window.setInterval(()=>{updateBufferDisplay();updateSubtitles();updateStatusDisplay();},500);
 
@@ -10085,7 +10000,7 @@ html[data-reduce-transparency="true"] .guest-welcome-card{background:var(--surfa
 <script src="./subtitle-compact.js?v=20261126-audit-v3"></script>
 <script src="./seek-preview.js?v=20261127-timeline-acceptance-v4"></script>
 <script src="./adaptive-brightness.js?v=20261116-flashlight-lucide-v1"></script>
-<script src="./standalone-pip.js?v=20261126-background-pip-v2"></script>
+<script src="./standalone-pip.js?v=20261211-video-only"></script>
 <script type="module" src="./party-friends.js?v=20261203-unified-party"></script>
 </body>
 </html>

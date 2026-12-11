@@ -26,10 +26,12 @@ const browser=await chromium.launch({headless:true,
 try{
   const page=await browser.newPage({viewport:{width:900,height:680}});
   await page.addInitScript(()=>{
-    // Explicitly test the video-only desktop fallback when Document PiP
-    // is unavailable. Only the OS window API is shimmed; frames and
-    // compositing are produced by the real video pipeline.
-    Object.defineProperty(window,'documentPictureInPicture',{configurable:true,writable:true,value:undefined});
+    // Even when Document PiP is advertised, the button must only request
+    // native video PiP. Fail loudly if the app ever opens a document window.
+    window.__documentPipRequests=0;
+    Object.defineProperty(window,'documentPictureInPicture',{configurable:true,writable:true,value:{
+      async requestWindow(){window.__documentPipRequests++;throw Error('Document PiP is forbidden');}
+    }});
     let nativePip=null;
     window.__nativePipRequests=0;
     window.__pipSubtitlePaints=[];
@@ -111,7 +113,7 @@ try{
   const active=await page.evaluate(()=>{
     const diag=window.MarmaladeStandalonePiP.getDiagnostics();
     const pip=document.pictureInPictureElement;
-    return {diag,requests:window.__nativePipRequests,
+    return {diag,requests:window.__nativePipRequests,documentRequests:window.__documentPipRequests,mainPlaying:!document.getElementById('player').paused,
       separateVideo:pip?.id==='marmaladeStandalonePipVideo',
       muted:pip?.muted,hasStream:!!pip?.srcObject?.getVideoTracks().length,
       stageStillOwned:!!document.getElementById('dropZone'),
@@ -121,6 +123,8 @@ try{
       external:window.MarmaladeAdaptiveBrightness.isExternalPlayback()};
   });
   assert.equal(active.requests,1,'Pop-Out must use native system PiP');
+  assert.equal(active.documentRequests,0,'Never request Document PiP even when available');
+  assert.equal(active.mainPlaying,true,'Keep original video playing in the web app');
   assert.equal(active.separateVideo,true,'PiP has a standalone video-only surface');
   assert.equal(active.muted,true,'PiP composition must not duplicate audio output');
   assert.equal(active.hasStream,true,'PiP must have an actual canvas video track');
@@ -154,36 +158,18 @@ try{
   assert.equal(await page.evaluate(()=>
     window.MarmaladeAdaptiveBrightness.isExternalPlayback()),false,
     'Returning from PiP must restore the original brightness state');
-  // Exercise the preferred interactive external-window route separately.
-  // A same-origin test popup stands in for the browser's Document PiP window.
-  await page.evaluate(()=>{
-    window.__documentPipRequests=0;
-    window.documentPictureInPicture={
-      window:null,
-      async requestWindow(){
-        window.__documentPipRequests++;
-        const pop=window.open('about:blank','marmalade-pip-test','width=420,height=280');
-        if(!pop)throw Error('Could not open test PiP window');
-        this.window=pop;return pop;
-      }
-    };
-  });
+  // Reopening after closing must create another standalone video surface,
+  // not a document popup or a fallback to the application stage.
   await page.locator('#popoutBtn').click();
-  await page.waitForFunction(()=>{
-    const {el,media}=window.MarmaladeAddonBridge;
-    return el.stage.ownerDocument!==document&&el.stage.ownerDocument.getElementById('player')===media;
-  },null,{timeout:10000});
-  const interactive=await page.evaluate(()=>{
-    const {el,media}=window.MarmaladeAddonBridge;
-    return {requests:window.__documentPipRequests,playingSurface:el.stage.contains(media),
-      controls:el.stage.ownerDocument.getElementById('theaterControls')===el.controls||!!el.stage.ownerDocument.getElementById('theaterControls'),
-      standalone:window.MarmaladeStandalonePiP.isActive()};
-  });
-  assert.deepEqual(interactive,{requests:1,playingSurface:true,controls:true,standalone:false});
-  await page.evaluate(()=>window.MarmaladeAddonBridge.el.popoutBtn.click());
-  await page.waitForFunction(()=>window.MarmaladeAddonBridge.el.stage.ownerDocument===document,null,{timeout:10000});
-  assert.equal(await page.evaluate(()=>window.MarmaladeAdaptiveBrightness.isExternalPlayback()),false);
-  console.log('PASS preferred interactive external window preserves original player and restores it');
+  await page.waitForFunction(()=>window.MarmaladeStandalonePiP.isActive(),null,{timeout:10000});
+  assert.deepEqual(await page.evaluate(()=>({
+    requests:window.__nativePipRequests,documentRequests:window.__documentPipRequests,
+    video:document.pictureInPictureElement?.id,main:window.MarmaladeAddonBridge.el.stage.ownerDocument===document,
+    playing:!document.getElementById('player').paused
+  })),{requests:2,documentRequests:0,video:'marmaladeStandalonePipVideo',main:true,playing:true});
+  await page.locator('#popoutBtn').click();
+  await page.waitForFunction(()=>!window.MarmaladeStandalonePiP.isActive(),null,{timeout:10000});
+  console.log('PASS video-only PiP opens and reopens without moving the application or pausing its video');
   // Android floats the same WebView rather than creating a document popup.
   await page.evaluate(()=>window.dispatchEvent(
     new CustomEvent('marmalade:native-floating',{detail:{active:true}})));

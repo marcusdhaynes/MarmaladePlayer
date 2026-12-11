@@ -14,6 +14,7 @@ on:
       - public-movie-info.js
       - tests/rapid-ui.mjs
       - tests/pip-controls.mjs
+      - tests/standalone-pip.test.mjs
       - mobile/scripts/patch-native.mjs
       - tests/thumbnail-timing.mjs
       - .github/workflows/rapid-ui.yml
@@ -43,6 +44,7 @@ jobs:
       - run: node tests/subtitle-archive.test.cjs
       - run: node tests/subtitle-codec.test.cjs
       - run: node tests/rapid-ui.mjs
+      - run: node tests/standalone-pip.test.mjs
       - run: node tests/pip-controls.mjs
         id: pip
         if: ${{ !cancelled() }}
