@@ -484,11 +484,13 @@
   }
   function setTiming(seconds,scale=timingScale){
     if(!Number.isFinite(Number(seconds))||!Number.isFinite(scale)||scale<.8||scale>1.25)return false;
+    const changed=scale!==timingScale||tenths(seconds)!==Number(prefs.timing);
     timingScale=scale;
     prefs.timing=tenths(seconds);
     state.subtitleOffsetSeconds=prefs.timing;
     state.subtitleTimingScale=timingScale;
     writeTimingOffset();saveStyle();formatTiming();
+    if(changed)window.MarmaladeAutoSubtitleSync?.manualChanged?.();
     window.MarmaladeSubtitleRefresh?.();
     window.dispatchEvent(new CustomEvent('marmalade:subtitle-timing-changed',
       {detail:{seconds:prefs.timing,scale:timingScale,media:timingMedia,subtitle:timingSubtitle}}));
@@ -546,12 +548,12 @@
     },
     get:()=>Number(prefs.timing),
     getScale:()=>timingScale,
-    set:setTiming,
+    set:(seconds,scale)=>{window.MarmaladeAutoSubtitleSync?.manualChanged?.();return setTiming(seconds,scale);},
     align:(first,second)=>{
       const fit=window.MarmaladeSubtitleCodec?.fitTiming(first,second);
-      return !!fit&&setTiming(fit.seconds,fit.scale);
+      if(!fit)return false;window.MarmaladeAutoSubtitleSync?.manualChanged?.();return setTiming(fit.seconds,fit.scale);
     },
-    reset:()=>setTiming(0,1)
+    reset:()=>{window.MarmaladeAutoSubtitleSync?.manualChanged?.();return setTiming(0,1);}
   };
   prefs.timing=0;
   timingText.value='0.0';
@@ -572,16 +574,16 @@
       (Number.isFinite(preview.currentTime)?preview.currentTime:time):time;
     // Match the actual captured frame to the timestamp history rather than
     // subtracting a possibly stale average from the current host position.
-    if(state.role==='guest'&&state.source==='remote'&&!state.localVerified){
-      const capture=state.subtitleFrameCaptureAt,samples=state.subtitleClockSamples||[];
-      if(Number.isFinite(capture)&&samples.length&&capture>=samples[0].at){
-        let sample=null;for(let i=samples.length-1;i>=0;i--)if(samples[i].at<=capture){sample=samples[i];break;}
-        if(sample&&capture-sample.at<=1500){const elapsed=sample.run?Math.max(0,Math.min(.8,(capture-sample.at)/1000))*sample.rate:0;
-          return Math.max(0,sample.time+elapsed);}
-      }
+    if(state.role==='guest'&&(state.source==='remote'||state.bufferShowingLive)&&!state.localVerified){
+      const capture=state.bufferShowingLive?state.subtitleCoverCaptureAt:state.subtitleFrameCaptureAt,samples=state.subtitleClockSamples||[];
+      const now=performance.now(),fresh=now-(state.lastFrameLatencyReportAt||0)<5000;
+      const at=Number.isFinite(capture)&&capture<=now+100&&capture>=now-16000?capture:
+        now-(fresh?clamp((state.guestPresentationMs||0),0,8000):0);
+      const frame=window.MarmaladeSubtitleIntelligence?.frameMovieTime(samples,at,state.localClockOffsetMs);
+      if(Number.isFinite(frame))return frame;
     }
     const fresh=performance.now()-(state.lastFrameLatencyReportAt||0)<5000;
-    const remoteCorrection=state.role==='guest'&&state.source==='remote'&&!state.localVerified&&!state.bufferedMode&&fresh?
+    const remoteCorrection=state.role==='guest'&&state.source==='remote'&&!state.localVerified&&!state.bufferedMode&&fresh&&state.hostPlaying&&state.hostClockAdvancing!==false?
       clamp((state.guestPresentationMs||0)/1000,0,8):0;
     return (Number.isFinite(base)?base:0)-remoteCorrection;
   };

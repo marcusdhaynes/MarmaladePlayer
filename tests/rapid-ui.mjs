@@ -223,6 +223,34 @@ try{
   await page.screenshot({path:resolve(pictures,'subtitle-style-'+size.width+'x'+size.height+'.png'),animations:'disabled'});
   await page.locator('#subSyncTab').click();
   assert.equal(await page.locator('#subSyncView').isVisible(),true);
+  // Verify the actual switch, not a display-only preference.
+  assert.equal(await page.locator('#subAutomaticSync').isChecked(),false);
+  await page.evaluate(()=>{
+    const b=window.MarmaladeAddonBridge,{state,media}=b;
+    const source=Array.from({length:80},(_,i)=>({start:5+i*4,end:6+i*4,text:'Unique original dialogue number '+i}));
+    window.__autoSyncFixture={source,reference:b.subtitleNativeReference,oldFile:state.file,oldDuration:Object.getOwnPropertyDescriptor(media,'duration'),oldIdentity:state.subtitleIdentity,oldLanguage:state.subtitleLanguage};
+    state.role='host';state.source='file';state.file=new File(['fixture'],'sync-test.mp4');
+    state.subtitleIdentity='external:fixture';state.subtitleLanguage='en';state.subtitles=source;state.subtitlesEnabled=true;
+    Object.defineProperty(media,'duration',{configurable:true,get:()=>400});
+    b.subtitleNativeReference=()=>[{language:'en',cues:source.map(c=>({...c,start:c.start+2.5,end:c.end+2.5}))}];
+  });
+  await page.locator('#subAutomaticSync').check();
+  await page.waitForFunction(()=>Math.abs(window.MarmaladeAutoSubtitleSync.cues(window.__autoSyncFixture.source)[0].start-7.5)<.00001);
+  await page.locator('#subAutomaticSync').uncheck();
+  assert.equal(await page.evaluate(()=>window.MarmaladeAutoSubtitleSync.cues(window.__autoSyncFixture.source)===window.__autoSyncFixture.source),true,'Off immediately restores original cue array');
+  await page.locator('#subAutomaticSync').check();
+  await page.waitForFunction(()=>Math.abs(window.MarmaladeAutoSubtitleSync.cues(window.__autoSyncFixture.source)[0].start-7.5)<.00001);
+  await page.locator('#subtitleTimingFinePlus').click();
+  assert.equal(await page.locator('#subAutomaticSync').isChecked(),false,'Manual timing takes precedence');
+  assert.equal(await page.evaluate(()=>window.MarmaladeSubtitleTiming.get()),.1);
+  await page.locator('#subTimingReset').click();
+  await page.evaluate(()=>{
+    const b=window.MarmaladeAddonBridge,{state,media}=b,f=window.__autoSyncFixture;
+    b.subtitleNativeReference=f.reference;state.file=f.oldFile;state.subtitleIdentity=f.oldIdentity;state.subtitleLanguage=f.oldLanguage;
+    if(f.oldDuration)Object.defineProperty(media,'duration',f.oldDuration);else delete media.duration;
+    state.subtitles=[];state.subtitlesEnabled=false;state.source=null;
+    delete window.__autoSyncFixture;
+  });
   // Exercise the current word-level alignment control, not just its markup.
   await page.evaluate(()=>{
     const {state,media}=window.MarmaladeAddonBridge;
@@ -257,7 +285,7 @@ try{
   assert.equal(await page.locator('#subtitlePanel').isVisible(),subtitlesDocked,'Docked subtitles remain open; floating subtitles dismiss on outside pointer');
   if(subtitlesDocked)await page.locator('#closeSubtitlePanel').click();
 
-  // Five timing checks: real local host, local guest, buffered guest, remote
+  // Seven timing checks: real local host, local guest, buffered guest, remote
   // guest display correction and explicit offset plus paused seek.
   const timing=await page.evaluate(()=>{
     const bridge=window.MarmaladeAddonBridge;
@@ -283,10 +311,15 @@ try{
     state.localVerified=false;state.bufferedMode=true;state.source='hosted-guest';
     scenarios.push(['buffered guest',refresh()]);
     state.bufferedMode=false;state.source='remote';
-    state.sharedTime=10.75;state.sharedAt=performance.now();
-    state.hostPlaying=false;state.guestPresentationMs=500;
-    state.lastFrameLatencyReportAt=performance.now();
+    const now=performance.now();
+    state.sharedTime=10.75;state.sharedAt=now;state.hostPlaying=false;state.guestPresentationMs=500;
+    state.lastFrameLatencyReportAt=now;state.localClockOffsetMs=null;
+    state.subtitleFrameCaptureAt=now-500;
+    state.subtitleClockSamples=[{at:now-600,time:10.15,run:true,rate:1,revision:1},{at:now,time:10.75,run:false,rate:1,revision:2}];
     scenarios.push(['live receiver presented timeline',refresh()]);
+    state.subtitleFrameCaptureAt=now;scenarios.push(['settled paused receiver',refresh()]);
+    state.subtitleFrameCaptureAt=null;state.subtitleClockSamples=[];
+    scenarios.push(['paused without history',refresh()]);
     state.role='host';state.source='file';
     const field=document.getElementById('subtitleTiming');
     field.value='0.5';field.dispatchEvent(new Event('change',{bubbles:true}));
@@ -298,7 +331,7 @@ try{
     else delete media.currentTime;
     return scenarios;
   });
-  assert.deepEqual(timing.map(x=>x[1]),Array(5).fill('THE DESCENT TEST'),
+  assert.deepEqual(timing.map(x=>x[1]),['THE DESCENT TEST','THE DESCENT TEST','THE DESCENT TEST','THE DESCENT TEST','','','THE DESCENT TEST'],
    'Every independent subtitle clock scenario must render the correct caption: '+JSON.stringify(timing));
 
   await page.evaluate(()=>{

@@ -35,7 +35,7 @@ async function stamp(commit){
   if(!sw.includes("const CACHE = 'marmalade-shell-"+commit+"';"))throw Error('Unknown cache declaration');
   await writeFile('index.html',html);await writeFile('sw.js',sw);
   files['index.html']=hash(html);files['sw.js']=hash(sw);
-  for(const path of ['mkv-transcode-worker.js','vendor/libav-wasm/ffmpeg-core/ffmpeg-core.js','vendor/libav-wasm/ffmpeg-core/ffmpeg-core.wasm']){
+  for(const path of ['mkv-transcode-worker.js','subtitle-speech-worker.js','vendor/libav-wasm/ffmpeg-core/ffmpeg-core.js','vendor/libav-wasm/ffmpeg-core/ffmpeg-core.wasm','vendor/libav-wasm/subtitle-vad/ort.wasm.min.mjs','vendor/libav-wasm/subtitle-vad/ort-wasm-simd-threaded.mjs','vendor/libav-wasm/subtitle-vad/ort-wasm-simd-threaded.wasm','vendor/libav-wasm/subtitle-vad/silero_vad_v5.onnx']){
     // Older rollback snapshots do not have the video fallback.
     if(html.includes('auto-mkv-audio.js'))try{files[path]=hash(await readFile(path));}catch(error){if(error.code!=='ENOENT')throw error;}
   }
