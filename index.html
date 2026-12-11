@@ -4916,6 +4916,11 @@ html[data-reduce-transparency="true"] .guest-welcome-card{background:var(--surfa
           entry.bufferedFile=data.active;
           entry.bufferReady=null;
           if(wasBuffered&&!data.active){
+            // Low-memory standby applies only while the original file is visible.
+            // Restore the live budget immediately; the next file-link report
+            // may arrive seconds after the buffered player has failed.
+            entry.standbyLow=false;entry.slowLink=false;entry.slowFactor=1;
+            entry.qualityStepsDown=0;entry.congestedWindows=0;entry.clearQualityWindows=0;
             // Standby recovery must not inherit an old low-quality budget.
             entry.highBitrateFactor=1;entry.highHeadroomFactor=1;
             entry.highStableSamples=0;entry.highStressSamples=0;
