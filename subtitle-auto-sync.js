@@ -11,7 +11,8 @@ const roomKey=()=>bridge.subtitleMediaKey?.()||'';
 const notify=msg=>{message=msg;window.dispatchEvent(new Event('marmalade:auto-subtitle-sync'));};
 function refresh(){state.subtitleAlignmentRevision=(state.subtitleAlignmentRevision||0)+1;window.MarmaladeSubtitleRefresh?.();}
 function cancel(){
- epoch++;active=null;attempted=null;clearTimeout(timer);timer=0;
+ const previous=active;epoch++;active=null;attempted=null;clearTimeout(timer);timer=0;
+ if(previous)localWorker?.clients.delete(previous);
  if(remote){try{remote.conn.send({type:'subtitle-evidence-cancel',id:remote.id,key:remote.key});}catch{}remote.finish(null);}
  if(localWorker&&!localWorker.clients.size){localWorker.stop();localWorker=null;}
  result=null;state.subtitleAlignedCues=null;refresh();
@@ -116,6 +117,8 @@ function schedule(){
  if(/^(?:player-track:|mkv-track:|shared-embedded:)/.test(state.subtitleIdentity||'')){attempted=state.subtitles;notify('On · Embedded timing already authoritative.');return;}
  if(Number(state.subtitleOffsetSeconds||0)!==0||Number(state.subtitleTimingScale||1)!==1){notify('On · Manual correction exists; reset it to permit automatic matching.');return;}
  const k=roomKey(),d=duration();if(!k||!Number.isFinite(d)||d<=0)return;
+ const remoteKey=state.remoteFingerprint?'hash:'+state.remoteFingerprint:state.hostedUrl?'hosted:'+state.hostedUrl:'';
+ if(state.role==='guest'&&!localFile()&&(!remoteKey||!state.guestConn?.open))return;
  const source=state.subtitles,token=epoch,identity=state.subtitleIdentity;
  const guard=()=>enabled&&epoch===token&&state.subtitlesEnabled&&state.subtitles===source&&state.subtitleIdentity===identity&&roomKey()===k;
  attempted=source;const job={source,k};active=job;
@@ -131,7 +134,7 @@ function schedule(){
   if(!fit){
    const file=localFile();
    notify('On · Analyzing movie speech…');
-   const evidence=file?await requestLocal(file,d,job):state.role==='guest'?await requestRemote(k,d):null;
+   const evidence=file?await requestLocal(file,d,job):state.role==='guest'?await requestRemote(remoteKey,d):null;
    if(!guard())return;
    if(evidence)fit=engine.verifiedSpeech(source,evidence.speech,evidence.coverage);
   }
@@ -142,7 +145,7 @@ function schedule(){
   notify('On · '+fit.method+' · '+(fit.offset>=0?'+':'')+fit.offset.toFixed(2)+' s · '+(fit.scale*100).toFixed(3)+'%');
  })().catch(()=>{if(guard())notify('On · Matching unavailable. Original timing retained.');}).finally(()=>{if(active===job)active=null;});
 }
-function reset(){const prior=active;cancel();if(prior)localWorker?.clients.delete(prior);if(localWorker&&!localWorker.clients.size){localWorker.stop();localWorker=null;}if(enabled){notify('On · Waiting for current subtitles…');timer=setTimeout(schedule,500);}}
+function reset(){cancel();if(enabled){notify('On · Waiting for current subtitles…');timer=setTimeout(schedule,500);}}
 window.MarmaladeAutoSubtitleSync={enabled:()=>enabled,status:()=>message||'Off · Original timestamps and manual Sync settings.',setEnabled,manualChanged,cues:source=>engine.selectedCues(enabled,source,result),hostMessage,guestMessage};
 for(const event of ['marmalade:subtitles-loaded','marmalade:subtitles-changed','marmalade:media-cleared','marmalade:video-selected'])window.addEventListener(event,reset);
 for(const event of ['loadedmetadata','durationchange'])media.addEventListener(event,()=>{if(enabled)schedule();});

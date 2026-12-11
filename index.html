@@ -2252,7 +2252,7 @@ html[data-reduce-transparency="true"] .guest-welcome-card{background:var(--surfa
     state.subtitleIdentity='';
     state.subtitleLanguage='';state.subtitleAutomatic=false;
     state.subtitleAlignedCues=null;state.subtitleAlignmentRevision=(state.subtitleAlignmentRevision||0)+1;
-    state.subtitleFrameCaptureAt=null;state.subtitleClockSamples=[];
+    state.subtitleFrameCaptureAt=null;state.subtitleCoverCaptureAt=null;state.subtitleClockSamples=[];
     window.MarmaladeSubtitleTiming?.activate('','');
   }
   function cachedSubtitleFile(text,name){
@@ -2569,7 +2569,7 @@ html[data-reduce-transparency="true"] .guest-welcome-card{background:var(--surfa
     if (typeof media.requestVideoFrameCallback === 'function') {
       const frame = (now, metadata) => {
         if (state.role === 'guest' && state.source === 'remote') {
-          if(Number.isFinite(metadata?.captureTime))state.subtitleFrameCaptureAt=metadata.captureTime;
+          state.subtitleFrameCaptureAt=Number.isFinite(metadata?.captureTime)?metadata.captureTime:null;
           // Browser-estimated capture-to-display delay uses one local monotonic clock;
           // no unreliable cross-device wall-clock synchronization is required.
           // The guest reports timing only, never captions or picture content.
@@ -3695,6 +3695,10 @@ html[data-reduce-transparency="true"] .guest-welcome-card{background:var(--surfa
     cover.hidden=true;
     media.after(cover);
     state.liveCover=cover;
+    if(typeof cover.requestVideoFrameCallback==='function'){
+      const frame=(now,metadata)=>{if(state.liveCover!==cover)return;if(state.bufferShowingLive&&!cover.hidden){state.subtitleCoverCaptureAt=Number.isFinite(metadata?.captureTime)?metadata.captureTime:null;if(state.subtitlesEnabled)updateSubtitles();}cover.requestVideoFrameCallback(frame);};
+      cover.requestVideoFrameCallback(frame);
+    }
     return cover;
   }
   // The file window can run out a few seconds after the switch on a relay.
@@ -3744,7 +3748,7 @@ html[data-reduce-transparency="true"] .guest-welcome-card{background:var(--surfa
     }
     hideSharpening();
     const cover=ensureLiveCover();
-    if(cover.srcObject!==state.guestLiveStream)cover.srcObject=state.guestLiveStream;
+    if(cover.srcObject!==state.guestLiveStream){state.subtitleCoverCaptureAt=null;cover.srcObject=state.guestLiveStream;}
     cover.hidden=false;
     pictureGuardMinimum=0;
     if(pictureGuard)pictureGuard.hidden=true;
@@ -3765,7 +3769,7 @@ html[data-reduce-transparency="true"] .guest-welcome-card{background:var(--surfa
   function hideLiveDuringBuffer(){
     const cover=state.liveCover;
     if(cover){cover.pause();cover.hidden=true;}
-    state.bufferShowingLive=false;
+    state.bufferShowingLive=false;state.subtitleCoverCaptureAt=null;
     hideSharpening();
   }
   function ensureAudioUnlock(){
@@ -6222,9 +6226,11 @@ html[data-reduce-transparency="true"] .guest-welcome-card{background:var(--surfa
         const sampleAt=localSampleAt(data,receivedAt);
         const samples=state.subtitleClockSamples||(state.subtitleClockSamples=[]);
         const previous=samples.at(-1);
-        if(previous&&sampleAt<previous.at)samples.length=0;
-        samples.push({at:sampleAt,time:data.time,run:state.hostPlaying&&state.hostClockAdvancing!==false,rate:state.hostPlaybackRate||1,revision:data.revision});
-        while(samples.length>48||samples.length>1&&sampleAt-samples[0].at>12000)samples.shift();
+        const hostAt=Number.isFinite(data.sentAt)?data.sentAt:null;
+        if(!previous||hostAt===null||previous.hostAt===null||hostAt>previous.hostAt){
+          samples.push({at:sampleAt,hostAt,time:data.time,run:state.hostPlaying&&state.hostClockAdvancing!==false,rate:state.hostPlaybackRate??1,revision:data.revision});
+          while(samples.length>64||samples.length>1&&sampleAt-samples[0].at>16000)samples.shift();
+        }
         if(state.localVerified || state.bufferedMode)void syncSeekablePlayback();
       }
     }
@@ -6577,7 +6583,7 @@ html[data-reduce-transparency="true"] .guest-welcome-card{background:var(--surfa
         if (data.type === 'pong' && typeof data.at === 'number') {
           const receivedAt=performance.now();
           state.observedRtt=clamp(receivedAt-data.at,0,30000);
-          if(state.localVerified)recordLocalClockSample(data,receivedAt);
+          recordLocalClockSample(data,receivedAt);
           el.network.textContent = `${Math.max(0, Math.round(receivedAt-data.at))} MS RTT`;
         }
       });

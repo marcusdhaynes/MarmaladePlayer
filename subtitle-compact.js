@@ -199,7 +199,7 @@
   for(const h of headings)h.remove();
   const rows=[...studio.querySelectorAll('.subtitle-style-row')];
   const timingRow=studio.querySelector('.subtitle-timing-row');
-  if(timingRow)timing.prepend(timingRow);
+  if(timingRow)autoSync.after(timingRow);
   const notes=[...studio.querySelectorAll('.subtitle-settings-note')];
   if(notes[0])notes[0].remove();
   if(notes[1])notes[1].remove();

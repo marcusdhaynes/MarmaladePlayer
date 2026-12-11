@@ -257,7 +257,7 @@ try{
   assert.equal(await page.locator('#subtitlePanel').isVisible(),subtitlesDocked,'Docked subtitles remain open; floating subtitles dismiss on outside pointer');
   if(subtitlesDocked)await page.locator('#closeSubtitlePanel').click();
 
-  // Five timing checks: real local host, local guest, buffered guest, remote
+  // Seven timing checks: real local host, local guest, buffered guest, remote
   // guest display correction and explicit offset plus paused seek.
   const timing=await page.evaluate(()=>{
     const bridge=window.MarmaladeAddonBridge;
@@ -283,10 +283,15 @@ try{
     state.localVerified=false;state.bufferedMode=true;state.source='hosted-guest';
     scenarios.push(['buffered guest',refresh()]);
     state.bufferedMode=false;state.source='remote';
-    state.sharedTime=10.75;state.sharedAt=performance.now();
-    state.hostPlaying=false;state.guestPresentationMs=500;
-    state.lastFrameLatencyReportAt=performance.now();
+    const now=performance.now();
+    state.sharedTime=10.75;state.sharedAt=now;state.hostPlaying=false;state.guestPresentationMs=500;
+    state.lastFrameLatencyReportAt=now;state.localClockOffsetMs=null;
+    state.subtitleFrameCaptureAt=now-500;
+    state.subtitleClockSamples=[{at:now-600,time:10.15,run:true,rate:1,revision:1},{at:now,time:10.75,run:false,rate:1,revision:2}];
     scenarios.push(['live receiver presented timeline',refresh()]);
+    state.subtitleFrameCaptureAt=now;scenarios.push(['settled paused receiver',refresh()]);
+    state.subtitleFrameCaptureAt=null;state.subtitleClockSamples=[];
+    scenarios.push(['paused without history',refresh()]);
     state.role='host';state.source='file';
     const field=document.getElementById('subtitleTiming');
     field.value='0.5';field.dispatchEvent(new Event('change',{bubbles:true}));
@@ -298,7 +303,7 @@ try{
     else delete media.currentTime;
     return scenarios;
   });
-  assert.deepEqual(timing.map(x=>x[1]),Array(5).fill('THE DESCENT TEST'),
+  assert.deepEqual(timing.map(x=>x[1]),['THE DESCENT TEST','THE DESCENT TEST','THE DESCENT TEST','THE DESCENT TEST','','','THE DESCENT TEST'],
    'Every independent subtitle clock scenario must render the correct caption: '+JSON.stringify(timing));
 
   await page.evaluate(()=>{

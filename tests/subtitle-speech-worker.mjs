@@ -67,7 +67,7 @@ try{
  },duration);
  assert.ok(result.coverage.length>=4,'Independent audio windows decoded');
  assert.ok(result.speech.length>=25,'Real model identified spoken dialogue');
- const fit=engine.alignSpeech(original,result.speech,result.coverage);
+ const fit=engine.verifiedSpeech(original,result.speech,result.coverage);
  assert.ok(fit,'Evidence-based alignment must succeed on irregular spoken dialogue');
  assert.ok(Math.abs(fit.offset+3.2)<=.5,'Audio alignment error <= 500 ms, got '+fit.offset);
  assert.ok(fit.cues.every((cue,i)=>cue.text===original[i].text&&Math.abs((cue.end-cue.start)-(original[i].end-original[i].start))<1e-8),'Original cue content and duration preserved');
