@@ -223,6 +223,34 @@ try{
   await page.screenshot({path:resolve(pictures,'subtitle-style-'+size.width+'x'+size.height+'.png'),animations:'disabled'});
   await page.locator('#subSyncTab').click();
   assert.equal(await page.locator('#subSyncView').isVisible(),true);
+  // Verify the actual switch, not a display-only preference.
+  assert.equal(await page.locator('#subAutomaticSync').isChecked(),false);
+  await page.evaluate(()=>{
+    const b=window.MarmaladeAddonBridge,{state,media}=b;
+    const source=Array.from({length:80},(_,i)=>({start:5+i*4,end:6+i*4,text:'Unique original dialogue number '+i}));
+    window.__autoSyncFixture={source,reference:b.subtitleNativeReference,oldFile:state.file,oldDuration:Object.getOwnPropertyDescriptor(media,'duration'),oldIdentity:state.subtitleIdentity,oldLanguage:state.subtitleLanguage};
+    state.role='host';state.source='file';state.file=new File(['fixture'],'sync-test.mp4');
+    state.subtitleIdentity='external:fixture';state.subtitleLanguage='en';state.subtitles=source;state.subtitlesEnabled=true;
+    Object.defineProperty(media,'duration',{configurable:true,get:()=>400});
+    b.subtitleNativeReference=()=>[{language:'en',cues:source.map(c=>({...c,start:c.start+2.5,end:c.end+2.5}))}];
+  });
+  await page.locator('#subAutomaticSync').check();
+  await page.waitForFunction(()=>Math.abs(window.MarmaladeAutoSubtitleSync.cues(window.__autoSyncFixture.source)[0].start-7.5)<.00001);
+  await page.locator('#subAutomaticSync').uncheck();
+  assert.equal(await page.evaluate(()=>window.MarmaladeAutoSubtitleSync.cues(window.__autoSyncFixture.source)===window.__autoSyncFixture.source),true,'Off immediately restores original cue array');
+  await page.locator('#subAutomaticSync').check();
+  await page.waitForFunction(()=>Math.abs(window.MarmaladeAutoSubtitleSync.cues(window.__autoSyncFixture.source)[0].start-7.5)<.00001);
+  await page.locator('#subtitleTimingFinePlus').click();
+  assert.equal(await page.locator('#subAutomaticSync').isChecked(),false,'Manual timing takes precedence');
+  assert.equal(await page.evaluate(()=>window.MarmaladeSubtitleTiming.get()),.1);
+  await page.locator('#subTimingReset').click();
+  await page.evaluate(()=>{
+    const b=window.MarmaladeAddonBridge,{state,media}=b,f=window.__autoSyncFixture;
+    b.subtitleNativeReference=f.reference;state.file=f.oldFile;state.subtitleIdentity=f.oldIdentity;state.subtitleLanguage=f.oldLanguage;
+    if(f.oldDuration)Object.defineProperty(media,'duration',f.oldDuration);else delete media.duration;
+    state.subtitles=[];state.subtitlesEnabled=false;state.source=null;
+    delete window.__autoSyncFixture;
+  });
   // Exercise the current word-level alignment control, not just its markup.
   await page.evaluate(()=>{
     const {state,media}=window.MarmaladeAddonBridge;

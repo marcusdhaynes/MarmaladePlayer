@@ -548,12 +548,12 @@
     },
     get:()=>Number(prefs.timing),
     getScale:()=>timingScale,
-    set:setTiming,
+    set:(seconds,scale)=>{window.MarmaladeAutoSubtitleSync?.manualChanged?.();return setTiming(seconds,scale);},
     align:(first,second)=>{
       const fit=window.MarmaladeSubtitleCodec?.fitTiming(first,second);
-      return !!fit&&setTiming(fit.seconds,fit.scale);
+      if(!fit)return false;window.MarmaladeAutoSubtitleSync?.manualChanged?.();return setTiming(fit.seconds,fit.scale);
     },
-    reset:()=>setTiming(0,1)
+    reset:()=>{window.MarmaladeAutoSubtitleSync?.manualChanged?.();return setTiming(0,1);}
   };
   prefs.timing=0;
   timingText.value='0.0';

@@ -115,7 +115,7 @@ function schedule(){
  if(!enabled||!state.subtitlesEnabled||!state.subtitles?.length||active||attempted===state.subtitles)return;
  // Authored embedded cues are the exact movie's timestamps. No correction.
  if(/^(?:player-track:|mkv-track:|shared-embedded:)/.test(state.subtitleIdentity||'')){attempted=state.subtitles;notify('On · Embedded timing already authoritative.');return;}
- if(Number(state.subtitleOffsetSeconds||0)!==0||Number(state.subtitleTimingScale||1)!==1){notify('On · Manual correction exists; reset it to permit automatic matching.');return;}
+ if(Number(state.subtitleOffsetSeconds||0)!==0||Number(state.subtitleTimingScale||1)!==1){attempted=state.subtitles;notify('On · Saved manual timing retained. Reset manual timing and enable matching again to analyze.');return;}
  const k=roomKey(),d=duration();if(!k||!Number.isFinite(d)||d<=0)return;
  const remoteKey=state.remoteFingerprint?'hash:'+state.remoteFingerprint:state.hostedUrl?'hosted:'+state.hostedUrl:'';
  if(state.role==='guest'&&!localFile()&&(!remoteKey||!state.guestConn?.open))return;

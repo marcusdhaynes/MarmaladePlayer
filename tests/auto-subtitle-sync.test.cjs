@@ -18,3 +18,12 @@ test('speech evidence corrects an offset and rejects contradictory cuts',()=>{
  assert.ok(fit);assert.ok(Math.abs(fit.offset-4.2)<=.11);
  assert.equal(a.verifiedSpeech(source,ref.map((c,i)=>i>90?{...c,start:c.start+18,end:c.end+18}:c),null),null);
 });
+
+test('delayed results cannot affect a different cue array or disabled playback',()=>{
+ const original=fixture(),corrected=a.mapTiming(original,1,2.5),result={source:original,cues:corrected};
+ for(let pass=0;pass<20;pass++){
+  assert.equal(a.selectedCues(false,original,result),original);
+  assert.equal(a.selectedCues(true,original,result),corrected);
+  const next=fixture(pass+1);assert.equal(a.selectedCues(true,next,result),next);
+ }
+});
