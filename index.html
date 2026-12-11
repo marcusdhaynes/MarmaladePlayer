@@ -859,7 +859,7 @@ html[data-reduce-transparency="true"] .guest-welcome-card{background:var(--surfa
                 <div id="mlCards" class="ml-cards" aria-label="Videos in the selected library"></div>
               </div>
             </div>
-            <input id="mlDirectoryInput" type="file" webkitdirectory directory multiple hidden aria-label="Select a video folder without requiring persistent folder permissions">
+            <input id="mlDirectoryInput" type="file" webkitdirectory directory multiple tabindex="-1" style="position:absolute;width:1px;height:1px;opacity:0;pointer-events:none;overflow:hidden" aria-label="Select a video folder without requiring persistent folder permissions">
             <input id="mlFilesInput" type="file" multiple accept="video/*,.mkv,.mp4,.avi,.mov,.webm,.m4v,.wmv,.mpeg,.mpg,.ts,.vob" hidden aria-label="Select video files directly">
             <input id="mlQuickFiles" type="file" multiple accept="video/*,.mkv,.mp4,.avi,.mov,.webm,.m4v,.wmv,.mpeg,.mpg,.ts,.vob" hidden aria-label="Import video files into the current library">
             <div id="mlDialog" class="ml-dialog" role="dialog" aria-modal="true" aria-labelledby="mlDialogTitle" hidden>
@@ -2252,7 +2252,7 @@ html[data-reduce-transparency="true"] .guest-welcome-card{background:var(--surfa
     state.subtitleIdentity='';
     state.subtitleLanguage='';state.subtitleAutomatic=false;
     state.subtitleAlignedCues=null;state.subtitleAlignmentRevision=(state.subtitleAlignmentRevision||0)+1;
-    state.subtitleFrameCaptureAt=null;state.subtitleClockSamples=[];
+    state.subtitleFrameCaptureAt=null;state.subtitleCoverCaptureAt=null;state.subtitleClockSamples=[];
     window.MarmaladeSubtitleTiming?.activate('','');
   }
   function cachedSubtitleFile(text,name){
@@ -2492,6 +2492,9 @@ html[data-reduce-transparency="true"] .guest-welcome-card{background:var(--surfa
   function rememberGuestPicture(now=performance.now(),force=false){
     if(state.role!=='guest'||!['remote','buffered-guest'].includes(state.source)||media.readyState<2||!media.videoWidth||!media.videoHeight)return false;
     if(pictureGuard&&!pictureGuard.hidden)return false;
+    // Never overwrite the retained original-quality frame with a low-tier
+    // standby image, even after a temporarily qualified live frame.
+    if(pictureGuardMinimum&&media.videoHeight<pictureGuardMinimum)return false;
     if(!force&&now-pictureGuardAt<400)return !!pictureGuard;
     if(!pictureGuard){
       pictureGuard=document.createElement('canvas');pictureGuard.id='guestPictureGuard';
@@ -2516,7 +2519,8 @@ html[data-reduce-transparency="true"] .guest-welcome-card{background:var(--surfa
     if(pictureGuard&&pictureGuardAt){
       // Never reveal a low-resolution standby over a previously clear picture.
       if(state.source==='buffered-guest'){
-        pictureGuardMinimum=Math.min(pictureGuard.height,Number(state.requestedQuality)||1080,Number(state.sourceHeight)||1080);
+        const expected=Math.min(media.videoHeight||pictureGuard.height,Number(state.requestedQuality)||1080,Number(state.sourceHeight)||1080);
+        pictureGuardMinimum=Math.max(pictureGuardMinimum,expected);
       }
       pictureGuard.hidden=false;pictureGuardEpoch++;pictureGuardSource=null;
     }
@@ -2527,16 +2531,28 @@ html[data-reduce-transparency="true"] .guest-welcome-card{background:var(--surfa
     pictureGuardSource=source;
     const release=()=>{
       if(epoch!==pictureGuardEpoch||pictureGuardSource!==source||(media.srcObject||media.getAttribute('src'))!==source||media.readyState<2)return;
-      if(state.source==='remote'&&pictureGuardMinimum>0&&media.videoHeight<pictureGuardMinimum){
+      if(pictureGuardMinimum>0&&media.videoHeight<pictureGuardMinimum){
         if(typeof media.requestVideoFrameCallback==='function')media.requestVideoFrameCallback(release);
         else media.addEventListener('resize',release,{once:true});
         return;
       }
-      pictureGuard.hidden=true;pictureGuardSource=null;pictureGuardMinimum=0;
+      pictureGuard.hidden=true;pictureGuardSource=null;
+      // A single good standby frame is not proof of stable recovery.
+      // Keep the resolution floor until the original-file decoder returns.
+      if(state.source==='buffered-guest'&&!state.bufferShowingLive)pictureGuardMinimum=0;
     };
     if(typeof media.requestVideoFrameCallback==='function')media.requestVideoFrameCallback(release);
     else media.addEventListener('loadeddata',release,{once:true});
   }
+  function protectGuestFrame(){
+    if(state.role!=='guest'||!pictureGuard||!pictureGuardMinimum||state.source!=='remote')return;
+    if(media.videoHeight>0&&media.videoHeight<pictureGuardMinimum){
+      if(pictureGuard.hidden){pictureGuard.hidden=false;pictureGuardEpoch++;pictureGuardSource=null;armGuestPictureRelease();}
+    }else if(media.videoHeight>=pictureGuardMinimum&&!pictureGuard.hidden){
+      armGuestPictureRelease();
+    }
+  }
+  media.addEventListener('resize',protectGuestFrame);
   function clearGuestPicture(){
     pictureGuardEpoch++;pictureGuard?.remove();pictureGuard=null;pictureGuardAt=0;pictureGuardSource=null;pictureGuardMinimum=0;
   }
@@ -2569,7 +2585,7 @@ html[data-reduce-transparency="true"] .guest-welcome-card{background:var(--surfa
     if (typeof media.requestVideoFrameCallback === 'function') {
       const frame = (now, metadata) => {
         if (state.role === 'guest' && state.source === 'remote') {
-          if(Number.isFinite(metadata?.captureTime))state.subtitleFrameCaptureAt=metadata.captureTime;
+          state.subtitleFrameCaptureAt=Number.isFinite(metadata?.captureTime)?metadata.captureTime:null;
           // Browser-estimated capture-to-display delay uses one local monotonic clock;
           // no unreliable cross-device wall-clock synchronization is required.
           // The guest reports timing only, never captions or picture content.
@@ -2589,9 +2605,9 @@ html[data-reduce-transparency="true"] .guest-welcome-card{background:var(--surfa
           state.remoteVideoFrameCount++;
           state.remoteFramesAvailable = true;
         }
-        if(state.role==='guest')rememberGuestPicture(now);
+        if(state.role==='guest'){protectGuestFrame();rememberGuestPicture(now);}
         // Refresh captions against presented frames, not a 500 ms polling grid.
-        window.MarmaladeSubtitleRefresh?.();
+        if(state.subtitlesEnabled||!el.subtitlePanel.hidden)window.MarmaladeSubtitleRefresh?.();
         if (!el.fpsOverlay.hidden && !media.paused && media.readyState >= 2) {
           if (!state.fpsAt) { state.fpsAt = now; state.fpsFrames = 0; }
           state.fpsFrames++;
@@ -3695,6 +3711,24 @@ html[data-reduce-transparency="true"] .guest-welcome-card{background:var(--surfa
     cover.hidden=true;
     media.after(cover);
     state.liveCover=cover;
+    if(typeof cover.requestVideoFrameCallback==='function'){
+      const frame=(now,metadata)=>{
+        if(state.liveCover!==cover)return;
+        if(state.bufferShowingLive){
+          const qualified=!pictureGuardMinimum||cover.videoHeight>=pictureGuardMinimum;
+          if(pictureGuardMinimum&&pictureGuard){
+            cover.hidden=!qualified;
+            pictureGuard.hidden=qualified;
+          }
+          if(!cover.hidden){
+            state.subtitleCoverCaptureAt=Number.isFinite(metadata?.captureTime)?metadata.captureTime:null;
+            if(state.subtitlesEnabled)window.MarmaladeSubtitleRefresh?.();
+          }
+        }
+        cover.requestVideoFrameCallback(frame);
+      };
+      cover.requestVideoFrameCallback(frame);
+    }
     return cover;
   }
   // The file window can run out a few seconds after the switch on a relay.
@@ -3733,7 +3767,7 @@ html[data-reduce-transparency="true"] .guest-welcome-card{background:var(--surfa
       hold.hidden=false;
       const cover=state.liveCover;
       if(cover){
-        if(cover.videoHeight>=720){cover.hidden=false;try{cover.pause();}catch{}}
+        if(cover.videoHeight>=Math.max(720,pictureGuardMinimum)){cover.hidden=false;try{cover.pause();}catch{}}
         else{try{cover.pause();}catch{}cover.hidden=true;}
       }
       if(!media.paused)media.pause();
@@ -3744,10 +3778,11 @@ html[data-reduce-transparency="true"] .guest-welcome-card{background:var(--surfa
     }
     hideSharpening();
     const cover=ensureLiveCover();
-    if(cover.srcObject!==state.guestLiveStream)cover.srcObject=state.guestLiveStream;
-    cover.hidden=false;
-    pictureGuardMinimum=0;
-    if(pictureGuard)pictureGuard.hidden=true;
+    if(cover.srcObject!==state.guestLiveStream){state.subtitleCoverCaptureAt=null;cover.srcObject=state.guestLiveStream;}
+    // Do not uncover an unqualified standby during the original-file handoff.
+    const qualified=!pictureGuardMinimum||cover.videoHeight>=pictureGuardMinimum;
+    cover.hidden=!qualified;
+    if(pictureGuard&&qualified)pictureGuard.hidden=true;
     state.bufferShowingLive=true;
     state.waitingForBuffer=false;
     if(!media.paused)media.pause();
@@ -3765,7 +3800,7 @@ html[data-reduce-transparency="true"] .guest-welcome-card{background:var(--surfa
   function hideLiveDuringBuffer(){
     const cover=state.liveCover;
     if(cover){cover.pause();cover.hidden=true;}
-    state.bufferShowingLive=false;
+    state.bufferShowingLive=false;state.subtitleCoverCaptureAt=null;
     hideSharpening();
   }
   function ensureAudioUnlock(){
@@ -5260,7 +5295,7 @@ html[data-reduce-transparency="true"] .guest-welcome-card{background:var(--surfa
       // Other guests, audio, and verified local playback stay untouched.
       if(height>STREAM_HEIGHT && state.source==='file' && state.broadcasting &&
          !media.paused && previous && secs>=1.4) {
-        if(fps<18){
+        if(fps<20){
           entry.goodFpsWindows=0;
           entry.lowFpsWindows=(entry.lowFpsWindows||0)+1;
           if(entry.lowFpsWindows>=2 && !entry.motionRescue){
@@ -6005,7 +6040,7 @@ html[data-reduce-transparency="true"] .guest-welcome-card{background:var(--surfa
         if(oldLocalUrl)URL.revokeObjectURL(oldLocalUrl);
         media.autoplay = true;
         media.playsInline = true;
-        state.source = 'remote';
+        state.source = 'remote';state.subtitleFrameCaptureAt=null;
         // Reapply native listening volume on each incoming stream. Do not
         // leave an earlier autoplay-fallback mute latched onto a new stream.
         state.audioUnlockRequired=false;
@@ -6179,6 +6214,7 @@ html[data-reduce-transparency="true"] .guest-welcome-card{background:var(--surfa
         localNotice('Host switched movies. Returning to the new streamed video…');
       }
       const previousMediaKey=subtitleMediaKey();
+      if(state.remoteFingerprint&&data.fingerprint&&state.remoteFingerprint!==data.fingerprint)clearGuestPicture();
       state.remoteFingerprint = data.fingerprint || null;
       state.remoteFileName = data.name;
       if(subtitleMediaKey()!==previousMediaKey){
@@ -6221,9 +6257,13 @@ html[data-reduce-transparency="true"] .guest-welcome-card{background:var(--surfa
         const sampleAt=localSampleAt(data,receivedAt);
         const samples=state.subtitleClockSamples||(state.subtitleClockSamples=[]);
         const previous=samples.at(-1);
-        if(previous&&sampleAt<previous.at)samples.length=0;
-        samples.push({at:sampleAt,time:data.time,run:state.hostPlaying&&state.hostClockAdvancing!==false,rate:state.hostPlaybackRate||1,revision:data.revision});
-        while(samples.length>48||samples.length>1&&sampleAt-samples[0].at>12000)samples.shift();
+        const hostAt=Number.isFinite(data.sentAt)?data.sentAt:null;
+        // Keep original host timestamps so later clock calibration does not
+        // move previously sampled frames or discard the pre-seek history.
+        if(!previous||hostAt===null||previous.hostAt===null||hostAt>previous.hostAt){
+          samples.push({at:sampleAt,hostAt,time:data.time,run:state.hostPlaying&&state.hostClockAdvancing!==false,rate:state.hostPlaybackRate??1,revision:data.revision});
+          while(samples.length>64||samples.length>1&&sampleAt-samples[0].at>16000)samples.shift();
+        }
         if(state.localVerified || state.bufferedMode)void syncSeekablePlayback();
       }
     }
@@ -6575,7 +6615,7 @@ html[data-reduce-transparency="true"] .guest-welcome-card{background:var(--surfa
         if (data.type === 'pong' && typeof data.at === 'number') {
           const receivedAt=performance.now();
           state.observedRtt=clamp(receivedAt-data.at,0,30000);
-          if(state.localVerified)recordLocalClockSample(data,receivedAt);
+          recordLocalClockSample(data,receivedAt);
           el.network.textContent = `${Math.max(0, Math.round(receivedAt-data.at))} MS RTT`;
         }
       });
@@ -9983,19 +10023,19 @@ html[data-reduce-transparency="true"] .guest-welcome-card{background:var(--surfa
 </script>
 <script src="./mkv-decoder-io.js?v=20261120-webview-range-audio-v2"></script>
 <script src="./auto-mkv-audio.js?v=20261204-isolated-codec-recovery"></script>
-<script src="./rolling-buffer.js?v=20261202-phone-copy"></script>
+<script src="./rolling-buffer.js?v=20261209-live-priority"></script>
 <script src="./public-movie-info.js?v=20261120-metascore-lookup-v1" defer></script>
 <script src="./movie-info.js?v=20261120-metascore-lookup-v1" defer></script>
-<script src="./media-library.js?v=20261126-audit-v5" defer></script>
+<script src="./media-library.js?v=20261209-directory-selection" defer></script>
 <script src="./games.js?v=20261126-audit-v4" defer></script>
 <script src="./subtitle-codec.js?v=20261126-natural-subtitles-v1"></script>
 <script src="./subtitle-archive.js?v=20261112-subdl-zip-v2"></script>
-<script src="./watch-sync-subtitles.js?v=20261208-presentation-clock"></script>
-<script src="./subtitle-intelligence.js?v=2"></script>
+<script src="./watch-sync-subtitles.js?v=20261209-frame-clock"></script>
+<script src="./subtitle-intelligence.js?v=4"></script>
 <script src="./settings-layout.js?v=20261208-layout-fix"></script>
 <script src="./updates.js?v=20261203-condensed"></script>
 <script src="./subtitle-match.js?v=20261112-matching-v1"></script>
-<script src="./subtitle-search.js?v=20261208-auto-v2"></script>
+<script src="./subtitle-search.js?v=20261209-evidence"></script>
 <script src="./rapid-controls.js?v=20261203-unified-party"></script>
 <script src="./subtitle-compact.js?v=20261126-audit-v3"></script>
 <script src="./seek-preview.js?v=20261127-timeline-acceptance-v4"></script>

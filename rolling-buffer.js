@@ -251,22 +251,48 @@
    for(const c of hostChannels)if(c.open)fetching.add(hostLaneInfo.get(c)?.entry);
    const entries=[...(state?.connections?.values()||[])].filter(e=>e.conn?.open&&e.call&&!e.localMirror&&!fetching.has(e));
    let rate=livePriorityBudget(entries.map(e=>e.liveTransferHealth),entries.length>0);
-   // A guest whose link is slower than the movie watches the live bridge.
-   // While the movie plays, its file only gets what the live picture leaves
-   // (10% probe above the measured link so a faster link is discovered);
-   // while paused the file runs at full speed.
-   const playing=bridge()?.media?.paused===false;
-   // A phone on its buffered copy is exempt: its live picture is a 300 kbps
-   // standby and the copy is already sized to its link. Capped at 1.1x its
-   // own measured rate, the copy never measured more than about 1.3 Mbps on a
-   // 3 Mbps link (weak link test), so its bitrate fell to the floor.
-   if(playing)for(const e of state?.connections?.values()||[]){
-     if(!fetching.has(e)||e.phoneOnCopy||!e.slowLink||!e.fileLink||Date.now()-e.fileLink.at>10000)continue;
-     const leftover=Math.max(256000,e.fileLink.linkBps*1.1-(e.liveTargetBps||e.fileLink.liveBps||0));
-     rate=Math.min(rate,Math.round(leftover/8));
-   }
+   // Preserve the already-qualified single-receiver slow-link pacing. Its
+   // RTP and bulk lanes share one physical link even when loss reports lag.
+   // With multiple receivers this restriction belongs to the individual peer.
+   if(fetching.size===1)rate=Math.min(rate,singleGuestTransferRate([...fetching][0],bridge()?.media?.paused===false));
    if(state)state.originalFileRateLimit=rate;
    return rate;
+ }
+ // Pace the constrained guest only. Observed file goodput under our own
+ // limiter is not an independent estimate of available link capacity.
+ // An uncongested or unmeasured link must periodically be allowed to grow.
+ function singleGuestTransferRate(entry,playing,wall=Date.now()){
+   const f=entry?.fileLink;
+   if(!playing||entry?.phoneOnCopy||!entry?.slowLink||!f||wall-f.at>10000)return 32*BLOCK;
+   return Math.min(32*BLOCK,Math.round(Math.max(256000,f.linkBps*1.1-(entry.liveTargetBps||f.liveBps||0))/8));
+ }
+ function hasMultipleBulkGuests(){
+   let first;
+   for(const c of hostChannels)if(c.open){
+     const entry=hostLaneInfo.get(c)?.entry;if(!entry)continue;
+     if(first&&entry!==first)return true;
+     first=entry;
+   }
+   return false;
+ }
+ function guestTransferRate(entry,playing,wall=Date.now(),mono=root?.performance?.now?.()??wall){
+   const f=entry?.fileLink,h=entry?.liveTransferHealth;
+   if(!playing||entry?.phoneOnCopy||!entry?.slowLink||!f||wall-f.at>10000)return 32*BLOCK;
+   const fresh=h&&mono>=h.at&&mono-h.at<=6000;
+   if(!fresh||!h.pressure)return 32*BLOCK;
+   const measured=Math.max(0,Number(f.fileBps)||0);
+   const leftover=Math.max(256000,(Number(f.linkBps)||0)*1.1-(entry.liveTargetBps||f.liveBps||0));
+   // Never decrease below the file throughput already demonstrated.
+   return Math.min(32*BLOCK,Math.max(PART,Math.round(Math.max(measured,leftover)/8)));
+ }
+ const peerSchedulers=new WeakMap();
+ function peerTransferScheduler(entry){
+   let schedule=peerSchedulers.get(entry);
+   if(!schedule){
+     schedule=createTransferScheduler({rate:()=>hasMultipleBulkGuests()?guestTransferRate(entry,bridge()?.media?.paused===false):32*BLOCK,now:()=>root?.performance?.now?.()??Date.now()});
+     peerSchedulers.set(entry,schedule);
+   }
+   return schedule;
  }
  const scheduleHostPart=createTransferScheduler({rate:roomTransferRate,now:()=>root?.performance?.now?.()??Date.now()});
  const MAX_BULK_GUESTS=32;
@@ -361,7 +387,9 @@
        part=null;
        const offset=pos;
        pos+=count;
-       if(!await scheduleHostPart(payload.length,authorized,()=>reply({type:'part',id:m.id,offset,bytes:payload})))return false;
+       const allowed=()=>authorized()&&abortId!==m.id;
+       if(hasMultipleBulkGuests()&&!await peerTransferScheduler(entry)(payload.length,allowed,()=>{}))return false;
+       if(!await scheduleHostPart(payload.length,allowed,()=>reply({type:'part',id:m.id,offset,bytes:payload})))return false;
      }
      reply({type:'done',id:m.id});
      return true;
@@ -1436,7 +1464,7 @@
      memoryTight:memoryTight(),diskPending:s.disk?.pending||0,
      hedges:s.hedges||0,stepSwitches:s.stepSwitches||0,slowLink:s.slowLink||null,playFileMbps:s.playFileBps!=null?Math.round(s.playFileBps/1e4)/100:null,laneMbps:[s.conn,...(s.aux?.values()||[])].filter(c=>c?.open).map(c=>Math.round((s.laneRates?.get(c)||0)/1e4)/100),timeline:(s.timeline||[]).slice(-40),...transferHealth(s,root?.performance?.now?.()??Date.now())};
  }
- if(typeof module!=='undefined'&&module.exports)module.exports={memoryTight,ahead,changedWindow,goal,playable,validRange,openDiskCache,bufferStatus,createTransferScheduler,createLivePriorityBudget,createTransferWindow,waitTransferCapacity,resumeRange,interruptedRange,transferHealth,splitRange,readParallel,recordBlockGoodput,rejectChannelRequests,retryBufferDelay,preflightPlayable,rangeDeadline,rangeTimeoutError,recoverableRangeFailure,TARGET};
+ if(typeof module!=='undefined'&&module.exports)module.exports={memoryTight,ahead,changedWindow,goal,playable,validRange,openDiskCache,bufferStatus,createTransferScheduler,createLivePriorityBudget,singleGuestTransferRate,guestTransferRate,createTransferWindow,waitTransferCapacity,resumeRange,interruptedRange,transferHealth,splitRange,readParallel,recordBlockGoodput,rejectChannelRequests,retryBufferDelay,preflightPlayable,rangeDeadline,rangeTimeoutError,recoverableRangeFailure,TARGET};
  if(!root)return;
  root.MarmaladeRollingBuffer={offer,hostChannel,closeHost,observe,stop,rebind,announce,kick:()=>{if(session)kick(session);},
    mediaUrl:()=>session&&!session.closed?session.url||'':'',

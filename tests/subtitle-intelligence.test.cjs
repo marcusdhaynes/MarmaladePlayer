@@ -32,3 +32,32 @@ test('ambiguous repeated dialogue and reversed anchors fail closed',()=>{
  const distinct=source.map((c,i)=>({...c,text:'Unique dialogue number '+i}));
  assert.equal(a.align(distinct,distinct.map((c,i)=>({...c,start:(11-i)*20,end:(11-i)*20+2}))),null);
 });
+
+test('presented frame clock uses calibrated host timestamps and never interpolates a seek',()=>{
+ const samples=[
+  {at:1000,hostAt:11000,time:20,run:true,rate:1,revision:1},
+  {at:1400,hostAt:11400,time:20.4,run:true,rate:1,revision:1},
+  {at:1800,hostAt:11800,time:90,run:false,rate:1,revision:2},
+  {at:2200,hostAt:12200,time:90,run:false,rate:1,revision:2}
+ ];
+ assert.ok(Math.abs(a.frameMovieTime(samples,1200,10000)-20.2)<1e-9);
+ assert.ok(Math.abs(a.frameMovieTime(samples,1600,10000)-20.6)<1e-9);
+ assert.equal(a.frameMovieTime(samples,2000,10000),90);
+ assert.equal(a.frameMovieTime(samples,2500,10000),90);
+ assert.equal(a.frameMovieTime(samples,900,10000),null);
+ assert.equal(a.frameMovieTime(samples,4000,10000),null);
+ assert.ok(Math.abs(a.frameMovieTime(samples,1300,10100)-20.4)<1e-9);
+});
+
+test('independent speech windows recover a verified global offset without changing duration or text',()=>{
+ let t=4,seed=3817;const rand=()=>{seed=(seed*48271)%2147483647;return seed/2147483647;};
+ const source=[];for(let i=0;i<160;i++){t+=.7+rand()*3.5;const duration=.6+rand()*1.5;source.push({start:t,end:t+duration,text:'Original caption '+i});t+=duration;}
+ const ref=source.map(c=>({start:c.start+4.2,end:c.end+4.2,text:'Translated reference'}));
+ const result=a.alignSpeech(source,ref);
+ assert.ok(result);assert.ok(Math.abs(result.offset-4.2)<.11);assert.ok(result.evidenceWindows>=4);
+ for(let i=0;i<source.length;i++){assert.equal(result.cues[i].text,source[i].text);assert.ok(Math.abs((result.cues[i].end-result.cues[i].start)-(source[i].end-source[i].start))<1e-9);}
+ assert.equal(a.alignSpeech(source,source),null,'Already synchronized cues remain unchanged');
+ assert.equal(a.alignSpeech(source,ref.map((c,i)=>({...c,start:c.start+(i>80?15:0),end:c.end+(i>80?15:0)}))),null,'Different cuts are not treated as global shifts');
+ const periodic=Array.from({length:100},(_,i)=>({start:4+i*4,end:6+i*4,text:'Caption'}));
+ assert.equal(a.alignSpeech(periodic,periodic.map(c=>({...c,start:c.start+2,end:c.end+2}))),null,'Ambiguous periodic matches fail closed');
+});

@@ -2567,7 +2567,9 @@
     ui.delete.addEventListener('click',()=>void removeLibrary());
     ui.directoryInput.addEventListener('change',event=>{
       const chosen=[...event.target.files||[]];
-      event.target.value='';
+      // Reset before the next picker opens (pickFolder already does this).
+      // Clearing a directory FileList synchronously in its change handler
+      // can interrupt WebKit's asynchronous folder-selection completion.
       if(!chosen.length){
         // Honest failure for system webviews (Minternet without its add-on,
         // app WebViews): the picker can appear to work yet return nothing
