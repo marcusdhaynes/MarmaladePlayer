@@ -61,17 +61,17 @@ function startWeb() {
   return new Promise(resolve => server.listen(WEB_PORT, '127.0.0.1', () => resolve(server)));
 }
 
+// Measure both the actual heap peak and retained objects after collection.
 async function heap(page) {
-  const js = await page.evaluate(() => performance.memory ? performance.memory.usedJSHeapSize : null);
-  let cdpHeap = null;
+  const cdp = await page.context().newCDPSession(page);
   try {
-    const cdp = await page.context().newCDPSession(page);
-    await cdp.send('Performance.enable').catch(() => {});
-    const perf = await cdp.send('Performance.getMetrics');
-    cdpHeap = perf?.metrics?.find(item => item.name === 'JSHeapUsedSize')?.value ?? null;
-    await cdp.detach().catch(() => {});
-  } catch { /* CDP heap is optional when performance.memory is present */ }
-  return js || cdpHeap || 0;
+    const before = await cdp.send('Runtime.getHeapUsage');
+    await cdp.send('HeapProfiler.collectGarbage');
+    const after = await cdp.send('Runtime.getHeapUsage');
+    return {peak:before.usedSize, retained:after.usedSize};
+  } finally {
+    await cdp.detach();
+  }
 }
 
 async function launch() {
@@ -113,7 +113,8 @@ try {
     const at = Math.round((Date.now() - started) / 1000);
     const [hostHeap, guestHeap] = await Promise.all([heap(host), heap(guest)]);
     const buffer = await guest.evaluate(() => window.MarmaladeRollingBuffer?.getStatus?.() || null);
-    const row = {at, hostHeap, guestHeap, seconds: buffer?.seconds ?? null, cacheBytes: buffer?.cacheBytes ?? null,
+    const row = {at, hostHeap:hostHeap.retained, guestHeap:guestHeap.retained,
+      hostPeak:hostHeap.peak, guestPeak:guestHeap.peak, seconds: buffer?.seconds ?? null, cacheBytes: buffer?.cacheBytes ?? null,
       source: await guest.evaluate(() => window.MarmaladeAddonBridge.state.source)};
     samples.push(row);
     console.log('HEAP', JSON.stringify(row));
@@ -125,6 +126,14 @@ try {
   assert.equal(late.source, 'buffered-guest', 'Guest left the original-file buffer');
   assert(late.seconds == null || late.seconds < 200, 'Guest buffer grew past the rolling window: ' + late.seconds);
   assert(late.cacheBytes == null || late.cacheBytes < 32 * 1024 * 1024, 'Guest chunk cache is unbounded: ' + late.cacheBytes);
+  for (const sample of samples) {
+    for (const side of ['hostPeak','guestPeak']) {
+      assert(sample[side] > 0 && sample[side] < 450 * 1024 * 1024,
+        side + ' exceeded the existing heap cap at ' + sample.at + 's: ' + sample[side]);
+    }
+    assert(sample.cacheBytes == null || sample.cacheBytes < 32 * 1024 * 1024,
+      'Guest chunk cache exceeded its limit at ' + sample.at + 's');
+  }
   for (const side of ['hostHeap', 'guestHeap']) {
     assert(late[side] > 0, side + ' was not measured');
     assert(late[side] < 450 * 1024 * 1024, side + ' is too large for a rolling window: ' + late[side]);
