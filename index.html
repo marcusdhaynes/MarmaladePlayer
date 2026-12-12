@@ -4027,12 +4027,18 @@ html[data-reduce-transparency="true"] .guest-welcome-card{background:var(--surfa
       // file. A host relocate, including a real rewind, is several seconds
       // and has to land once that spot is playable.
       const relocate=gap>0.8||gap<-4;
-      if(ahead>=3){
-        hideLiveDuringBuffer();
-        if(Number.isFinite(at)){
-          if(relocate)seekWithoutSnapBack(media, at);
-          else if(gap<-0.3)media.playbackRate=0.92;
+      if(ahead>=3&&Number.isFinite(at)){
+        // Keep the live picture until the file is actually decoded at the
+        // shared movie position. A seek is asynchronous; hiding the cover
+        // first exposes a zero-time frame or a previous keyframe.
+        if(media.seeking)return;
+        if(relocate){
+          try{media.currentTime=at;}catch{}
+          return;
         }
+        if(media.readyState<2)return;
+        if(gap<-0.3)media.playbackRate=0.92;
+        hideLiveDuringBuffer();
         state.waitingForBuffer=false;
         if(state.hostPlaying&&media.paused){try{await media.play();}catch{needsTapToPlay(true);}}
       }
@@ -4064,9 +4070,9 @@ html[data-reduce-transparency="true"] .guest-welcome-card{background:var(--surfa
         if(showLiveDuringBuffer()){window.MarmaladeRollingBuffer?.kick();return;}
         if(!state.waitingForBuffer){state.waitingForBuffer=true;notifyWaiting(false);}
         if(!media.paused)media.pause();
-        if(((revisionChanged&&Math.abs(drift)>1)||Math.abs(drift)>8) &&
-           (revisionChanged||nowMs-syncHardSeekAt>1200))hardSeek(expected);
-        state.localLastSync=state.hostSyncVersion;
+        // Do not seek to an absent range, even after a host seek. Preserve
+        // the current frame until the requested position is buffered.
+        // Keep the revision pending so the eventual handoff seeks once.
         window.MarmaladeRollingBuffer?.kick();return;
       }
     }
@@ -9988,7 +9994,7 @@ html[data-reduce-transparency="true"] .guest-welcome-card{background:var(--surfa
 </script>
 <script src="./mkv-decoder-io.js?v=20261120-webview-range-audio-v2"></script>
 <script src="./auto-mkv-audio.js?v=20261204-isolated-codec-recovery"></script>
-<script src="./rolling-buffer.js?v=20261202-phone-copy"></script>
+<script src="./rolling-buffer.js?v=20261212-playback-recovery"></script>
 <script src="./public-movie-info.js?v=20261120-metascore-lookup-v1" defer></script>
 <script src="./movie-info.js?v=20261120-metascore-lookup-v1" defer></script>
 <script src="./media-library.js?v=20261126-audit-v5" defer></script>
