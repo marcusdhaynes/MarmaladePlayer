@@ -2,8 +2,9 @@
 // the page heap. Slow-link (the file cannot keep up, so the live picture,
 // lanes, hedges and the disk prefetch all run) and a normal link, in
 // Chromium; and a Firefox guest on the normal link. Chromium reports
-// performance.memory; Firefox exposes no page heap reading, so its run
-// asserts that the guest kept playing and the page never died.
+// both uncollected heap usage and retained heap after collection. Firefox
+// exposes no comparable page heap reading, so its run asserts that the
+// guest kept playing and the page never died.
 import assert from 'node:assert/strict';
 import {createServer} from 'node:http';
 import {mkdtempSync, readFileSync, rmSync, statSync} from 'node:fs';
@@ -20,9 +21,9 @@ const PEER_PORT = 39092;
 const SOAK_MS = Number(process.env.MARMALADE_MEMORY_SOAK_MS || 600000);
 const SHAPE = process.env.MARMALADE_MEMORY_SHAPE !== '0';
 const FIREFOX = process.env.MARMALADE_MEMORY_FIREFOX !== '0';
-// Bounds: the late heap may not sit more than 48 MB above the early heap,
-// may not climb faster than 3 MB a minute over the last two thirds, and
-// may never pass 400 MB.
+// Bounds: retained heap may not sit more than 48 MB above its early heap
+// or climb faster than 3 MB a minute over the last two thirds. Uncollected
+// and retained heap samples must both stay below 400 MB.
 const GROWTH_LIMIT = 48 * 1048576, SLOPE_LIMIT = 3 * 1048576, PEAK_LIMIT = 400 * 1048576;
 const dir = mkdtempSync(join(tmpdir(), 'marmalade-soak-'));
 const movie = join(dir, 'movie.webm');
@@ -92,8 +93,20 @@ async function launchFirefox() {
   }
 }
 const base = 'http://127.0.0.1:' + WEB_PORT + '/';
-async function heapOf(page) {
-  return page.evaluate(() => performance.memory ? performance.memory.usedJSHeapSize : null).catch(() => null);
+async function heapOf(page, browser) {
+  if (browser.browserType().name() !== 'chromium') return null;
+  const cdp = await page.context().newCDPSession(page);
+  try {
+    const raw = await page.evaluate(() => performance.memory?.usedJSHeapSize ?? null);
+    const before = await cdp.send('Runtime.getHeapUsage');
+    await cdp.send('HeapProfiler.collectGarbage');
+    const after = await cdp.send('Runtime.getHeapUsage');
+    assert(Number.isFinite(after.usedSize) && after.usedSize > 0, 'Missing retained heap measurement');
+    return {raw: Math.max(raw || 0, before.usedSize, after.usedSize),
+      retained: after.usedSize, backing: after.backingStorageSize ?? null};
+  } finally {
+    await cdp.detach();
+  }
 }
 async function sample(page) {
   return page.evaluate(() => {
@@ -164,13 +177,28 @@ async function runPair(label, hostBrowser, guestBrowser) {
   while (Date.now() - started < SOAK_MS) {
     await new Promise(resolve => setTimeout(resolve, 30000));
     const at = (Date.now() - started) / 60000;
-    const row = {min: Math.round(at * 10) / 10, host: await heapOf(host), guest: await heapOf(guest), g: await sample(guest)};
+    const [hostHeap, guestHeap] = await Promise.all([heapOf(host,hostBrowser),heapOf(guest,guestBrowser)]);
+    const row = {min: at, host: hostHeap?.retained ?? null, guest: guestHeap?.retained ?? null,
+      hostRaw: hostHeap?.raw ?? null, guestRaw: guestHeap?.raw ?? null,
+      hostBacking: hostHeap?.backing ?? null, guestBacking: guestHeap?.backing ?? null,
+      g: await sample(guest)};
+    for (const side of ['host','guest']) {
+      const raw = row[side+'Raw'];
+      if (raw !== null) assert(raw < PEAK_LIMIT, label+' '+side+' raw heap exceeded cap: '+raw);
+    }
+    if(row.g){
+      assert(row.g.cacheMB <= 24, label+' guest memory cache exceeded 24 MB');
+      assert(row.g.diskMB <= 256, label+' guest disk cache exceeded 256 MB');
+    }
     // Keep the host clock in the log to diagnose unexpected timeline resets.
     row.presentation=await guest.evaluate(()=>({...window.__soakPresentation}));
     row.hostTime=await host.locator('#player').evaluate(v=>v.currentTime);
     rows.push(row);
-    console.log(label, JSON.stringify({min: row.min, hostMB: row.host && +(row.host / 1048576).toFixed(1),
-      guestMB: row.guest && +(row.guest / 1048576).toFixed(1), ...row.g, hostTime:row.hostTime, presentedSeconds:row.presentation.seconds, presentedFrames:row.presentation.frames, sourceSwitches:row.presentation.sourceSwitches}));
+    const mb = value => value === null ? null : +(value / 1048576).toFixed(1);
+    console.log(label, JSON.stringify({min: +row.min.toFixed(2), hostMB: mb(row.host),
+      guestMB: mb(row.guest), hostRawMB: mb(row.hostRaw), guestRawMB: mb(row.guestRaw),
+      hostBackingMB: mb(row.hostBacking), guestBackingMB: mb(row.guestBacking),
+      ...row.g, hostTime:row.hostTime, presentedSeconds:row.presentation.seconds, presentedFrames:row.presentation.frames, sourceSwitches:row.presentation.sourceSwitches}));
   }
   const presentation=await guest.evaluate(()=>({...window.__soakPresentation}));
   const result = {label, room, crashed, guestMoved:presentation.seconds, presentedFrames:presentation.frames, sourceSwitches:presentation.sourceSwitches, wall: (Date.now() - started) / 1000, side: {}};
@@ -180,9 +208,12 @@ async function runPair(label, hostBrowser, guestBrowser) {
     const third = Math.max(1, Math.floor(values.length / 3));
     const early = values.slice(0, third).reduce((a, p) => a + p[1], 0) / third;
     const late = values.slice(-third).reduce((a, p) => a + p[1], 0) / third;
-    result.side[side] = {earlyMB: +(early / 1048576).toFixed(1), lateMB: +(late / 1048576).toFixed(1),
-      peakMB: +(Math.max(...values.map(p => p[1])) / 1048576).toFixed(1),
-      slopeMBperMin: +(slope(values.slice(third)) / 1048576).toFixed(2)};
+    const rawValues = rows.map(r => [r.min,r[side+'Raw']]).filter(p => Number.isFinite(p[1]));
+    result.side[side] = {earlyMB: early / 1048576, lateMB: late / 1048576,
+      peakMB: Math.max(...rawValues.map(p => p[1])) / 1048576,
+      retainedPeakMB: Math.max(...values.map(p => p[1])) / 1048576,
+      slopeMBperMin: slope(values.slice(third)) / 1048576,
+      rawSlopeMBperMin: slope(rawValues.slice(third)) / 1048576};
   }
   await hostContext.close().catch(() => {}); await guestContext.close().catch(() => {});
   return result;
