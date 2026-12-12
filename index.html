@@ -3998,8 +3998,20 @@ html[data-reduce-transparency="true"] .guest-welcome-card{background:var(--surfa
       }
       return;
     }
-    if(state.source==='buffered-guest'&&bufferAhead()<0.35&&!media.seeking){
-      if(showLiveDuringBuffer())return;
+    if(state.source==='buffered-guest'){
+      const at=window.MarmaladeRollingBuffer?.hostPosition?.();
+      const ahead=window.MarmaladeRollingBuffer?.aheadOfHost?.();
+      // Never resume a previously buffered segment while a different movie
+      // position is being filled. Recovery must not play the old keyframe.
+      if(media.seeking)return;
+      if(Number.isFinite(at)&&Number.isFinite(ahead)&&at<media.duration-.15&&ahead<.35){
+        if(!showLiveDuringBuffer()&&!media.paused)media.pause();
+        return;
+      }
+      if(Number.isFinite(at)&&Math.abs(at-media.currentTime)>4){
+        return;
+      }
+      if(bufferAhead()<0.35&&showLiveDuringBuffer())return;
     }
     if(!media.paused&&media.readyState>=3)return;
     guestResumeAt=now;
