@@ -1,4 +1,10 @@
 import assert from 'node:assert/strict';
+import {createRequire} from 'node:module';
+const {subtitleRecoveryAction}=createRequire(import.meta.url)('../rolling-buffer.js');
+assert.equal(subtitleRecoveryAction('Subtitle type is not header',false,true),'alternate');
+assert.equal(subtitleRecoveryAction('Subtitle type is not header',true,true),'live');
+assert.equal(subtitleRecoveryAction('Subtitle type is not header',false,false),'live');
+assert.equal(subtitleRecoveryAction('Injected recoverable buffered playback failure',false,true),'normal');
 import {createServer} from 'node:http';
 import {readFileSync,mkdtempSync,rmSync} from 'node:fs';
 import {tmpdir} from 'node:os';
@@ -1245,6 +1251,20 @@ try {
       },null,{timeout:15000});
       assert.equal(await viewer.locator('#player').evaluate(v=>v.currentSrc),original);
       console.log('PASS paused rewind, resumed playback and contiguous buffer to end',height);
+      // Inject the exact reported decoder error at a nonzero movie position.
+      // The same room/host clock must survive, even when the media element
+      // switches to a source-relative MediaStream clock.
+      await viewer.evaluate(()=>{
+        const s=window.MarmaladeAddonBridge.state;
+        window.__subtitleFaultBefore={room:s.code,control:s.guestConn,clock:s.sharedTime};
+        window.MarmaladeRollingBuffer.stop(true,'Subtitle type is not header');
+      });
+      await viewer.waitForFunction(()=>{
+        const s=window.MarmaladeAddonBridge.state,old=window.__subtitleFaultBefore;
+        return s.source==='remote'&&s.guestConn===old.control&&s.code===old.room&&s.sharedTime>=old.clock-2;
+      },null,{timeout:10000});
+      assert(await sender.locator('#player').evaluate(v=>v.currentTime>650),'Guest subtitle failure must not reset the host movie');
+      console.log('PASS subtitle decoder failure preserves room and shared movie clock',height);
     }finally{await viewer.close();await sender.close();}
   }
   if(scenario==='all'||scenario==='multi'){
