@@ -44,6 +44,14 @@
  // Lane count: memory pressure, or a small phone (same cap as before).
  function laneTight(){return memoryTight()||smallDevice()&&mobileDevice();}
  let session=null,failedKey='',retryAt=0;
+ let subtitleFault=null;
+ function isSubtitleHeaderError(reason){
+   return /subtitle\s+type\s+is\s+not\s+header/i.test(String(reason||''));
+ }
+ function subtitleRecoveryAction(reason,alreadyTried,hasAlternate){
+   if(!isSubtitleHeaderError(reason))return 'normal';
+   return !alreadyTried&&hasAlternate?'alternate':'live';
+ }
  // Phone copy (phone guests only): the host re-encodes its movie into a
  // buffered 1080p H.264 copy sized to this phone's link (phone-copy.js).
  // Its fragments live at addresses in a virtual file, so the same lanes
@@ -436,20 +444,28 @@
  function stop(fallback=false,reason=''){
    const s=session;if(!s)return;
    if(fallback)try{bridge().state.lastBufferStop={reason:String(reason).slice(0,160),phone:!!s.phone,at:Date.now()};}catch{}
-   session=null;cancel(s);
    const a=bridge();
+   // Retain the current picture before the old MediaSource is revoked.
+   if(s.attached&&a?.state.source==='buffered-guest')a.holdGuestPicture?.();
+   session=null;cancel(s);
    if(!a)return;
    if(s.attached&&a.state.source==='buffered-guest'){
      a.state.bufferedMode=false;a.state.waitingForBuffer=false;
-     a.holdGuestPicture?.();a.media.pause();a.media.removeAttribute('src');a.media.srcObject=null;a.media.load();
+     a.media.pause();a.media.removeAttribute('src');a.media.srcObject=null;a.media.load();
      if(s.remoteOff)a.media.disableRemotePlayback=false;
      a.state.source=null;
    }
    if(fallback&&a.state.role==='guest'&&a.state.guestConn===s.control&&!a.state.localVerified){
+     const action=subtitleRecoveryAction(reason,subtitleFault?.id===s.offer.id,!s.phone&&s.workerKind==='standard'&&s.ready);
      failedKey=s.offer.id;retryAt=Date.now()+retryBufferDelay(reason,s.ready);
+     if(action!=='normal'){
+       subtitleFault={id:s.offer.id,alternate:action==='alternate',blocked:action==='live'};
+       if(action==='live')retryAt=Infinity;
+     }
      send(s,{type:'buffered-file-active',id:s.offer.id,active:false});
      if(!a.state.activateGuestLive?.())send(s,{type:'requestmedia',reason:'buffered-file-fallback'});
-     a.notify?.('Original-file buffer recovering; live standby used when connected. '+String(reason).slice(0,100));
+     if(action==='normal')a.notify?.('Original-file buffer recovering; live standby used when connected. '+String(reason).slice(0,100));
+     else console.warn('Original-file decoder subtitle metadata fault; preserving live playback',reason);
    }
  }
  // A healthy-looking RTC channel can silently stop delivering data.
@@ -1343,13 +1359,19 @@
      }
      const module=s.phone?null:await import('./vendor/libav-wasm/index.js');
      const base=new URL('./vendor/libav-wasm/',document.baseURI).href;
-     for(const workerUrl of s.phone?[]:[new URL('worker.js',base).href,new URL('./mkv-asyncify-worker.js',document.baseURI).href]){
+     const standardWorker=new URL('worker.js',base).href;
+     const alternateWorker=new URL('./mkv-asyncify-worker.js',document.baseURI).href;
+     const alternateOnly=subtitleFault?.id===o.id&&subtitleFault.alternate;
+     for(const workerUrl of s.phone?[]:alternateOnly?[alternateWorker]:[standardWorker,alternateWorker]){
        if(!current(s))return;
        try{
          s.remuxer=await module.makeRemuxer({publicPath:base,workerUrl,workerOptions:{type:'module'},length:o.size,bufferSize:BLOCK,
            read:(offset,size)=>{const next=s.readTail.then(()=>read(s,offset,size));s.readTail=next.catch(()=>{});return next;}});
          if(!current(s)){await s.remuxer.destroy();return;}
-         header=await s.remuxer.init();trace(s,'init done');if(!header?.info?.output)throw Error('No playable tracks');break;
+         const candidate=await s.remuxer.init();
+         if(!candidate?.info?.output)throw Error('No playable tracks');
+         header=candidate;s.workerKind=workerUrl===standardWorker?'standard':'alternate';
+         trace(s,'init done');break;
        }catch(e){lastError=e;try{await s.remuxer?.destroy?.();}catch{}s.remuxer=null;}
      }
      if(!current(s))return;
@@ -1369,7 +1391,7 @@
      if(MS!==root.MediaSource){a.media.disableRemotePlayback=true;s.remoteOff=true;}
      const opened=new Promise((resolve,reject)=>{const timer=setTimeout(()=>reject(Error('MediaSource open timed out')),8000);ms.addEventListener('sourceopen',()=>{clearTimeout(timer);resolve();},{once:true});});
      s.attached=true;a.state.bufferedMode=true;a.state.waitingForBuffer=true;a.state.source='buffered-guest';
-     const shown=a.media.currentTime||0;
+     // MediaStream time is source-relative, not the shared movie position.
      // Keep the live picture on top before the element is reloaded, so the
      // visible clock does not jump when the file lands on an earlier keyframe.
      if(a.state.guestLiveStream)a.showLiveDuringBuffer?.();
@@ -1383,20 +1405,17 @@
      for(const data of initial){if(!current(s))return;await update(s.buffer,()=>s.buffer.appendBuffer(data));}
      if(!current(s))return;
      const at=position(s);
-     if(typeof a.seekWithoutSnapBack==='function'){
-       if(!a.seekWithoutSnapBack(a.media, at)&&shown>at+0.35&&shown-at<4){
-         try{a.media.currentTime=shown;}catch{}
-       }
-     }else{
-       const back=shown-at;
-       try{a.media.currentTime=(back>0.35&&back<4)?shown:at;}catch{}
+     if(preflightPlayable(s.buffer.buffered,at,s.duration)){
+       try{a.media.currentTime=at;}catch{}
      }
      s.cursor=at+ahead(s.buffer.buffered,at);
      if(preflightPlayable(s.buffer.buffered,at,s.duration)){
        s.ready=true;send(s,{type:'buffered-file-active',id:s.offer.id,active:true});
        send(s,{type:'buffer-status',ready:true});
      }
-     s.preparing=false;a.state.waitingForBuffer=false;a.recoveryCheck();void a.syncSeekablePlayback();a.resumeGuestPlayback?.();
+     s.preparing=false;a.state.waitingForBuffer=!s.ready;
+     a.recoveryCheck();void a.syncSeekablePlayback();
+     if(s.ready&&!a.state.bufferShowingLive)a.resumeGuestPlayback?.();
      s.timer=setInterval(()=>{kick(s);if(s.ready&&Date.now()-(s.lastReport||0)>1000){s.lastReport=Date.now();const t=position(s);send(s,{type:'buffer-status',ready:playable(s.buffer.buffered,t,s.duration),watchingLive:!!bridge()?.state.bufferShowingLive});}},250);
      kick(s);
    }catch(e){if(current(s))stop(true,e.message);}
@@ -1419,8 +1438,10 @@
    // fetching the original file yet (at most a few seconds).
    if(s.phoneCopyHost==='asking'&&mobileDevice())return;
    o=phoneOffer(o);
+   if(subtitleFault&&subtitleFault.id!==o.id){subtitleFault=null;failedKey='';retryAt=0;}
    if(session?.offer.id===o.id){kick(session);return;}
    if(session)stop();
+   if(subtitleFault?.id===o.id&&subtitleFault.blocked)return;
    if(failedKey===o.id&&Date.now()<retryAt)return;
    if(s.guestConn?.open)void start(o,s.guestConn);
  }
@@ -1436,7 +1457,7 @@
      memoryTight:memoryTight(),diskPending:s.disk?.pending||0,
      hedges:s.hedges||0,stepSwitches:s.stepSwitches||0,slowLink:s.slowLink||null,playFileMbps:s.playFileBps!=null?Math.round(s.playFileBps/1e4)/100:null,laneMbps:[s.conn,...(s.aux?.values()||[])].filter(c=>c?.open).map(c=>Math.round((s.laneRates?.get(c)||0)/1e4)/100),timeline:(s.timeline||[]).slice(-40),...transferHealth(s,root?.performance?.now?.()??Date.now())};
  }
- if(typeof module!=='undefined'&&module.exports)module.exports={memoryTight,ahead,changedWindow,goal,playable,validRange,openDiskCache,bufferStatus,createTransferScheduler,createLivePriorityBudget,createTransferWindow,waitTransferCapacity,resumeRange,interruptedRange,transferHealth,splitRange,readParallel,recordBlockGoodput,rejectChannelRequests,retryBufferDelay,preflightPlayable,rangeDeadline,rangeTimeoutError,recoverableRangeFailure,TARGET};
+ if(typeof module!=='undefined'&&module.exports)module.exports={memoryTight,ahead,changedWindow,goal,playable,validRange,openDiskCache,bufferStatus,createTransferScheduler,createLivePriorityBudget,createTransferWindow,waitTransferCapacity,resumeRange,interruptedRange,transferHealth,splitRange,readParallel,recordBlockGoodput,rejectChannelRequests,retryBufferDelay,isSubtitleHeaderError,subtitleRecoveryAction,preflightPlayable,rangeDeadline,rangeTimeoutError,recoverableRangeFailure,TARGET};
  if(!root)return;
  root.MarmaladeRollingBuffer={offer,hostChannel,closeHost,observe,stop,rebind,announce,kick:()=>{if(session)kick(session);},
    mediaUrl:()=>session&&!session.closed?session.url||'':'',
@@ -1444,7 +1465,7 @@
    hostPosition:()=>session&&!session.closed&&current(session)?position(session):null,
    getStatus:()=>session?bufferStatus(session,session.buffer&&current(session)?position(session):0):null,
    phoneCopies:()=>[...phoneCopies.values()].map(p=>p.copy?.status()||{error:p.closed?'closed':null,pending:true})};
- root.addEventListener('marmalade:media-cleared',()=>{stop();closeHost();});
+ root.addEventListener('marmalade:media-cleared',()=>{stop();closeHost();subtitleFault=null;failedKey='';retryAt=0;});
  const media=bridge()?.media;
  for(const event of ['play','pause','seeking','seeked','waiting','stalled','loadeddata','canplay','progress','timeupdate','suspend','ended'])media?.addEventListener(event,()=>{if(session)kick(session);});
  document.addEventListener('visibilitychange',()=>{if(session)kick(session);});
