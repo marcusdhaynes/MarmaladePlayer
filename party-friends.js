@@ -24,7 +24,7 @@ async function start(){
  dialog.addEventListener('click',e=>{if(e.target===dialog){const r=dialog.getBoundingClientRect();if(e.clientX<r.left||e.clientX>r.right||e.clientY<r.top||e.clientY>r.bottom)close();}});
  function openFriends(section='friends'){if(!globalUsername)return;close();if(el.settingsPanel.hidden)el.settingsBtn.click();layout.activate('party');if(section==='nickname'){$('mpProfileForm').hidden=false;$('mpHandle').focus();}else if(section==='activity'){$('mpShareActivity').focus();$('mpShareActivity').scrollIntoView({block:'nearest'});}else{selectTab('friends');$('mpFriendsTab').focus();}}
  let panel;
- try{panel=await import('https://marcusdhaynes.github.io/Somniel/somniel-login/v1/panel.mjs?v=20261203-compact-account');if(typeof panel.mountSomnielLogin!=='function'||typeof panel.showSomnielAccount!=='function'||typeof panel.showSomnielSignIn!=='function'||Number(panel.VERSION?.split('.')[1]||0)<4)throw Error('Shared account view not available yet');}
+ try{panel=await import('https://marcusdhaynes.github.io/Somniel/somniel-login/v1/panel.mjs?load='+Date.now());const version=String(panel.VERSION||'').split('.').map(Number);if(typeof panel.mountSomnielLogin!=='function'||typeof panel.showSomnielAccount!=='function'||typeof panel.showSomnielSignIn!=='function'||!(version[0]>1||(version[0]===1&&version[1]>=4)))throw Error('Shared account view not available yet');}
  catch{panel=await import('./somniel-login-template.js?v=20261203-compact-account');}
  const root=$('mpLoginMount');panel.mountSomnielLogin(root,{appName:'Marmaladeum',compact:true,theme:'host',inlineAccount:true});root.classList.add('mp-reference-login');
  const authStatus=t=>{$('accountInlineStatus').textContent=t;};
