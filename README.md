@@ -31,8 +31,8 @@ app through GitHub Pages. Deploying raw `main` without that workflow results
 in a working picture but a broken/missing MKV audio decoder.
 
 The live website is
-[https://marcusdhaynes.github.io/MarmaladePlayer/](https://marcusdhaynes.github.io/MarmaladePlayer/).
-To verify a publication, open **Actions → Publish Marmalade Player web** and
+[https://marcusdhaynes.github.io/Marmaladeum/](https://marcusdhaynes.github.io/Marmaladeum/).
+To verify a publication, open **Actions → Publish Marmaladeum web** and
 confirm the latest main-branch job passes asset checks and deploys successfully.
 The Minternet extension version also needs a Minternet EXE containing the
 native media-range header fixes; the `.mext` alone cannot patch an older EXE.
@@ -113,13 +113,13 @@ Made for lightweight movie nights.
 
 ## One Player Across Web, Windows, macOS, Linux, Android and iOS
 
-MarmaladePlayer is an **omni-platform application** with one shared HTML/CSS/JavaScript playback engine. The web edition is available at
-[https://marcusdhaynes.github.io/MarmaladePlayer/](https://marcusdhaynes.github.io/MarmaladePlayer/).
+Marmaladeum is an **omni-platform application** with one shared HTML/CSS/JavaScript playback engine. The web edition is available at
+[https://marcusdhaynes.github.io/Marmaladeum/](https://marcusdhaynes.github.io/Marmaladeum/).
 The packaged editions preserve its room, player, subtitles and synchronization logic rather than maintaining independent forks.
 
 | Platform | Package | Build or download |
 |---|---|---|
-| Web | HTTPS/PWA | [Live MarmaladePlayer](https://marcusdhaynes.github.io/MarmaladePlayer/) |
+| Web | HTTPS/PWA | [Live Marmaladeum](https://marcusdhaynes.github.io/Marmaladeum/) |
 | Windows | Tauri native installer (.exe) | [Windows, macOS, Linux build artifacts](https://github.com/marcusdhaynes/MarmaladePlayer/actions/workflows/desktop-native.yml) |
 | macOS | Tauri DMG | Same desktop build workflow |
 | Linux | Tauri AppImage | Same desktop build workflow |

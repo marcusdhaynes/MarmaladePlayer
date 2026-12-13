@@ -506,7 +506,7 @@
    /^(?:[A-Z2-9]{8}|[A-Z2-9]{12})$/i.test(query)){
    const appOpen=document.createElement('button');
    appOpen.id='rapidOpenNative';appOpen.type='button';appOpen.className='rapid-join-entry';
-   appOpen.textContent='Open Invitation in MarmaladePlayer App';
+   appOpen.textContent='Open Invitation in Marmaladeum App';
    appOpen.addEventListener('click',event=>{
      event.stopPropagation();location.href='marmaladeplayer://join/'+encodeURIComponent(query.toUpperCase());
    });

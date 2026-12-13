@@ -1,8 +1,8 @@
-# MarmaladePlayer — Android & iOS
+# Marmaladeum — Android & iOS
 Both native apps embed the **same** web player shipped by GitHub Pages.
 
 ## Android APK (installable unsigned-store preview)
-CI: GitHub Actions → **MarmaladePlayer Android APK** → latest successful run → `MarmaladePlayer-Android-APK` artifact.
+CI: GitHub Actions → **Marmaladeum Android APK** → latest successful run → `Marmaladeum-Android-APK` artifact.
 It contains `app-debug.apk`, which Android can install after enabling installation from the chosen file manager. The APK is debug-signed, **not Google Play production signed**; separate CI runs may use different debug keys and require reinstalling.
 
 ## Local Android build

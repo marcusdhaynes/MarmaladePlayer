@@ -1,4 +1,4 @@
-# Marmalade Player — Stability Engine
+# Marmaladeum — Stability Engine
 
 Marmalade retains the working browser-only WebRTC system, with a host-authoritative **versioned timeline**. A transport command is sent to the host, then shared with every guest. **Quality is fixed when selected; the system never changes the user's selected quality automatically.**
 

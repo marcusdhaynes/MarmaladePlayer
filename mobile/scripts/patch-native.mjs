@@ -34,7 +34,7 @@ if(existsSync(manifest)){
     '                <action android:name="android.intent.action.VIEW" />\n'+
     '                <category android:name="android.intent.category.DEFAULT" />\n'+
     '                <category android:name="android.intent.category.BROWSABLE" />\n'+
-    '                <data android:scheme="https" android:host="marcusdhaynes.github.io" android:pathPrefix="/MarmaladePlayer/" />\n'+
+    '                <data android:scheme="https" android:host="marcusdhaynes.github.io" android:pathPrefix="/Marmaladeum/" />\n'+
     '            </intent-filter>';
   xml=xml.replace('</activity>',webFilter+'\n        </activity>');
  }
@@ -274,8 +274,8 @@ public class MarmaladePictureInPicturePlugin extends Plugin {
             try{
                 Intent send=new Intent(Intent.ACTION_SEND);
                 send.setType("text/plain");
-                send.putExtra(Intent.EXTRA_TEXT,"Join my Marmalade Player watch room: "+link);
-                send.putExtra(Intent.EXTRA_SUBJECT,"Marmalade Player Invitation");
+                send.putExtra(Intent.EXTRA_TEXT,"Join my Marmaladeum watch room: "+link);
+                send.putExtra(Intent.EXTRA_SUBJECT,"Marmaladeum Invitation");
                 activity.startActivity(Intent.createChooser(send,"Share watch-room invitation"));
                 call.resolve();
             }catch(Exception error){call.reject("Could not open Android share sheet",error);}
@@ -328,7 +328,7 @@ public class MarmaladePictureInPicturePlugin extends Plugin {
                 if(Build.VERSION.SDK_INT>=33) {
                     builder.setCloseAction(new RemoteAction(
                         Icon.createWithResource(activity,android.R.drawable.ic_menu_revert),
-                        "Return to Marmalade Player","Reopen the full player",returnIntent));
+                        "Return to Marmaladeum","Reopen the full player",returnIntent));
                 }
                 PictureInPictureParams params=builder.build();
                 if (!activity.getPackageManager().hasSystemFeature(android.content.pm.PackageManager.FEATURE_PICTURE_IN_PICTURE)) {

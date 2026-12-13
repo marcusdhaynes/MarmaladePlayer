@@ -1,6 +1,6 @@
 {
   "identifier": "default",
-  "description": "Core desktop window features for local MarmaladePlayer UI",
+  "description": "Core desktop window features for local Marmaladeum UI",
   "windows": [
     "main"
   ],

@@ -2,7 +2,7 @@
   "name": "marmaladeplayer-mobile",
   "private": true,
   "version": "0.1.0",
-  "description": "Android/iOS native shell for the shared MarmaladePlayer web app",
+  "description": "Android/iOS native shell for the shared Marmaladeum web app",
   "scripts": {
     "prepare:web": "node scripts/prepare-web.mjs",
     "native:android": "npm run prepare:web && npx cap sync android",

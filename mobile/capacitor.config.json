@@ -1,6 +1,6 @@
 {
   "appId": "app.marmaladeplayer.mobile",
-  "appName": "MarmaladePlayer",
+  "appName": "Marmaladeum",
   "webDir": "www",
   "server": {
     "androidScheme": "https"

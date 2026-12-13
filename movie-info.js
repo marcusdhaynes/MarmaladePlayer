@@ -668,7 +668,7 @@
       })) if (value) labeled(stats,key,value);
     }
     const disclaimer = line(ui.results,'p','mi-footnote',
-      'Rate on IMDb opens IMDb itself, where your vote is saved to your IMDb account. MarmaladePlayer does not read or store personal IMDb ratings. Public scores and financial figures depend on available sourced data.');
+      'Rate on IMDb opens IMDb itself, where your vote is saved to your IMDb account. Marmaladeum does not read or store personal IMDb ratings. Public scores and financial figures depend on available sourced data.');
     disclaimer.setAttribute('role','note');
   }
   async function start(file) {
