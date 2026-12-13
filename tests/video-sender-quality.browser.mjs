@@ -2,15 +2,12 @@
 // browsers do, then check what a separate peer actually decodes.
 import assert from 'node:assert/strict';
 import {readFileSync} from 'node:fs';
-import {chromium} from 'playwright';
+import {createServer} from 'node:http';
+import {chromium, firefox, webkit} from 'playwright';
 const html=readFileSync(process.env.MARMALADE_QUALITY_HTML||new URL('../index.html',import.meta.url),'utf8');
 const start=html.indexOf('  async function tuneGuest(entry)');
 const source=html.slice(start,html.indexOf('  function refreshCaptureWork()',start));
-const browser=await chromium.launch({headless:true,args:['--no-sandbox']});
-try{
- const page=await browser.newPage();
- for(const options of [{name:'adaptive fallback',target:720,bps:4_000_000},{name:'video standby',target:360,bps:300_000,standby:true}]){
-  const sample=await page.evaluate(async({source,options})=>{
+async function exercise({source,options}){
    const delay=ms=>new Promise(r=>setTimeout(r,ms));
    const captures=[];
    const getTrack=height=>{
@@ -36,8 +33,8 @@ try{
     await b.setLocalDescription(await b.createAnswer());await a.setRemoteDescription(b.localDescription);
     for(const c of bCandidates)await a.addIceCandidate(c);
     const warmup=performance.now()+7000;
-    while(!receiver.videoHeight&&performance.now()<warmup)await delay(100);
-    if(!receiver.videoHeight)throw Error('No baseline video before applying quality settings: '+a.connectionState+'/'+b.connectionState+', ICE '+a.iceConnectionState+'/'+b.iceConnectionState);
+    while(receiver.videoHeight!==1080&&performance.now()<warmup)await delay(100);
+    if(receiver.videoHeight!==1080)throw Error('No 1080p baseline (decoded '+receiver.videoHeight+') before applying quality settings: '+a.connectionState+'/'+b.connectionState+', ICE '+a.iceConnectionState+'/'+b.iceConnectionState);
     const sender={get track(){return nativeSender.track;},replaceTrack:t=>nativeSender.replaceTrack(t),getParameters:()=>nativeSender.getParameters(),
       async setParameters(p){if(p.encodings[0].scaleResolutionDownBy>1)throw Error('Sender scaling unavailable (fixture)');await nativeSender.setParameters(p);}};
     const pc={getSenders:()=>[sender],signalingState:'stable',getTransceivers:()=>[]};
@@ -46,24 +43,82 @@ try{
     const current={height:1080,id:'1080',bitrate:8_000_000,fps:24},reports=[];
     const exact=height=>{const track=getTrack(height);state.lowCompatCaptures.set(height,captures.at(-1));return track;};
     const args={STREAM_HEIGHT:540,STREAM_WIDTH:960,state,media:{videoWidth:1920},sourceHeight:()=>1080,levelForGuest:()=>current,
-      sendLevelForGuest:()=>options.standby?current:{height:720,id:'720',bitrate:4_000_000},
+      sendLevelForGuest:()=>entry.qualityStepsDown?{height:720,id:'720',bitrate:4_000_000}:current,
       getHighVideoTrack:(_,force)=>force?getTrack(1080):native,getLowCompatCapture:exact,getCompatCanvasTrack:exact,
-      requestedVideoBitrate:()=>options.bps,budgetForGuest:(_,rate)=>rate,
+      requestedVideoBitrate:()=>entry.phoneOnCopy?300_000:entry.qualityStepsDown?4_000_000:8_000_000,budgetForGuest:(_,rate)=>rate,
       applyContentHint:()=>{},applyVideoCodecPreferences:()=>{},refreshCaptureWork:()=>{},send:(_,data)=>reports.push(data)};
     const tune=new Function(...Object.keys(args),source+'\nreturn tuneGuest;')(...Object.values(args));
     await tune(entry);
-    const deadline=performance.now()+6000;
-    while(receiver.videoHeight!==options.target&&performance.now()<deadline)await delay(100);
+    const waitFor=async height=>{
+      const deadline=performance.now()+11000;
+      let streak=0;
+      while(streak<4&&performance.now()<deadline){
+        await delay(100);
+        streak=receiver.videoHeight===height?streak+1:0;
+      }
+      if(streak<4)throw Error('Expected stable '+height+'p; decoded '+receiver.videoHeight+'p');
+    };
+    await waitFor(options.target);
     const canvas=document.createElement('canvas');canvas.width=canvas.height=8;
     const ctx=canvas.getContext('2d');ctx.drawImage(receiver,0,0,8,8);
     const pixel=[...ctx.getImageData(0,0,1,1).data];
-    return {decodedHeight:receiver.videoHeight,pixel,bitrate:nativeSender.getParameters().encodings[0].maxBitrate,reportedHeight:reports.at(-1)?.height};
+    const fps=async()=>{
+      if(!receiver.requestVideoFrameCallback)return null;
+      let count=0,active=true,tag;
+      const tick=()=>{if(active){count++;tag=receiver.requestVideoFrameCallback(tick);}};
+      tag=receiver.requestVideoFrameCallback(tick);
+      const start=performance.now();
+      await delay(2000);active=false;
+      receiver.cancelVideoFrameCallback?.(tag);
+      return Math.round(count*1000/(performance.now()-start)*10)/10;
+    };
+    const sample={decodedHeight:receiver.videoHeight,pixel,bitrate:nativeSender.getParameters().encodings[0].maxBitrate,reportedHeight:reports.at(-1)?.height};
+    entry.phoneOnCopy=false;entry.qualityStepsDown=0;entry.applied='';
+    await tune(entry);
+    await waitFor(1080);
+    return {...sample,recoveredHeight:receiver.videoHeight,recoveredFps:await fps(),browser:navigator.userAgent};
    }finally{receiver.remove();a.close();b.close();for(const {track,timer} of captures){clearInterval(timer);track.stop();}}
-  },{source,options});
-  console.log(options.name,JSON.stringify(sample));
-  assert.equal(sample.decodedHeight,options.target);
-  assert.equal(sample.reportedHeight,options.target);
-  assert.equal(sample.bitrate,options.bps);
-  assert.ok(sample.pixel[0]>100&&sample.pixel[0]>sample.pixel[1]*2,'decoded moving video must not be black');
+}
+
+const config=process.env.MARMALADE_BROWSER||'chromium';
+const server=createServer((req,res)=>res.writeHead(200,{'content-type':'text/html'}).end('<!doctype html><title>Video sender qualification</title>'));
+await new Promise((resolve,reject)=>{server.once('error',reject);server.listen(0,'127.0.0.1',resolve);});
+const url='http://127.0.0.1:'+server.address().port;
+let close=async()=>{},evaluate;
+try{
+ if(config==='safari'){
+   const {Builder}=await import('selenium-webdriver');
+   const driver=await new Builder().forBrowser('safari').build();
+   close=()=>driver.quit();
+   await driver.manage().setTimeouts({script:50000});
+   await driver.get(url);
+   evaluate=async args=>{
+     const result=await driver.executeAsyncScript(
+       'const [input,done]=arguments;('+exercise.toString()+')(input).then(value=>done({value}),e=>done({error:String(e)}));',args);
+     if(result.error)throw Error(result.error);
+     return result.value;
+   };
+ }else{
+   const engine=config==='firefox'?firefox:config==='webkit'?webkit:chromium;
+   const options={headless:true};
+   if(['chrome','msedge'].includes(config))options.channel=config;
+   if(config==='brave')options.executablePath=process.env.BRAVE_BINARY||'/usr/bin/brave-browser';
+   const browser=await engine.launch(options);close=()=>browser.close();
+   const page=await browser.newPage();await page.goto(url);
+   console.log('Actual browser:',config,browser.version());
+   evaluate=args=>page.evaluate(exercise,args);
  }
-}finally{await browser.close();}
+ for(const options of [
+   {name:'1080p to 720p and back',target:720,bps:4_000_000},
+   {name:'1080p to standby and back',target:360,bps:300_000,standby:true}
+ ]){
+   const sample=await evaluate({source,options});
+   console.log(config,options.name,JSON.stringify(sample));
+   assert.equal(sample.decodedHeight,options.target);
+   assert.equal(sample.reportedHeight,options.target);
+   assert.equal(sample.bitrate,options.bps);
+   assert.equal(sample.recoveredHeight,1080);
+   if(sample.recoveredFps!=null)assert.ok(sample.recoveredFps>=16,'recovered 1080p must decode moving video at a usable cadence');
+   assert.ok(sample.pixel[0]>100&&sample.pixel[0]>sample.pixel[1]*2,'decoded moving video must not be black');
+ }
+}finally{try{await close();}finally{server.close();}}

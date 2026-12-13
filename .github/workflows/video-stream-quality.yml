@@ -21,3 +21,40 @@ jobs:
       - run: npm install --no-save --no-package-lock playwright@1.56.1
       - run: npx playwright install --with-deps chromium --only-shell
       - run: node tests/video-sender-quality.browser.mjs
+  browser:
+    name: Video quality (${{ matrix.browser }})
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 12
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { browser: chrome, os: ubuntu-24.04 }
+          - { browser: msedge, os: ubuntu-24.04 }
+          - { browser: firefox, os: ubuntu-24.04 }
+          - { browser: brave, os: ubuntu-24.04 }
+          - { browser: webkit, os: ubuntu-24.04 }
+          - { browser: safari, os: macos-15 }
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '24'
+      - run: npm install --no-save --no-package-lock playwright@1.56.1
+      - if: matrix.browser != 'brave' && matrix.browser != 'safari'
+        run: npx playwright install --with-deps "$MARMALADE_BROWSER"
+        env:
+          MARMALADE_BROWSER: ${{ matrix.browser }}
+      - if: matrix.browser == 'brave'
+        run: |
+          sudo curl -fsSLo /usr/share/keyrings/brave-browser-archive-keyring.gpg https://brave-browser-apt-release.s3.brave.com/brave-browser-archive-keyring.gpg
+          sudo curl -fsSLo /etc/apt/sources.list.d/brave-browser-release.sources https://brave-browser-apt-release.s3.brave.com/brave-browser.sources
+          sudo apt-get update
+          sudo apt-get install -y brave-browser
+      - if: matrix.browser == 'safari'
+        run: |
+          npm install --no-save --no-package-lock playwright@1.56.1 selenium-webdriver@4.38.0
+          sudo safaridriver --enable
+      - run: node tests/video-sender-quality.browser.mjs
+        env:
+          MARMALADE_BROWSER: ${{ matrix.browser }}
