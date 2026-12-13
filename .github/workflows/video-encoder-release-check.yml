@@ -1,0 +1,32 @@
+name: Encoder reset release check
+on:
+  pull_request:
+    paths:
+      - index.html
+      - tests/video-encoder-reset.test.mjs
+      - .github/workflows/video-encoder-release-check.yml
+permissions:
+  contents: read
+jobs:
+  continuity:
+    name: Playback continuity (${{ matrix.version }})
+    runs-on: ubuntu-22.04
+    timeout-minutes: 9
+    strategy:
+      fail-fast: false
+      matrix:
+        version: [baseline, candidate]
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ matrix.version == 'baseline' && github.event.pull_request.base.sha || github.event.pull_request.head.sha }}
+          persist-credentials: false
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+      - if: matrix.version == 'candidate'
+        run: node --test tests/video-encoder-reset.test.mjs
+      - run: npm install --no-save --no-package-lock playwright@1.56.1 peerjs@1.5.5 peer@1.0.2
+      - run: npx playwright install --with-deps chromium
+      - run: sudo apt-get update -qq && sudo apt-get install -y -qq ffmpeg
+      - run: node tests/guest-playback-continuity.mjs
