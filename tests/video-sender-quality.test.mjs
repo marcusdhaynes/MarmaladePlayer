@@ -194,3 +194,23 @@ test('a weak long link falls to 720p for desktop, phone and a slow original-file
  }
 });
 
+test('720p recovers to 1080p when upload returns, even below the configured bitrate ceiling',async()=>{
+ for(const flags of [{},{holdLive:true},{slowLink:true,fileLink:{linkBps:7_500_000}}]){
+  const f=wanFixture(flags);
+  for(let i=0;i<4;i++)await f.sample({capacity:3_200_000,qp:37});
+  assert.equal(f.height(),720);
+  for(let i=0;i<4;i++)await f.sample({capacity:6_000_000,qp:27});
+  assert.equal(f.height(),720,'do not upgrade on a short burst');
+  await f.sample({capacity:6_000_000,qp:27});
+  assert.equal(f.height(),1080);
+  for(let i=0;i<4;i++)await f.sample({capacity:6_000_000,qp:28});
+  assert.equal(f.height(),1080);
+ }
+});
+
+test('720p does not jump to 1080p from isolated bursts or clean low-motion samples on a known weak link',async()=>{
+ const f=wanFixture({qualityStepsDown:1});
+ await f.sample({capacity:3_400_000,reason:'none',qp:22});
+ for(let i=0;i<12;i++)await f.sample({capacity:i%2===0?6_000_000:3_400_000,reason:'none',qp:22});
+ assert.equal(f.height(),720);
+});

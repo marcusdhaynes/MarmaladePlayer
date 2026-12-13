@@ -5261,9 +5261,9 @@ html[data-reduce-transparency="true"] .guest-welcome-card{background:var(--surfa
         // the selected tier's configured max is not a required network rate.
         // Persistent congestion, rather than RTT or the flag alone, drives fallback.
         const minimumVideoBps=sendingHeight>=1080?4_200_000:2_200_000;
-        const hdPressure=loss>.035||networkLimited&&(
+        const hdPressure=loss>.035||(networkLimited&&(
           outgoingCapacity>0?outgoingCapacity<minimumVideoBps:(blocky||undersized||fps<18)
-        )||blocky&&(undersized||fps<18);
+        ))||(blocky&&(undersized||fps<18));
         const pressure=!starting&&(sendingHeight>=720?hdPressure:(loss>.015||networkLimited||blocky))||starting&&loss>.08;
         const legacyHold=height<720;
         const transferPressure=loss>.03;
@@ -5290,16 +5290,25 @@ html[data-reduce-transparency="true"] .guest-welcome-card{background:var(--surfa
             entry.applied='';
             void tuneGuest(entry);
           }
-        }else if(loss<.005&&fps>=20&&!networkLimited&&!blocky&&(qp==null||qp<28)){
+        }else if(height>=720
+          ?loss<.008&&fps>=22&&!undersized&&(qp==null||qp<=30)&&(
+            outgoingCapacity>0?outgoingCapacity>=(sendingHeight>=720?5_300_000:2_900_000):!networkLimited
+          )
+          :loss<.005&&fps>=20&&!networkLimited&&!blocky&&(qp==null||qp<28)){
           entry.congestedWindows=0;
           entry.clearQualityWindows=(entry.clearQualityWindows||0)+1;
-          if((entry.qualityStepsDown||0)>0&&entry.clearQualityWindows>=4){
+          // Use headroom above the fallback boundary, not the selected tier's
+          // maximum bitrate. Consecutive good samples avoid 720p/1080p flapping.
+          if((entry.qualityStepsDown||0)>0&&entry.clearQualityWindows>=(height>=720?5:4)){
             entry.qualityStepsDown--;
             entry.clearQualityWindows=0;
             entry.applied='';
             void tuneGuest(entry);
           }
-        }else entry.congestedWindows=0;
+        }else{
+          entry.congestedWindows=0;
+          if(height>=720)entry.clearQualityWindows=0;
+        }
       }
       // First preserve 720p/1080p and their true frame size. If the
       // encoder actually falls to slideshow FPS for two consecutive windows,
