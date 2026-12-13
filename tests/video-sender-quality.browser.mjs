@@ -24,7 +24,7 @@ async function exercise({source,options}){
     paint();
     track=c.captureStream(0).getVideoTracks()[0];
     manual=typeof track?.requestFrame==='function';
-    if(!manual){track?.stop();track=c.captureStream(24).getVideoTracks()[0];}
+    if(!manual){track?.stop();track=(options.paintClockOnly?c.captureStream():c.captureStream(24)).getVideoTracks()[0];}
     if(!track)throw Error('Canvas delivered no video track at '+height+'p');
     paint();const timer=setInterval(paint,1000/24);
     if('contentHint' in track)track.contentHint='detail';
@@ -60,10 +60,10 @@ async function exercise({source,options}){
     await b.setLocalDescription(await b.createAnswer());await a.setRemoteDescription(b.localDescription);
     for(const c of bCandidates)await a.addIceCandidate(c);
     const sender={get track(){return nativeSender.track;},replaceTrack:t=>nativeSender.replaceTrack(t),getParameters:()=>nativeSender.getParameters(),
-      async setParameters(p){if(p.encodings[0].scaleResolutionDownBy>1)throw Error('Sender scaling unavailable (fixture)');await nativeSender.setParameters(p);}};
+      async setParameters(p){if(!options.exactFallback&&p.encodings[0].scaleResolutionDownBy>1)throw Error('Sender scaling unavailable (fixture)');await nativeSender.setParameters(p);}};
     const pc={getSenders:()=>[sender],signalingState:'stable',getTransceivers:()=>[]};
     const entry={call:{peerConnection:pc},conn:{open:true},phoneOnCopy:false,qualityStepsDown:0};
-    const state={connections:new Map([['guest',entry]]),lowCompatCaptures:new Map(),nativeCapture:{getVideoTracks:()=>[native]}};
+    const state={connections:new Map([['guest',entry]]),lowCompatCaptures:new Map(),nativeCapture:{getVideoTracks:()=>[native]},source:'file'};
     const current={height:1080,id:'1080',bitrate:8_000_000,fps:24},reports=[];
     const exact=height=>{const track=getTrack(height);state.lowCompatCaptures.set(height,captures.at(-1));return track;};
     const args={STREAM_HEIGHT:540,STREAM_WIDTH:960,state,media:{videoWidth:1920},sourceHeight:()=>1080,levelForGuest:()=>current,
@@ -94,14 +94,15 @@ async function exercise({source,options}){
     await tune(entry);
     await waitFor(1080);
     const initialFps=await measureFps();
-    entry.phoneOnCopy=!!options.standby;entry.qualityStepsDown=options.standby?0:1;entry.applied='';
+    entry.phoneOnCopy=!!options.standby;entry.captureRescue=!!options.exactFallback;entry.qualityStepsDown=options.standby?0:1;entry.applied='';
     await tune(entry);
     await waitFor(options.target);
     const canvas=document.createElement('canvas');canvas.width=canvas.height=8;
     const ctx=canvas.getContext('2d');ctx.drawImage(receiver,0,0,8,8);
     const pixel=[...ctx.getImageData(0,0,1,1).data];
-    const sample={decodedHeight:receiver.videoHeight,pixel,bitrate:nativeSender.getParameters().encodings[0].maxBitrate,reportedHeight:reports.at(-1)?.height};
-    entry.phoneOnCopy=false;entry.qualityStepsDown=0;entry.applied='';
+    const capture=captures.find(x=>x.track===nativeSender.track);
+    const sample={captureHeight:capture?.height,captureWidth:capture?.width,decodedHeight:receiver.videoHeight,pixel,bitrate:nativeSender.getParameters().encodings[0].maxBitrate,reportedHeight:reports.at(-1)?.height};
+    entry.phoneOnCopy=false;entry.captureRescue=false;entry.qualityStepsDown=0;entry.applied='';
     await tune(entry);
     await waitFor(1080);
     return {...sample,recoveredHeight:receiver.videoHeight,initialFps,recoveredFps:await measureFps(),browser:navigator.userAgent,diagnostic:await diagnostic()};
@@ -152,10 +153,12 @@ try{
  }
  for(const options of [
    {name:'1080p to 720p and back',target:720,bps:4_000_000},
-   {name:'1080p to standby and back',target:360,bps:300_000,standby:true}
+   {name:'1080p to standby and back',target:360,bps:300_000,standby:true},
+   {name:'Exact-sized 720p canvas fallback',target:720,bps:4_000_000,exactFallback:true}
  ]){
-   const sample=await evaluate({source,options});
+   const sample=await evaluate({source,options:{...options,paintClockOnly:config==='firefox'}});
    console.log(config,options.name,JSON.stringify(sample));
+   if(options.exactFallback)assert.equal(sample.captureWidth*sample.captureHeight,921600,'fallback should not paint a 1080p source');
    assert.equal(sample.decodedHeight,options.target);
    assert.equal(sample.reportedHeight,options.target);
    assert.equal(sample.bitrate,options.bps);

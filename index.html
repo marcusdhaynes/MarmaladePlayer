@@ -5562,8 +5562,17 @@ html[data-reduce-transparency="true"] .guest-welcome-card{background:var(--surfa
     // A movie can look fine to the host while a native captureStream sender
     // delivers solid black. A guest whose sampled pixels disagree with the
     // host's can request a one-time canvas capture, per guest.
+    const forceCanvas=!!(entry.compatCanvas||entry.captureRescue);
+    const nativeTrack=state.nativeCapture?.getVideoTracks()[0];
+    // A lone 720p fallback does not need a full-HD canvas and a second scale.
+    // Keep the native path and the shared 1080p canvas for active HD viewers.
+    const exactFallback=wantsHigh&&state.source==='file'&&current.height>=1080&&sending.height===720&&
+      !entry.standbyLow&&!entry.phoneOnCopy&&(forceCanvas||nativeTrack?.readyState!=='live')&&
+      ![...state.connections.values()].some(other=>other!==entry&&other.conn?.open&&other.call&&
+        !other.localMirror&&!other.standbyLow&&!other.phoneOnCopy&&sendLevelForGuest(other).height>=1080)
+      ? getLowCompatCapture(720) : null;
     const newTrack = wantsHigh
-      ? getHighVideoTrack(current.height,!!(entry.compatCanvas||entry.captureRescue))
+      ? exactFallback||getHighVideoTrack(current.height,forceCanvas)
       : entry.compatCanvas ? getCompatCanvasTrack(sending.height) : state.outgoing?.getVideoTracks()[0];
     if (!newTrack || newTrack.readyState !== 'live') return;
     const liveBitrate=budgetForGuest(entry,requestedVideoBitrate(entry));
@@ -5679,7 +5688,8 @@ html[data-reduce-transparency="true"] .guest-welcome-card{background:var(--surfa
     // Suspend unused high-resolution canvas draws when all guests select a
     // lower tier; preserve the track so returning to HD need not renegotiate.
     state.highPaintIdle=!!state.highCanvas&&
-      !active.some((e,i)=>tracks[i]===state.highTrack||levelForGuest(e).height>STREAM_HEIGHT);
+      !active.some((e,i)=>tracks[i]===state.highTrack||
+        ((!tracks[i]||e.tuning)&&levelForGuest(e).height>STREAM_HEIGHT));
     // Do not stop a track while replaceTrack is still pending. Once all
     // senders settle, release unused tier canvases and their capture clocks.
     if(!active.some(e=>e.tuning)){

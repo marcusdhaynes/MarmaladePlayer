@@ -11,7 +11,7 @@ const take=(name,next)=>{
 const tuneSource=take('  async function tuneGuest(entry)', '  function refreshCaptureWork()');
 const level={height:1080,id:'1080',bitrate:8_000_000,fps:24};
 const track=(id,height)=>({id,kind:'video',readyState:'live',getSettings:()=>({width:Math.round(height*16/9),height})});
-function senderFixture({rejectHints=false,rejectScale=false,rejectNative=false,adapted=false,standby=false}={}){
+function senderFixture({rejectHints=false,rejectScale=false,rejectNative=false,adapted=false,standby=false,forceCanvas=false,otherFullHD=false}={}){
  const native=track('native',1080),canvas=track('canvas',1080),attempts=[],reports=[],canvases=[];
  let encoder={};
  const sender={
@@ -26,8 +26,9 @@ function senderFixture({rejectHints=false,rejectScale=false,rejectNative=false,a
   }
  };
  const pc={getSenders:()=>[sender],getTransceivers:()=>[],signalingState:'stable'};
- const entry={call:{peerConnection:pc},conn:{open:true},phoneOnCopy:standby,qualityStepsDown:adapted?1:0};
+ const entry={call:{peerConnection:pc},conn:{open:true},phoneOnCopy:standby,captureRescue:forceCanvas,qualityStepsDown:adapted?1:0};
  const state={connections:new Map([['guest',entry]]),lowCompatCaptures:new Map(),nativeCapture:{getVideoTracks:()=>[native]},source:'file'};
+ if(otherFullHD)state.connections.set('other',{call:{},conn:{open:true},qualityStepsDown:0});
  const getLowCompatCapture=height=>{
   canvases.push(height);
   const exact=track('compat-'+height,height);
@@ -35,7 +36,7 @@ function senderFixture({rejectHints=false,rejectScale=false,rejectNative=false,a
   return exact;
  };
  const args={STREAM_HEIGHT:540,STREAM_WIDTH:960,state,media:{videoWidth:1920},sourceHeight:()=>1080,
-  levelForGuest:()=>level,sendLevelForGuest:()=>adapted?{height:720,id:'720',bitrate:4_000_000}:level,
+  levelForGuest:()=>level,sendLevelForGuest:e=>e.qualityStepsDown?{height:720,id:'720',bitrate:4_000_000}:level,
   getHighVideoTrack:(_,forceCanvas)=>forceCanvas?canvas:native,getLowCompatCapture,
   getCompatCanvasTrack:height=>getLowCompatCapture(height),applyContentHint:()=>{},
   requestedVideoBitrate:e=>e.phoneOnCopy?300_000:adapted?4_000_000:8_000_000,
@@ -235,4 +236,35 @@ test('fallback can still go below 720p when a severe uplink shortage persists',a
  await f.sample({capacity:1_550_000,loss:.09,qp:38,rtt:.31});
  assert.ok(f.height()<720);
  assert.equal(f.retunes(),1);
+});
+
+test('a forced-canvas 720p fallback draws 921600 pixels without a second scale and can return to 1080p',async()=>{
+ const f=senderFixture({forceCanvas:true,adapted:true});
+ await f.run();
+ assert.equal(f.sender.track.getSettings().width*f.sender.track.getSettings().height,921600);
+ assert.equal(f.attempts.at(-1).scaleResolutionDownBy,1);
+ f.entry.qualityStepsDown=0;
+ await f.run();
+ assert.equal(f.sender.track.getSettings().height,1080);
+});
+
+test('another active 1080p viewer keeps fallback on shared full-HD capture',async()=>{
+ const f=senderFixture({forceCanvas:true,adapted:true,otherFullHD:true});
+ await f.run();
+ assert.equal(f.sender.track.id,'canvas');
+ assert.deepEqual(f.canvases,[]);
+ assert.equal(f.attempts.at(-1).scaleResolutionDownBy,1.5);
+});
+
+test('an unneeded 1080p canvas sleeps after the sender switches to exact 720p',()=>{
+ const source=take('  function refreshCaptureWork()', '  async function tuneAllGuests()');
+ const high=track('high',1080),low=track('low',720);
+ const videoSender={track:low},entry={conn:{open:true},call:{peerConnection:{getSenders:()=>[videoSender]}}};
+ const state={broadcasting:true,source:'file',highCanvas:{},highTrack:high,connections:new Map([['guest',entry]]),lowCompatCaptures:new Map()};
+ const refresh=new Function('state','levelForGuest','STREAM_HEIGHT',source+'\nreturn refreshCaptureWork;')(state,()=>level,540);
+ refresh();assert.equal(state.highPaintIdle,true);
+ entry.tuning=true;
+ refresh();assert.equal(state.highPaintIdle,false);
+ entry.tuning=false;videoSender.track=high;
+ refresh();assert.equal(state.highPaintIdle,false);
 });
