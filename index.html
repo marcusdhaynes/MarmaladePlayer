@@ -5178,6 +5178,30 @@ html[data-reduce-transparency="true"] .guest-welcome-card{background:var(--surfa
     }
     return state.highTrack;
   }
+  function encoderWindow(entry,outbound,now,pc) {
+    const previous=entry.previousEncoderStats;
+    const measured={at:now,pc,id:outbound.id,ssrc:outbound.ssrc,codec:outbound.codecId,
+      frames:outbound.framesEncoded||0,seconds:outbound.totalEncodeTime||0,
+      bytes:outbound.bytesSent||0,qpSum:outbound.qpSum};
+    entry.previousEncoderStats=measured;
+    const reset=!previous||previous.pc!==pc||previous.id!==measured.id||
+      previous.ssrc!==measured.ssrc||previous.codec!==measured.codec||
+      measured.frames<previous.frames||measured.seconds<previous.seconds||
+      measured.bytes<previous.bytes||now<=previous.at;
+    if(reset){
+      // Replacing/restarting a sender is not an encoder stall. Begin a new
+      // measurement instead of counting reset cumulative RTP counters as zero fps.
+      for(const field of ['lowFpsWindows','goodFpsWindows','congestedWindows','clearQualityWindows','cpuWindows'])entry[field]=0;
+      entry.lastQp=null;
+      entry.blocky=false;
+      return null;
+    }
+    const secs=(now-previous.at)/1000,frameDelta=measured.frames-previous.frames;
+    const qp=frameDelta>0&&Number.isFinite(measured.qpSum)&&Number.isFinite(previous.qpSum)&&measured.qpSum>=previous.qpSum
+      ?(measured.qpSum-previous.qpSum)/frameDelta:null;
+    return {secs,frameDelta,fps:frameDelta/secs,qp,delta:measured.seconds-previous.seconds,
+      upload:(measured.bytes-previous.bytes)*8/secs};
+  }
   async function reportHostEncoder(entry) {
     const pc=entry.call?.peerConnection;
     if(!pc?.getStats||!entry.conn?.open)return;
@@ -5193,14 +5217,8 @@ html[data-reduce-transparency="true"] .guest-welcome-card{background:var(--surfa
           (x.kind==='video'||x.mediaType==='video'))outbound=x;
       });
       if(!outbound)return;
-      const previous=entry.previousEncoderStats;
-      const measured={at:now,frames:outbound.framesEncoded||0,
-        seconds:outbound.totalEncodeTime||0,qpSum:outbound.qpSum};
-      entry.previousEncoderStats=measured;
-      const secs=previous?Math.max(.01,(now-previous.at)/1000):0;
-      const fps=secs?Math.max(0,(measured.frames-previous.frames)/secs):0;
-      const delta=secs?(measured.seconds-previous.seconds):0;
-      const frameDelta=previous?measured.frames-previous.frames:0;
+      const sample=encoderWindow(entry,outbound,now,pc);
+      const {secs=0,frameDelta=0,fps=0,qp=null,delta=0,upload=0}=sample||{};
       let outgoingCapacity=0,rtt=Infinity;
       stats.forEach(x=>{
         if(x.type==='candidate-pair' && x.state==='succeeded' && (x.nominated||x.selected)){
@@ -5216,7 +5234,7 @@ html[data-reduce-transparency="true"] .guest-welcome-card{background:var(--surfa
       entry.lastLimit=outbound.qualityLimitationReason||'none';
       // A codec the host cannot encode in real time is demoted for the next
       // negotiation (AV1 -> VP9 -> H.264 -> VP8).
-      entry.cpuWindows=outbound.qualityLimitationReason==='cpu'?(entry.cpuWindows||0)+1:0;
+      entry.cpuWindows=sample&&outbound.qualityLimitationReason==='cpu'?(entry.cpuWindows||0)+1:0;
       if(entry.cpuWindows>=3){
         entry.cpuWindows=0;
         let mime='';stats.forEach(x=>{if(x.id===outbound.codecId)mime=x.mimeType||'';});
@@ -5230,9 +5248,7 @@ html[data-reduce-transparency="true"] .guest-welcome-card{background:var(--surfa
       // actually lossy or bandwidth-limited yields the original-file transfer.
       // Treating a 20 fps local encode as congestion starved every guest's
       // buffer and left them on the pixelated live fallback.
-      if(!media.paused&&previous&&secs>=1.4){
-        const qp=frameDelta>0&&previous&&Number.isFinite(outbound.qpSum)&&Number.isFinite(previous.qpSum)
-          ?(outbound.qpSum-previous.qpSum)/frameDelta:null;
+      if(!media.paused&&sample&&secs>=1.4){
         entry.lastQp=qp;
         // A blocky high-resolution encode is the pixelation report. Step the
         // picture down so the same bits stay sharp. Do not treat that, or a
@@ -5282,7 +5298,7 @@ html[data-reduce-transparency="true"] .guest-welcome-card{background:var(--surfa
       // change only THIS guest's sender to a framerate-first rescue policy.
       // Other guests, audio, and verified local playback stay untouched.
       if(height>STREAM_HEIGHT && state.source==='file' && state.broadcasting &&
-         !media.paused && previous && secs>=1.4) {
+         !media.paused && sample && secs>=1.4) {
         if(fps<18){
           entry.goodFpsWindows=0;
           entry.lowFpsWindows=(entry.lowFpsWindows||0)+1;
@@ -5321,26 +5337,22 @@ html[data-reduce-transparency="true"] .guest-welcome-card{background:var(--surfa
         // If bandwidth is already being limited AND outbound estimates have
         // substantial unused headroom, relax the app ceiling conservatively.
         // Never push harder into already lossy or congested Wi-Fi.
-        if(healthy && outgoingCapacity>target*1.35 &&
+        if(sample && healthy && outgoingCapacity>target*1.35 &&
            (outbound.qualityLimitationReason==='bandwidth'||
-             (frameDelta>0&&previous&&Number.isFinite(outbound.qpSum)&&Number.isFinite(previous.qpSum)&&
-              (outbound.qpSum-previous.qpSum)/frameDelta>35)) &&
+             (qp!=null&&qp>35)) &&
            (outbound.qualityLimitationReason==='bandwidth'||outbound.frameHeight>=targetHeight*.95)) {
           const step=outgoingCapacity>target*1.8?.12:.08;
           entry.highHeadroomFactor=Math.min(allowance,
             Math.round(((entry.highHeadroomFactor||1)+step)*100)/100);
           if(entry.applied)entry.applied='';
           void tuneGuest(entry);
-        }else if(!healthy && (entry.highHeadroomFactor||1)>1){
+        }else if(sample && !healthy && (entry.highHeadroomFactor||1)>1){
           entry.highHeadroomFactor=Math.max(1,
             Math.round(((entry.highHeadroomFactor||1)-.14)*100)/100);
           entry.applied='';
           void tuneGuest(entry);
         }
       }
-      const sent=outbound.bytesSent||0;
-      const upload=previous&&secs?Math.max(0,(sent-(entry.previousBytesSent||0))*8/secs):0;
-      entry.previousBytesSent=sent;
       state.hostLink={outgoing:outgoingCapacity||0,upload,limit:outbound.qualityLimitationReason||'none'};
       const report={
         type:'encoder-diagnostics',fps:fps||outbound.framesPerSecond||0,
