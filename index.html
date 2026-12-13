@@ -1811,6 +1811,25 @@ html[data-reduce-transparency="true"] .guest-welcome-card{background:var(--surfa
     clock.mediaTime=mediaTime;
     return true;
   }
+  function openVideoCanvasStream(canvas,fps,userAgent=navigator.userAgent){
+    let stream=canvas.captureStream(0);
+    let track=stream.getVideoTracks()[0]||null;
+    const manual=typeof track?.requestFrame==='function';
+    if(manual)return {stream,track,manual,paintPaced:false};
+    track?.stop();
+    // Desktop Firefox can sample a second timer-driven canvas at about half
+    // rate. The decoded-frame/watchdog producer already controls this path.
+    const paintPaced=/\bFirefox\/\d/i.test(userAgent);
+    stream=paintPaced?canvas.captureStream():canvas.captureStream(fps);
+    track=stream.getVideoTracks()[0]||null;
+    return {stream,track,manual,paintPaced};
+  }
+  function videoCanvasPaintDue(clock, now, fps){
+    const period=1000/fps;
+    if(Number.isFinite(clock.next)&&now+2<clock.next)return false;
+    clock.next=Number.isFinite(clock.next)&&now-clock.next<2*period?clock.next+period:now+period;
+    return true;
+  }
   // Base capture remains lightweight. Native/full-resolution capture is lazy and
   // only started when somebody explicitly requests >540p or Original.
   const LEVELS = [
@@ -5124,20 +5143,14 @@ html[data-reduce-transparency="true"] .guest-welcome-card{background:var(--surfa
       // browsers, silently dropping 7+ of 24 source frames at 720p.
       // Manual capture emits exactly one frame AFTER each decoded paint.
       // Keep the old paced path only when requestFrame is unavailable.
-      let highStream=canvas.captureStream(0);
-      let capturedTrack=highStream.getVideoTracks()[0]||null;
-      const manualCapture=typeof capturedTrack?.requestFrame==='function';
-      if(!manualCapture){
-        capturedTrack?.stop();
-        highStream=canvas.captureStream(STREAM_FPS);
-        capturedTrack=highStream.getVideoTracks()[0]||null;
-      }
+      const {stream:highStream,track:capturedTrack,manual:manualCapture,paintPaced}=openVideoCanvasStream(canvas,STREAM_FPS);
       let lastPaint=-Infinity,lastDecodedCallback=-Infinity;
-      const frameClock={mediaTime:-1};
+      const frameClock={mediaTime:-1},producerClock={next:null};
       const paint=(now,decoded=false)=>{
         // Decoded callbacks may arrive in bursts on 60 Hz displays. A wall-clock
         // minimum interval discards valid 24 fps source frames in those bursts.
         if(media.readyState<2 || (!decoded&&now-lastPaint<1000/STREAM_FPS-2))return;
+        if(paintPaced&&!videoCanvasPaintDue(producerClock,now,STREAM_FPS))return;
         lastPaint=now;
         try{
           ctx.drawImage(media,0,0,canvas.width,canvas.height);
@@ -5434,12 +5447,9 @@ html[data-reduce-transparency="true"] .guest-welcome-card{background:var(--surfa
     canvas.width=Math.max(2,Math.round(media.videoWidth*actualHeight/media.videoHeight/2)*2);
     const ctx=canvas.getContext('2d',{alpha:false});
     if(!ctx||!canvas.captureStream)return null;
-    let stream,track,manual;
-    try{
-      stream=canvas.captureStream(0);track=stream.getVideoTracks()[0];
-      manual=typeof track?.requestFrame==='function';
-      if(!manual){track?.stop();stream=canvas.captureStream(STREAM_FPS);track=stream.getVideoTracks()[0];}
-    }catch{track?.stop();return null;}
+    let track,manual;
+    try{({track,manual}=openVideoCanvasStream(canvas,STREAM_FPS));}
+    catch{track?.stop();return null;}
     if(!track)return null;
     let disposed=false,frameHandle=null,timer=null,lastPaint=-Infinity,lastDecoded=-Infinity;
     const frameClock={mediaTime:-1};
