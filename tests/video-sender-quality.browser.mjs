@@ -7,7 +7,12 @@ import {chromium, firefox, webkit} from 'playwright';
 const html=readFileSync(process.env.MARMALADE_QUALITY_HTML||new URL('../index.html',import.meta.url),'utf8');
 const start=html.indexOf('  async function tuneGuest(entry)');
 const source=html.slice(start,html.indexOf('  function refreshCaptureWork()',start));
-async function exercise({source,options}){
+const captureStart=html.indexOf('  function openVideoCanvasStream(');
+assert.ok(captureStart>=0,'qualification must use the app canvas capture helper');
+const captureSource=html.slice(captureStart,html.indexOf('  // Base capture remains',captureStart));
+async function exercise({source,captureSource,options}){
+   const openCanvas=new Function(captureSource+'\nreturn openVideoCanvasStream;')();
+   let localPreview=null;
    const delay=ms=>new Promise(r=>setTimeout(r,ms));
    const captures=[];
    const getTrack=height=>{
@@ -22,9 +27,9 @@ async function exercise({source,options}){
     // Match the app's one-frame-per-paint clock, rather than asking two
     // independent 24 fps timers to align. Keep the paced fallback too.
     paint();
-    track=c.captureStream(0).getVideoTracks()[0];
-    manual=typeof track?.requestFrame==='function';
-    if(!manual){track?.stop();track=(options.paintClockOnly?c.captureStream():c.captureStream(24)).getVideoTracks()[0];}
+    if(options.captureMode==='automatic'||options.captureMode==='fixed'){
+      track=(options.captureMode==='automatic'?c.captureStream():c.captureStream(24)).getVideoTracks()[0];
+    }else ({track,manual}=openCanvas(c,24));
     if(!track)throw Error('Canvas delivered no video track at '+height+'p');
     paint();const timer=setInterval(paint,1000/24);
     if('contentHint' in track)track.contentHint='detail';
@@ -32,6 +37,11 @@ async function exercise({source,options}){
    };
    const a=new RTCPeerConnection({iceServers:[]}),b=new RTCPeerConnection({iceServers:[]});
    const native=getTrack(1080),nativeSender=a.addTrack(native);
+   if(options.preview){
+    localPreview=document.createElement('video');localPreview.muted=true;localPreview.playsInline=true;
+    localPreview.autoplay=true;localPreview.srcObject=new MediaStream([native]);document.body.append(localPreview);
+    void localPreview.play().catch(()=>{});
+   }
    const receiver=document.createElement('video');receiver.autoplay=true;receiver.muted=true;receiver.playsInline=true;
    document.body.append(receiver);
    const aCandidates=[],bCandidates=[];
@@ -52,7 +62,8 @@ async function exercise({source,options}){
      };});return {ice:pc.iceConnectionState,state:pc.connectionState,sample};
     };
     return {send:await summary(a,'outbound'),receive:await summary(b,'inbound'),playError,ready:receiver.readyState,
-      paused:receiver.paused,captures:captures.map(x=>({manual:x.manual,paints:x.paints(),height:x.height}))};
+      paused:receiver.paused,preview:localPreview&&{height:localPreview.videoHeight,ready:localPreview.readyState,
+      presented:localPreview.getVideoPlaybackQuality?.().totalVideoFrames},captures:captures.map(x=>({manual:x.manual,paints:x.paints(),height:x.height}))};
    };
    try{
     await a.setLocalDescription(await a.createOffer());await b.setRemoteDescription(a.localDescription);
@@ -94,6 +105,7 @@ async function exercise({source,options}){
     await tune(entry);
     await waitFor(1080);
     const initialFps=await measureFps();
+    if(options.diagnose)return {initialFps,diagnostic:await diagnostic()};
     entry.phoneOnCopy=!!options.standby;entry.captureRescue=!!options.exactFallback;entry.qualityStepsDown=options.standby?0:1;entry.applied='';
     await tune(entry);
     await waitFor(options.target);
@@ -106,7 +118,7 @@ async function exercise({source,options}){
     await tune(entry);
     await waitFor(1080);
     return {...sample,recoveredHeight:receiver.videoHeight,initialFps,recoveredFps:await measureFps(),browser:navigator.userAgent,diagnostic:await diagnostic()};
-   }finally{receiver.remove();a.close();b.close();for(const {track,timer,c} of captures){clearInterval(timer);track.stop();c.remove();}}
+   }finally{localPreview?.remove();receiver.remove();a.close();b.close();for(const {track,timer,c} of captures){clearInterval(timer);track.stop();c.remove();}}
 }
 
 const config=process.env.MARMALADE_BROWSER||'chromium';
@@ -151,12 +163,24 @@ try{
    console.log('Actual browser:',config,browser.version());
    evaluate=args=>page.evaluate(exercise,args);
  }
- for(const options of [
+ if(process.env.MARMALADE_SAFARI_DIAGNOSTICS==='1'){
+   assert.equal(config,'safari');
+   for(const captureMode of ['app','automatic','fixed']){
+     for(const preview of [false,true]){
+       try{
+         const sample=await evaluate({source,captureSource,options:{captureMode,preview,diagnose:true}});
+         console.log('Safari capture diagnostic',JSON.stringify({captureMode,preview,sample}));
+       }catch(error){
+         console.log('Safari capture diagnostic',JSON.stringify({captureMode,preview,error:error.message}));
+       }
+     }
+   }
+ }else for(const options of [
    {name:'1080p to 720p and back',target:720,bps:4_000_000},
    {name:'1080p to standby and back',target:360,bps:300_000,standby:true},
    {name:'Exact-sized 720p canvas fallback',target:720,bps:4_000_000,exactFallback:true}
  ]){
-   const sample=await evaluate({source,options:{...options,paintClockOnly:config==='firefox'}});
+   const sample=await evaluate({source,captureSource,options});
    console.log(config,options.name,JSON.stringify(sample));
    if(options.exactFallback)assert.equal(sample.captureWidth*sample.captureHeight,921600,'fallback should not paint a 1080p source');
    assert.equal(sample.decodedHeight,options.target);
