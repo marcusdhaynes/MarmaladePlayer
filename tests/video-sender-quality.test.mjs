@@ -151,3 +151,46 @@ test('a restarted encoder does not trigger the expensive capture rescue',async()
  assert.equal(Boolean(entry.captureRescue),false);
  assert.equal(reports.at(-1)?.type,'encoder-diagnostics');
 });
+
+const wanLevels=[
+ {height:540,id:'540',bitrate:2_500_000},
+ {height:720,id:'720',bitrate:8_000_000},
+ {height:1080,id:'1080',bitrate:14_000_000},
+];
+function wanFixture(flags={}){
+ const reportSource=take('  function encoderWindow(', '  function requestedVideoBitrate(');
+ const levelSource=take('  function sendLevelForGuest(', '  // One 540p track');
+ let now=20000,frames=0,bytes=0,qpSum=0,stats,retunes=0;
+ const pc={getStats:async()=>stats};
+ const entry={conn:{open:true},call:{peerConnection:pc},lastEncoderMeasureAt:0,mediaOfferedAt:1000,...flags};
+ const args={Date:{now:()=>now},performance:{now:()=>now},state:{demotedCodecs:new Set()},
+  media:{paused:false},LEVELS:wanLevels,STREAM_HEIGHT:540,levelForGuest:()=>wanLevels[2],
+  sourceHeight:()=>1080,tuneGuest:async()=>retunes++,send:()=>{}};
+ const api=new Function(...Object.keys(args),levelSource+reportSource+'\nreturn {reportHostEncoder,sendLevelForGuest};')(...Object.values(args));
+ return {entry,steps:()=>entry.qualityStepsDown||0,retunes:()=>retunes,height:()=>api.sendLevelForGuest(entry).height,
+  async sample({capacity=6_000_000,loss=.003,qp=28,fps=24,rtt=.31,reason='bandwidth'}={}){
+   now+=2000;entry.lastLoss=loss;frames+=fps*2;bytes+=Math.round(Math.min(capacity*.8,5_000_000)/4);qpSum+=fps*2*qp;
+   stats=new Map([['video',{id:'video',type:'outbound-rtp',kind:'video',ssrc:1,framesEncoded:frames,
+    bytesSent:bytes,qpSum,frameHeight:api.sendLevelForGuest(entry).height,qualityLimitationReason:reason}],
+   ['pair',{type:'candidate-pair',nominated:true,state:'succeeded',currentRoundTripTime:rtt,availableOutgoingBitrate:capacity}]]);
+   await api.reportHostEncoder(entry);
+  }};
+}
+
+test('1080p remains selected over healthy long links even when WebRTC limits a 14 Mbps ceiling',async()=>{
+ for(const rtt of [.23,.42]){
+  const f=wanFixture();
+  for(let i=0;i<7;i++)await f.sample({rtt});
+  assert.equal(f.height(),1080);
+  assert.equal(f.retunes(),0);
+ }
+});
+
+test('a weak long link falls to 720p for desktop, phone and a slow original-file transfer',async()=>{
+ for(const flags of [{},{holdLive:true},{slowLink:true,fileLink:{linkBps:3_300_000}}]){
+  const f=wanFixture(flags);
+  for(let i=0;i<8;i++)await f.sample({capacity:3_300_000,qp:37,loss:.012,rtt:.36});
+  assert.equal(f.height(),720);
+ }
+});
+

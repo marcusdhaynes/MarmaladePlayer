@@ -4853,7 +4853,9 @@ html[data-reduce-transparency="true"] .guest-welcome-card{background:var(--surfa
             entry.device.phoneCopyOk=ok;send(conn,{type:'phone-copy',available:ok});
             noteRoomLog('phone-copy',conn.peer,conn.peer,ok?'Phone copy available: buffered 1080p H.264 sized to the phone link':'Phone copy unavailable: this browser cannot encode H.264 1080p');
           });
-          entry.holdLive=true;entry.qualityStepsDown=0;entry.congestedWindows=0;entry.applied='';
+          entry.holdLive=true;
+          if(levelForGuest(entry).height<720){entry.qualityStepsDown=0;entry.congestedWindows=0;}
+          entry.applied='';
           const order=videoCodecOrder(entry).filter(c=>/^video\/(AV1|VP9|H264|VP8)$/i.test(c.mimeType))
             .map(c=>c.mimeType.replace(/^video\//i,'')).filter((v,i,a)=>a.indexOf(v)===i);
           entry.codecOrder=order;
@@ -4891,9 +4893,8 @@ html[data-reduce-transparency="true"] .guest-welcome-card{background:var(--surfa
           }
         }
         // The guest reports its measured original-file rate. When that is below
-        // the movie's bitrate the file cannot keep up yet, so the live bridge
-        // to this guest holds 1080p (lower frame quality, never lower
-        // resolution) and the file only gets what is left over.
+        // the movie's bitrate the file cannot keep up yet. The live bridge
+        // keeps its own picture-quality policy and gets priority over the file.
         if (data.type === 'file-link' && Number.isFinite(data.fileBps) && Number.isFinite(data.movieBps)) {
           const fileBps=Math.max(0,data.fileBps),liveBps=Math.max(0,Number(data.liveBps)||0);
           const slow=data.movieBps>0&&fileBps<data.movieBps&&!data.onFile;
@@ -4904,7 +4905,7 @@ html[data-reduce-transparency="true"] .guest-welcome-card{background:var(--surfa
           // not need a hidden 1080p live decode as well: send a low standby.
           const standby=!!(data.onFile&&data.memoryTight);
           if(standby!==!!entry.standbyLow){entry.standbyLow=standby;entry.applied='';void tuneGuest(entry);}
-          if(slow&&!was){entry.qualityStepsDown=0;entry.congestedWindows=0;}
+          if(slow&&!was&&levelForGuest(entry).height<720){entry.qualityStepsDown=0;entry.congestedWindows=0;}
           if(slow||was){entry.applied='';void tuneGuest(entry);}
         }
         if (data.type === 'hello' || data.type === 'requeststate') send(conn, hostStatus());
@@ -5058,7 +5059,7 @@ html[data-reduce-transparency="true"] .guest-welcome-card{background:var(--surfa
   // down. Lower resolution stays sharp; holding 1080p on a full link pixelates.
   function sendLevelForGuest(entry){
     const selected=levelForGuest(entry);
-    if(entry.slowLink||entry.holdLive)return selected;
+    if(selected.height<720&&(entry.slowLink||entry.holdLive))return selected;
     const steps=Math.max(0,entry.qualityStepsDown||0);
     if(!steps)return selected;
     const lower=LEVELS.filter(level=>level.height<selected.height);
@@ -5256,19 +5257,26 @@ html[data-reduce-transparency="true"] .guest-welcome-card{background:var(--surfa
         const blocky=qp!=null&&qp>34;
         entry.blocky=blocky;
         const starting=Date.now()-(entry.mediaOfferedAt||Date.now())<8000;
-        const pressure=!starting&&(loss>.015||networkLimited||blocky)||starting&&loss>.08;
+        // An encoder reporting "bandwidth" may still be delivering clean HD;
+        // the selected tier's configured max is not a required network rate.
+        // Persistent congestion, rather than RTT or the flag alone, drives fallback.
+        const minimumVideoBps=sendingHeight>=1080?4_200_000:2_200_000;
+        const hdPressure=loss>.035||networkLimited&&(
+          outgoingCapacity>0?outgoingCapacity<minimumVideoBps:(blocky||undersized||fps<18)
+        )||blocky&&(undersized||fps<18);
+        const pressure=!starting&&(sendingHeight>=720?hdPressure:(loss>.015||networkLimited||blocky))||starting&&loss>.08;
+        const legacyHold=height<720;
         const transferPressure=loss>.03;
         entry.liveTransferHealth={at:now,pressure:transferPressure,healthy:!transferPressure,local:Number.isFinite(rtt)&&rtt<.05};
         const roomBelow=LEVELS.filter(level=>level.height<height).length;
-        if(entry.holdLive&&!entry.slowLink){
-          // Phone guest: keep 1080p and trim bitrate only on real loss or a
-          // full link. Encoder blockiness is not answered with fewer bits.
+        if(legacyHold&&entry.holdLive&&!entry.slowLink){
+          // Preserve the bitrate-only policy for explicit sub-HD selections.
           entry.congestedWindows=0;
           const linkPressure=!starting&&(loss>.015||networkLimited)||starting&&loss>.08;
           const prior=entry.slowFactor||1;
           entry.slowFactor=linkPressure?Math.max(.45,prior*.85):loss<.01&&!networkLimited?Math.min(1,prior+.05):prior;
           if(entry.slowFactor!==prior){entry.applied='';void tuneGuest(entry);}
-        }else if(entry.slowLink){
+        }else if(legacyHold&&entry.slowLink){
           entry.congestedWindows=0;
           const prior=entry.slowFactor||1;
           entry.slowFactor=pressure?Math.max(.45,prior*.85):loss<.01&&!networkLimited?Math.min(1,prior+.05):prior;
