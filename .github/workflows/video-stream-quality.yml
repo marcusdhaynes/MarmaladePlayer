@@ -116,3 +116,21 @@ jobs:
             }
             Remove-Item -LiteralPath $profile -Recurse -Force -ErrorAction SilentlyContinue
           }
+
+  safari-capture-diagnostic:
+    name: Safari capture diagnostic (not a release gate)
+    runs-on: macos-15
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '24'
+      - run: npm install --no-save --no-package-lock playwright@1.56.1 selenium-webdriver@4.38.0
+      - run: sudo safaridriver --enable
+      - run: node tests/video-sender-quality.browser.mjs
+        env:
+          MARMALADE_BROWSER: safari
+          MARMALADE_SAFARI_DIAGNOSTICS: '1'
