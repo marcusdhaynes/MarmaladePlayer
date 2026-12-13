@@ -5356,20 +5356,28 @@ html[data-reduce-transparency="true"] .guest-welcome-card{background:var(--surfa
       send(entry.conn,report);
     }catch(error){console.debug('Encoder diagnostics unavailable',error);}
   }
+  function requestedVideoBitrate(entry) {
+    const current=levelForGuest(entry),sending=sendLevelForGuest(entry);
+    let demand=Math.round(sending.bitrate*(current.height>STREAM_HEIGHT?
+      (entry.highBitrateFactor??1)*(entry.highHeadroomFactor??1):1));
+    // Apply each viewer's link or standby ceiling before apportioning the
+    // room's upload. A viewer on their buffered copy doesn't need an HD share.
+    if(entry.slowLink&&entry.fileLink?.linkBps>0){
+      demand=Math.min(demand,Math.max(900000,Math.round(entry.fileLink.linkBps*.75*(entry.slowFactor||1)/100000)*100000));
+    }else if(entry.holdLive){
+      demand=Math.min(demand,Math.max(900000,Math.round(demand*(entry.slowFactor||1)/100000)*100000));
+    }
+    if(entry.standbyLow)demand=Math.min(demand,500000);
+    if(entry.phoneOnCopy)demand=Math.min(demand,300000);
+    return demand;
+  }
   function budgetForGuest(entry, desired) {
-    // Global safety cap is for each room, not each viewer. Never invent a user's
-    // upload speed: WebRTC still lowers these maxima using real congestion control.
-    const entries = [...state.connections.values()].filter(e => e.call && e.conn.open);
-    const wanted = entries.map(e => {
-      const level=levelForGuest(e);
-      return level.bitrate*(level.height>STREAM_HEIGHT ?
-        (e.highBitrateFactor||1)*(e.highHeadroomFactor||1) : 1);
-    });
-    const totalWanted = wanted.reduce((total, rate) => total + rate, 0);
-    if (totalWanted <= MAX_TOTAL_VIDEO_BPS) return desired;
-    // A per-room upload ceiling shared proportionally across ALL senders.
-    // Manually selecting Original must not silently flood the other connections.
-    return Math.max(64000, Math.min(desired, Math.floor(MAX_TOTAL_VIDEO_BPS * desired / totalWanted)));
+    // A room-wide safety ceiling, not a bandwidth estimate. WebRTC congestion
+    // control still adapts to each peer's actual connection.
+    const active=[...state.connections.values()].filter(e=>e.call&&e.conn?.open&&!e.localMirror);
+    if(!active.includes(entry))active.push(entry);
+    const total=active.reduce((sum,e)=>sum+(e===entry?desired:requestedVideoBitrate(e)),0);
+    return total>MAX_TOTAL_VIDEO_BPS ? Math.max(1,Math.floor(MAX_TOTAL_VIDEO_BPS*desired/total)) : desired;
   }
   // Share an exact-size compatibility capture only among guests requesting the
   // same low tier. A 540p capture followed by RTP downscaling is unnecessary
@@ -5520,23 +5528,8 @@ html[data-reduce-transparency="true"] .guest-welcome-card{background:var(--surfa
       ? getHighVideoTrack(current.height,!!(entry.compatCanvas||entry.captureRescue))
       : entry.compatCanvas ? getCompatCanvasTrack(sending.height) : state.outgoing?.getVideoTracks()[0];
     if (!newTrack || newTrack.readyState !== 'live') return;
-    const bitrate = budgetForGuest(entry,Math.round(sending.bitrate *
-      (current.height > STREAM_HEIGHT ?
-        (entry.highBitrateFactor ?? 1)*(entry.highHeadroomFactor ?? 1) : 1)));
-    // Slow link: give the live bridge about 75% of the measured link (file +
-    // live), scaled down further while the encoder reports pressure.
-    let liveBitrate=bitrate;
-    if(entry.slowLink&&entry.fileLink?.linkBps>0){
-      liveBitrate=Math.min(bitrate,Math.max(900000,Math.round(entry.fileLink.linkBps*.75*(entry.slowFactor||1)/100000)*100000));
-    }else if(entry.holdLive){
-      liveBitrate=Math.min(bitrate,Math.max(900000,Math.round(bitrate*(entry.slowFactor||1)/100000)*100000));
-    }
-    if(entry.standbyLow)liveBitrate=Math.min(liveBitrate,500000);
-    // A phone on its buffered copy keeps the live picture only as a small
-    // standby, so the copy gets the link (full live returns on fallback). A
-    // short dip shows that standby rather than taking the link back from the copy.
+    const liveBitrate=budgetForGuest(entry,requestedVideoBitrate(entry));
     const phoneStandby=!!entry.phoneOnCopy;
-    if(phoneStandby)liveBitrate=Math.min(liveBitrate,300000);
     entry.liveTargetBps=liveBitrate;
     applyContentHint(newTrack);
     const captureSize=track=>{

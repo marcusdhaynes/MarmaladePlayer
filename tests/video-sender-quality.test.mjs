@@ -38,6 +38,7 @@ function senderFixture({rejectHints=false,rejectScale=false,rejectNative=false,a
   levelForGuest:()=>level,sendLevelForGuest:()=>adapted?{height:720,id:'720',bitrate:4_000_000}:level,
   getHighVideoTrack:(_,forceCanvas)=>forceCanvas?canvas:native,getLowCompatCapture,
   getCompatCanvasTrack:height=>getLowCompatCapture(height),applyContentHint:()=>{},
+  requestedVideoBitrate:e=>e.phoneOnCopy?300_000:adapted?4_000_000:8_000_000,
   budgetForGuest:(_,rate)=>rate,applyVideoCodecPreferences:()=>{},refreshCaptureWork:()=>{},send:(_,report)=>reports.push(report)};
  const tune=new Function(...Object.keys(args),tuneSource+'\nreturn tuneGuest;')(...Object.values(args));
  return {entry,sender,attempts,reports,canvases,run:()=>tune(entry)};
@@ -79,4 +80,32 @@ test('a rejected native track does not double-scale the replacement canvas',asyn
  assert.equal(f.sender.track.getSettings().height,720);
  assert.equal(f.attempts.at(-1).scaleResolutionDownBy,1);
  assert.equal(f.reports.at(-1).height,720);
+});
+
+const phaseBudget=take('  function budgetForGuest(', '  // Share an exact-size');
+const demandStart=html.indexOf('  function requestedVideoBitrate(');
+function sharingFixture(guests,budget=24_000_000) {
+ const current={height:1080,bitrate:14_000_000};
+ const encodeBudget=new Function('state','MAX_TOTAL_VIDEO_BPS','STREAM_HEIGHT','levelForGuest','sendLevelForGuest',
+  (demandStart>=0?html.slice(demandStart,html.indexOf('  function budgetForGuest(')):'')+phaseBudget+'\nreturn budgetForGuest;')(
+  {connections:new Map(guests.map((e,i)=>[i,e]))},budget,540,()=>current,
+  e=>e.adapted?{height:720,bitrate:8_000_000}:current);
+ return (e,demand)=>encodeBudget(e,demand);
+}
+const guest=props=>({conn:{open:true},call:{},...props});
+test('adapted and video-standby guests do not reserve an unused HD video budget',()=>{
+ const full=guest(),adapted=guest({adapted:true}),standby=guest({phoneOnCopy:true});
+ const budget=sharingFixture([full,adapted,standby]);
+ assert.deepEqual([budget(full,14_000_000),budget(adapted,8_000_000),budget(standby,300_000)],
+   [14_000_000,8_000_000,300_000]);
+});
+test('two full-HD video senders still share the hard host limit',()=>{
+ const first=guest(),second=guest();
+ const budget=sharingFixture([first,second]);
+ assert.equal(budget(first,14_000_000),12_000_000);
+ assert.equal(budget(second,14_000_000),12_000_000);
+});
+test('a local mirror makes no claim on internet upload',()=>{
+ const full=guest(),mirror=guest({localMirror:true});
+ assert.equal(sharingFixture([full,mirror])(full,14_000_000),14_000_000);
 });
