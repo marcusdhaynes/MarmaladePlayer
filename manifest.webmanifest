@@ -1,6 +1,6 @@
 {
-  "name": "Marmalade Player",
-  "short_name": "Marmalade",
+  "name": "Marmaladeum",
+  "short_name": "Marmaladeum",
   "description": "Watch videos together directly from your device.",
   "start_url": "./",
   "scope": "./",

@@ -1,5 +1,10 @@
-import {readUsername,normalizeUsername,validUsername} from './account-manager.mjs?v=20261203-compact-account';
-import {SomnielIdentity,PROJECT,PUBLIC_KEY} from './somniel-identity.js?v=20261202-v1';
+/* Somniel Login: exact canonical modules, always latest (same as every Somniel app).
+   Local copies remain only as load-failure recovery fallback. */
+const _somnielBase='https://marcusdhaynes.github.io/Somniel/somniel-login/v1/';
+const _accountManager=await import(_somnielBase+'account-manager.mjs?load='+Date.now()).catch(()=>import('./account-manager.mjs?v=20261203-compact-account'));
+const _identityModule=await import(_somnielBase+'identity.mjs?load='+Date.now()).catch(()=>import('./somniel-identity.js?v=20261202-v1'));
+const {readUsername,normalizeUsername,validUsername}=_accountManager;
+const {SomnielIdentity,PROJECT,PUBLIC_KEY}=_identityModule;
 const bridge=window.MarmaladeAddonBridge,layout=window.MarmaladeSettingsLayout;
 const $=id=>document.getElementById(id),accountButton=$('marmaladeAccount'),party=$('settingsPageParty');
 if(bridge&&layout&&accountButton&&party)start();

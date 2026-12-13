@@ -4,8 +4,10 @@
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
   <meta name="theme-color" content="#101014">
-  <meta name="description" content="Marmalade Player — private, low-latency watch parties directly from your device.">
-  <title>Marmalade Player — Watch together.</title>
+  <link rel="canonical" href="https://marmaladeum.com/">
+  <script>/* Marmaladeum is one product; marmaladeum.com is the live version. The GitHub Pages surface redirects there, preserving room links. */if(location.hostname==='marcusdhaynes.github.io'&&location.pathname.toLowerCase().startsWith('/marmaladeplayer')){location.replace('https://marmaladeum.com/'+location.search+location.hash);}</script>
+  <meta name="description" content="Marmaladeum — private, low-latency watch parties directly from your device.">
+  <title>Marmaladeum — Watch together.</title>
   <link rel="icon" type="image/svg+xml" href="./favicon.svg?v=20261104-fullbleed-v1">
   <link rel="icon" type="image/png" sizes="32x32" href="./favicon-32.png?v=20261104-fullbleed-v1">
   <link rel="shortcut icon" href="./favicon.ico?v=20261104-fullbleed-v1">
@@ -677,7 +679,7 @@ html[data-reduce-transparency="true"] .guest-welcome-card{background:var(--surfa
           <svg class="adaptive-gamma-definitions" width="0" height="0" aria-hidden="true" focusable="false" xmlns="http://www.w3.org/2000/svg"><defs><filter id="adaptiveBrightnessGamma" color-interpolation-filters="sRGB" x="0" y="0" width="100%" height="100%"><feComponentTransfer><feFuncR id="adaptiveGammaR" type="gamma" amplitude="1" exponent="1" offset="0"/><feFuncG id="adaptiveGammaG" type="gamma" amplitude="1" exponent="1" offset="0"/><feFuncB id="adaptiveGammaB" type="gamma" amplitude="1" exponent="1" offset="0"/></feComponentTransfer></filter></defs></svg>
           <video id="hostMonitor" playsinline preload="metadata" aria-hidden="true" tabindex="-1"></video>
 
-          <div class="mini-player-overlay" id="miniPlayerOverlay" aria-label="Mini-player controls" hidden><div class="mini-player-transport"><button type="button" id="miniSkipBack" aria-label="Rewind 10 seconds" title="Rewind 10 seconds"></button><button type="button" id="miniPlayPause" aria-label="Play or pause" title="Play or pause"></button><button type="button" id="miniSkipForward" aria-label="Forward 10 seconds" title="Forward 10 seconds"></button></div><button type="button" id="miniReturn" class="mini-player-return" aria-label="Close mini-player and return to app" title="Return to Marmalade Player">×</button></div>
+          <div class="mini-player-overlay" id="miniPlayerOverlay" aria-label="Mini-player controls" hidden><div class="mini-player-transport"><button type="button" id="miniSkipBack" aria-label="Rewind 10 seconds" title="Rewind 10 seconds"></button><button type="button" id="miniPlayPause" aria-label="Play or pause" title="Play or pause"></button><button type="button" id="miniSkipForward" aria-label="Forward 10 seconds" title="Forward 10 seconds"></button></div><button type="button" id="miniReturn" class="mini-player-return" aria-label="Close mini-player and return to app" title="Return to Marmaladeum">×</button></div>
           <div class="stage-poster-preview" id="stagePosterPreview" aria-hidden="true"></div>
           <div id="hostVideoDiagnostic" role="status" aria-live="polite" hidden style="position:absolute;z-index:7;left:12px;right:12px;top:54px;max-width:520px;background:#1a1518ed;color:#ffe6cb;border:1px solid #bc8660;border-radius:9px;padding:9px 12px;font-size:12px;line-height:1.5;display:flex;flex-direction:column;align-items:flex-start;gap:8px"><span id="videoDiagnosticText"></span><button type="button" id="videoRecoveryAction" hidden style="background:#ffb86b;color:#2b1a11;border:0;border-radius:6px;padding:7px 12px;font-weight:700;font-size:12px">Retry picture</button></div>
           <div class="stage-empty" id="stageEmpty">
@@ -1088,11 +1090,11 @@ html[data-reduce-transparency="true"] .guest-welcome-card{background:var(--surfa
         </div>
         <div id="joinPanel"><button id="joinRoom" type="button">Join</button></div>
       </div>   </main>
-    <footer class="footer"><span>© Marmalade Player</span></footer>
+    <footer class="footer"><span>© Marmaladeum</span></footer>
   </div>
   <div id="toast" class="toast" role="status" aria-live="polite" hidden></div>
   <script>
-/* Marmalade Player — zero-build, WebRTC watch-together client.
+/* Marmaladeum — zero-build, WebRTC watch-together client.
    Signaling uses PeerJS cloud; video/audio flow directly between peers when NAT permits.
    No files are uploaded. A probed public TURN relay is used when a direct route is not
    possible. A relay the owner controls is still required for a guaranteed path. */
@@ -7713,8 +7715,8 @@ html[data-reduce-transparency="true"] .guest-welcome-card{background:var(--surfa
     if(window.MarmaladeNativeShare?.share)
       shareTask=window.MarmaladeNativeShare.share(link);
     else if(typeof navigator.share==='function')
-      shareTask=navigator.share({title:'Watch together on Marmalade Player',
-        text:'Join my Marmalade Player watch room',url:link});
+      shareTask=navigator.share({title:'Watch together on Marmaladeum',
+        text:'Join my Marmaladeum watch room',url:link});
     let copied=false;
     try {await navigator.clipboard.writeText(link);copied=true;}catch {
       const temp=document.createElement('textarea');

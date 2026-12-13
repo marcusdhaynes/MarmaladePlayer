@@ -1,4 +1,6 @@
-# 🍊 Marmalade Player
+# 🍊 Marmaladeum
+
+**Live: https://marmaladeum.com** — Marmaladeum is one product; marmaladeum.com is the live version (the GitHub Pages surface redirects there).
 
 A small, zero-build watch-together app. The host plays a movie from their own device; guests watch the host's video/audio through low-latency WebRTC.
 
