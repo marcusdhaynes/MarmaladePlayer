@@ -4855,7 +4855,9 @@ html[data-reduce-transparency="true"] .guest-welcome-card{background:var(--surfa
             entry.device.phoneCopyOk=ok;send(conn,{type:'phone-copy',available:ok});
             noteRoomLog('phone-copy',conn.peer,conn.peer,ok?'Phone copy available: buffered 1080p H.264 sized to the phone link':'Phone copy unavailable: this browser cannot encode H.264 1080p');
           });
-          entry.holdLive=true;entry.qualityStepsDown=0;entry.congestedWindows=0;entry.applied='';
+          entry.holdLive=true;
+          if(levelForGuest(entry).height<720){entry.qualityStepsDown=0;entry.congestedWindows=0;}
+          entry.applied='';
           const order=videoCodecOrder(entry).filter(c=>/^video\/(AV1|VP9|H264|VP8)$/i.test(c.mimeType))
             .map(c=>c.mimeType.replace(/^video\//i,'')).filter((v,i,a)=>a.indexOf(v)===i);
           entry.codecOrder=order;
@@ -4893,9 +4895,8 @@ html[data-reduce-transparency="true"] .guest-welcome-card{background:var(--surfa
           }
         }
         // The guest reports its measured original-file rate. When that is below
-        // the movie's bitrate the file cannot keep up yet, so the live bridge
-        // to this guest holds 1080p (lower frame quality, never lower
-        // resolution) and the file only gets what is left over.
+        // the movie's bitrate the file cannot keep up yet. The live bridge
+        // keeps its own picture-quality policy and gets priority over the file.
         if (data.type === 'file-link' && Number.isFinite(data.fileBps) && Number.isFinite(data.movieBps)) {
           const fileBps=Math.max(0,data.fileBps),liveBps=Math.max(0,Number(data.liveBps)||0);
           const slow=data.movieBps>0&&fileBps<data.movieBps&&!data.onFile;
@@ -4906,7 +4907,7 @@ html[data-reduce-transparency="true"] .guest-welcome-card{background:var(--surfa
           // not need a hidden 1080p live decode as well: send a low standby.
           const standby=!!(data.onFile&&data.memoryTight);
           if(standby!==!!entry.standbyLow){entry.standbyLow=standby;entry.applied='';void tuneGuest(entry);}
-          if(slow&&!was){entry.qualityStepsDown=0;entry.congestedWindows=0;}
+          if(slow&&!was&&levelForGuest(entry).height<720){entry.qualityStepsDown=0;entry.congestedWindows=0;}
           if(slow||was){entry.applied='';void tuneGuest(entry);}
         }
         if (data.type === 'hello' || data.type === 'requeststate') send(conn, hostStatus());
@@ -5060,7 +5061,7 @@ html[data-reduce-transparency="true"] .guest-welcome-card{background:var(--surfa
   // down. Lower resolution stays sharp; holding 1080p on a full link pixelates.
   function sendLevelForGuest(entry){
     const selected=levelForGuest(entry);
-    if(entry.slowLink||entry.holdLive)return selected;
+    if(selected.height<720&&(entry.slowLink||entry.holdLive))return selected;
     const steps=Math.max(0,entry.qualityStepsDown||0);
     if(!steps)return selected;
     const lower=LEVELS.filter(level=>level.height<selected.height);
@@ -5258,19 +5259,33 @@ html[data-reduce-transparency="true"] .guest-welcome-card{background:var(--surfa
         const blocky=qp!=null&&qp>34;
         entry.blocky=blocky;
         const starting=Date.now()-(entry.mediaOfferedAt||Date.now())<8000;
-        const pressure=!starting&&(loss>.015||networkLimited||blocky)||starting&&loss>.08;
+        // An encoder reporting "bandwidth" may still be delivering clean HD;
+        // the selected tier's configured max is not a required network rate.
+        // Persistent congestion, rather than RTT or the flag alone, drives fallback.
+        const minimumVideoBps=sendingHeight>=1080?4_200_000:2_200_000;
+        const hdPressure=loss>.035||(networkLimited&&(
+          outgoingCapacity>0?outgoingCapacity<minimumVideoBps:(blocky||undersized||fps<18)
+        ))||(blocky&&(undersized||fps<18));
+        // 720p is the primary fallback for a 1080p request. A brief seek
+        // or burst of moderate loss should not cascade through the SD tiers.
+        const protecting720=height>=1080&&sendingHeight===720;
+        const hard720Pressure=loss>.075||(networkLimited&&(
+          outgoingCapacity>0?outgoingCapacity<1_800_000:(blocky&&(undersized||fps<16))
+        ));
+        const pressure=!starting&&(protecting720?hard720Pressure:
+          sendingHeight>=720?hdPressure:(loss>.015||networkLimited||blocky))||starting&&loss>.08;
+        const legacyHold=height<720;
         const transferPressure=loss>.03;
         entry.liveTransferHealth={at:now,pressure:transferPressure,healthy:!transferPressure,local:Number.isFinite(rtt)&&rtt<.05};
         const roomBelow=LEVELS.filter(level=>level.height<height).length;
-        if(entry.holdLive&&!entry.slowLink){
-          // Phone guest: keep 1080p and trim bitrate only on real loss or a
-          // full link. Encoder blockiness is not answered with fewer bits.
+        if(legacyHold&&entry.holdLive&&!entry.slowLink){
+          // Preserve the bitrate-only policy for explicit sub-HD selections.
           entry.congestedWindows=0;
           const linkPressure=!starting&&(loss>.015||networkLimited)||starting&&loss>.08;
           const prior=entry.slowFactor||1;
           entry.slowFactor=linkPressure?Math.max(.45,prior*.85):loss<.01&&!networkLimited?Math.min(1,prior+.05):prior;
           if(entry.slowFactor!==prior){entry.applied='';void tuneGuest(entry);}
-        }else if(entry.slowLink){
+        }else if(legacyHold&&entry.slowLink){
           entry.congestedWindows=0;
           const prior=entry.slowFactor||1;
           entry.slowFactor=pressure?Math.max(.45,prior*.85):loss<.01&&!networkLimited?Math.min(1,prior+.05):prior;
@@ -5278,22 +5293,31 @@ html[data-reduce-transparency="true"] .guest-welcome-card{background:var(--surfa
         }else if(pressure){
           entry.clearQualityWindows=0;
           entry.congestedWindows=(entry.congestedWindows||0)+1;
-          if(entry.congestedWindows>=2&&(entry.qualityStepsDown||0)<roomBelow){
+          if(entry.congestedWindows>=(protecting720?3:2)&&(entry.qualityStepsDown||0)<roomBelow){
             entry.qualityStepsDown=(entry.qualityStepsDown||0)+1;
             entry.congestedWindows=0;
             entry.applied='';
             void tuneGuest(entry);
           }
-        }else if(loss<.005&&fps>=20&&!networkLimited&&!blocky&&(qp==null||qp<28)){
+        }else if(height>=720
+          ?loss<.008&&fps>=22&&!undersized&&(qp==null||qp<=30)&&(
+            outgoingCapacity>0?outgoingCapacity>=(sendingHeight>=720?5_300_000:2_900_000):!networkLimited
+          )
+          :loss<.005&&fps>=20&&!networkLimited&&!blocky&&(qp==null||qp<28)){
           entry.congestedWindows=0;
           entry.clearQualityWindows=(entry.clearQualityWindows||0)+1;
-          if((entry.qualityStepsDown||0)>0&&entry.clearQualityWindows>=4){
+          // Use headroom above the fallback boundary, not the selected tier's
+          // maximum bitrate. Consecutive good samples avoid 720p/1080p flapping.
+          if((entry.qualityStepsDown||0)>0&&entry.clearQualityWindows>=(height>=720?5:4)){
             entry.qualityStepsDown--;
             entry.clearQualityWindows=0;
             entry.applied='';
             void tuneGuest(entry);
           }
-        }else entry.congestedWindows=0;
+        }else{
+          entry.congestedWindows=0;
+          if(height>=720)entry.clearQualityWindows=0;
+        }
       }
       // First preserve 720p/1080p and their true frame size. If the
       // encoder actually falls to slideshow FPS for two consecutive windows,
@@ -5370,20 +5394,28 @@ html[data-reduce-transparency="true"] .guest-welcome-card{background:var(--surfa
       send(entry.conn,report);
     }catch(error){console.debug('Encoder diagnostics unavailable',error);}
   }
+  function requestedVideoBitrate(entry) {
+    const current=levelForGuest(entry),sending=sendLevelForGuest(entry);
+    let demand=Math.round(sending.bitrate*(current.height>STREAM_HEIGHT?
+      (entry.highBitrateFactor??1)*(entry.highHeadroomFactor??1):1));
+    // Apply each viewer's link or standby ceiling before apportioning the
+    // room's upload. A viewer on their buffered copy doesn't need an HD share.
+    if(entry.slowLink&&entry.fileLink?.linkBps>0){
+      demand=Math.min(demand,Math.max(900000,Math.round(entry.fileLink.linkBps*.75*(entry.slowFactor||1)/100000)*100000));
+    }else if(entry.holdLive){
+      demand=Math.min(demand,Math.max(900000,Math.round(demand*(entry.slowFactor||1)/100000)*100000));
+    }
+    if(entry.standbyLow)demand=Math.min(demand,500000);
+    if(entry.phoneOnCopy)demand=Math.min(demand,300000);
+    return demand;
+  }
   function budgetForGuest(entry, desired) {
-    // Global safety cap is for each room, not each viewer. Never invent a user's
-    // upload speed: WebRTC still lowers these maxima using real congestion control.
-    const entries = [...state.connections.values()].filter(e => e.call && e.conn.open);
-    const wanted = entries.map(e => {
-      const level=levelForGuest(e);
-      return level.bitrate*(level.height>STREAM_HEIGHT ?
-        (e.highBitrateFactor||1)*(e.highHeadroomFactor||1) : 1);
-    });
-    const totalWanted = wanted.reduce((total, rate) => total + rate, 0);
-    if (totalWanted <= MAX_TOTAL_VIDEO_BPS) return desired;
-    // A per-room upload ceiling shared proportionally across ALL senders.
-    // Manually selecting Original must not silently flood the other connections.
-    return Math.max(64000, Math.min(desired, Math.floor(MAX_TOTAL_VIDEO_BPS * desired / totalWanted)));
+    // A room-wide safety ceiling, not a bandwidth estimate. WebRTC congestion
+    // control still adapts to each peer's actual connection.
+    const active=[...state.connections.values()].filter(e=>e.call&&e.conn?.open&&!e.localMirror);
+    if(!active.includes(entry))active.push(entry);
+    const total=active.reduce((sum,e)=>sum+(e===entry?desired:requestedVideoBitrate(e)),0);
+    return total>MAX_TOTAL_VIDEO_BPS ? Math.max(1,Math.floor(MAX_TOTAL_VIDEO_BPS*desired/total)) : desired;
   }
   // Share an exact-size compatibility capture only among guests requesting the
   // same low tier. A 540p capture followed by RTP downscaling is unnecessary
@@ -5534,32 +5566,24 @@ html[data-reduce-transparency="true"] .guest-welcome-card{background:var(--surfa
       ? getHighVideoTrack(current.height,!!(entry.compatCanvas||entry.captureRescue))
       : entry.compatCanvas ? getCompatCanvasTrack(sending.height) : state.outgoing?.getVideoTracks()[0];
     if (!newTrack || newTrack.readyState !== 'live') return;
-    const bitrate = budgetForGuest(entry,Math.round(sending.bitrate *
-      (current.height > STREAM_HEIGHT ?
-        (entry.highBitrateFactor ?? 1)*(entry.highHeadroomFactor ?? 1) : 1)));
-    // Slow link: give the live bridge about 75% of the measured link (file +
-    // live), scaled down further while the encoder reports pressure.
-    let liveBitrate=bitrate;
-    if(entry.slowLink&&entry.fileLink?.linkBps>0){
-      liveBitrate=Math.min(bitrate,Math.max(900000,Math.round(entry.fileLink.linkBps*.75*(entry.slowFactor||1)/100000)*100000));
-    }else if(entry.holdLive){
-      liveBitrate=Math.min(bitrate,Math.max(900000,Math.round(bitrate*(entry.slowFactor||1)/100000)*100000));
-    }
-    if(entry.standbyLow)liveBitrate=Math.min(liveBitrate,500000);
-    // A phone on its buffered copy keeps the live picture only as a small
-    // standby, so the copy gets the link (full live returns on fallback). A
-    // short dip shows that standby rather than taking the link back from the copy.
+    const liveBitrate=budgetForGuest(entry,requestedVideoBitrate(entry));
     const phoneStandby=!!entry.phoneOnCopy;
-    if(phoneStandby)liveBitrate=Math.min(liveBitrate,300000);
     entry.liveTargetBps=liveBitrate;
     applyContentHint(newTrack);
-    const exactCapture=[...state.lowCompatCaptures.values()].find(c=>c.track===newTrack);
-    const naturalHeight = newTrack.getSettings?.().height || exactCapture?.height || (wantsHigh ? sourceHeight() : STREAM_HEIGHT);
-    const naturalWidth = newTrack.getSettings?.().width || exactCapture?.width || (wantsHigh ? media.videoWidth : STREAM_WIDTH);
-    const scale = Math.max(1, naturalHeight / Math.max(1, sending.height),
-      naturalWidth / Math.max(1, Math.round(sending.height * naturalWidth / Math.max(1, naturalHeight))));
-    const standbyScale=entry.standbyLow||phoneStandby?Math.max(scale,naturalHeight/360):scale;
-    const relieve=(sending.height<current.height)||entry.motionRescue||entry.lastLimit==='bandwidth'||entry.blocky;
+    const captureSize=track=>{
+      const exact=[...state.lowCompatCaptures.values()].find(c=>c.track===track);
+      const settings=track.getSettings?.()||{};
+      const height=settings.height||exact?.height||
+        (track===state.highTrack&&state.highCanvas?state.highCanvas.height:
+          wantsHigh?sourceHeight():STREAM_HEIGHT);
+      const width=settings.width||exact?.width||
+        (track===state.highTrack&&state.highCanvas?state.highCanvas.width:
+          wantsHigh?media.videoWidth:STREAM_WIDTH);
+      return {width,height};
+    };
+    const targetHeight=entry.standbyLow||phoneStandby?Math.min(sending.height,360):sending.height;
+    const scaleFor=size=>Math.max(1,size.height/Math.max(1,targetHeight));
+    const standbyScale=scaleFor(captureSize(newTrack));
     const signature = `${newTrack.id}/${liveBitrate}/${newTrack.contentHint||''}/${standbyScale.toFixed(2)}/${current.fps}/${entry.motionRescue?'rescue':'detail'}/${entry.qualityStepsDown||0}`;
     if (signature === entry.applied) return;
     entry.tuning = true;
@@ -5570,70 +5594,55 @@ html[data-reduce-transparency="true"] .guest-welcome-card{background:var(--surfa
           if (!wantsHigh || newTrack !== state.nativeCapture?.getVideoTracks()[0]) throw error;
           // Browser cannot transmit its native capture track: fall back to
           // the existing exact-resolution high canvas, never disconnect video.
-          const safe = getHighVideoTrack(current.height,true);
+          const safe = getLowCompatCapture(targetHeight)||getHighVideoTrack(current.height,true);
           if (!safe || safe.readyState !== 'live') throw error;
           await sender.replaceTrack(safe);
         }
       }
-      const params = sender.getParameters();
-      if (!params.encodings?.length) return;
-      params.encodings[0].maxBitrate = liveBitrate;
-      // Manual capture carries the source cadence. Allow scheduler jitter
-      // without a second 24 fps limiter silently dropping legitimate frames.
       const captureFpsCeiling=30;
-      params.encodings[0].maxFramerate = captureFpsCeiling;
-      params.encodings[0].scaleResolutionDownBy = standbyScale;
-      // Ask the browser to prioritize real-time movie packets. Optional
-      // browser hints are removed in the existing compatibility retry.
-      params.encodings[0].priority='high';
-      params.encodings[0].networkPriority='high';
-      // A healthy link keeps the selected resolution. A full link must drop
-      // resolution and keep frames moving; holding 1080p there block-pixelates
-      // and then freezes. motionRescue is the same choice after encoder stalls.
-      // Keep the live bridge sharp. A far link that cannot hold that
-      // resolution is hidden until the original file is ready.
-      params.degradationPreference = 'maintain-resolution';
+      let size=captureSize(sender.track);
+      let appliedScale=scaleFor(size);
+      const applyVideoParameters=async ({scale=true,hints=false}={})=>{
+        const params=sender.getParameters();
+        if(!params.encodings?.length)return false;
+        const video=params.encodings[0];
+        video.maxBitrate=liveBitrate;
+        // Allow capture scheduler jitter without a second 24 fps limiter.
+        video.maxFramerate=captureFpsCeiling;
+        if(scale)video.scaleResolutionDownBy=appliedScale;
+        if(hints){
+          video.priority='high';
+          video.networkPriority='high';
+          params.degradationPreference='maintain-resolution';
+        }
+        await sender.setParameters(params);
+        return true;
+      };
       try{
         const transceiver=pc.getTransceivers?.().find(item=>item.sender===sender);
         if(transceiver)applyVideoCodecPreferences(transceiver,entry);
       }catch{}
-      let scalingSupported=true,applied=false;
+      let scalingSupported=true;
       try {
-        await sender.setParameters(params);applied=true;
+        if(!await applyVideoParameters({hints:true}))return;
       } catch (error) {
-        // Some browsers reject degradationPreference or sender scaling.
-        // A compatibility retry may omit unsupported hints, but must never
-        // explicitly prioritize resolution over motion.
-        if (wantsHigh) {
-          try {
-            const compatible=sender.getParameters();
-            if (!compatible.encodings?.length) throw error;
-            compatible.encodings[0].maxBitrate=liveBitrate;
-            compatible.encodings[0].maxFramerate=captureFpsCeiling;
-            compatible.encodings[0].scaleResolutionDownBy=standbyScale;
-            compatible.degradationPreference='maintain-resolution';
-            await sender.setParameters(compatible);
-            applied=true;
-          } catch { /* Existing capture-size fallback below. */ }
-        }
-        if (!applied) {
-          // If scaling itself is unsupported, use a correctly sized high
-          // capture canvas instead of transmitting 1080p for a 720p choice.
-          if (sender.track === state.nativeCapture?.getVideoTracks()[0] &&
-              sourceHeight()>current.height) {
-            // Even at 144p/240p/360p, don't transmit an unscaled 1080p
-            // capture if this browser rejects RTP sender scaling.
-            const safe=wantsHigh
-              ?getHighVideoTrack(current.height,true)
-              :getCompatCanvasTrack(current.height);
-            if (safe?.readyState==='live' && safe!==sender.track)
-              await sender.replaceTrack(safe);
+        try {
+          // Optional priority/degradation hints are not supported by all
+          // engines. Retry without them before allocating another canvas.
+          if(!await applyVideoParameters())return;
+        } catch {
+          // If RTP scaling itself is unsupported, capture the *sent* tier,
+          // including congestion and standby reductions, not the UI choice.
+          if(appliedScale>1){
+            const safe=getLowCompatCapture(targetHeight);
+            if(safe?.readyState==='live'&&safe!==sender.track)await sender.replaceTrack(safe);
           }
+          size=captureSize(sender.track);
           const fallback=sender.getParameters();
           if(!fallback.encodings?.length)throw error;
-          fallback.encodings[0].maxBitrate=bitrate;
-          await sender.setParameters(fallback);
-          scalingSupported=false;
+          appliedScale=fallback.encodings[0].scaleResolutionDownBy||1;
+          if(!await applyVideoParameters({scale:false}))return;
+          scalingSupported=Math.round(size.height/appliedScale)<=targetHeight;
         }
       }
       if (entry.call?.peerConnection === pc) {
@@ -5644,9 +5653,9 @@ html[data-reduce-transparency="true"] .guest-welcome-card{background:var(--surfa
         entry.applied = signature;
         entry.trackType = wantsHigh ? 'original' : 'base';
         send(entry.conn, { type: 'quality-applied', level: scalingSupported ? current.id : 'limited',
-          width: Math.round(naturalWidth / (scalingSupported ? scale : 1)),
-          height: Math.round(naturalHeight / (scalingSupported ? scale : 1)),
-          bitrate, limited: bitrate < current.bitrate,
+          width: Math.round(size.width / appliedScale),
+          height: Math.round(size.height / appliedScale),
+          bitrate: liveBitrate, limited: liveBitrate < current.bitrate,
           message: entry.motionRescue
             ? 'Capture recovery active; selected resolution remains the target'
             : scalingSupported ? '' : 'Resolution scaling unsupported by this browser; selected quality is a target' });

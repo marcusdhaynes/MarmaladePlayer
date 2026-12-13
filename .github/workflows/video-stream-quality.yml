@@ -1,0 +1,118 @@
+name: Video-stream quality qualification
+on:
+  pull_request:
+    paths:
+      - index.html
+      - tests/video-sender-quality*
+      - .github/workflows/video-stream-quality.yml
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  video-quality:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '24'
+      - run: node --test tests/video-sender-quality.test.mjs
+      - run: npm install --no-save --no-package-lock playwright@1.56.1
+      - run: npx playwright install --with-deps chromium --only-shell
+      - run: node tests/video-sender-quality.browser.mjs
+  browser:
+    name: Video quality (${{ matrix.browser }})
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 12
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { browser: chrome, os: ubuntu-24.04 }
+          - { browser: msedge, os: ubuntu-24.04 }
+          - { browser: firefox, os: ubuntu-24.04 }
+          - { browser: brave, os: ubuntu-24.04 }
+          - { browser: webkit, os: ubuntu-24.04 }
+          - { browser: safari, os: macos-15 }
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '24'
+      - run: npm install --no-save --no-package-lock playwright@1.56.1
+      - if: matrix.browser != 'brave' && matrix.browser != 'safari'
+        run: npx playwright install --with-deps "$MARMALADE_BROWSER"
+        env:
+          MARMALADE_BROWSER: ${{ matrix.browser }}
+      - if: matrix.browser == 'brave'
+        run: |
+          sudo curl -fsSLo /usr/share/keyrings/brave-browser-archive-keyring.gpg https://brave-browser-apt-release.s3.brave.com/brave-browser-archive-keyring.gpg
+          sudo curl -fsSLo /etc/apt/sources.list.d/brave-browser-release.sources https://brave-browser-apt-release.s3.brave.com/brave-browser.sources
+          sudo apt-get update
+          sudo apt-get install -y brave-browser
+      - if: matrix.browser == 'safari'
+        run: |
+          npm install --no-save --no-package-lock playwright@1.56.1 selenium-webdriver@4.38.0
+          sudo safaridriver --enable
+      - run: node tests/video-sender-quality.browser.mjs
+        env:
+          MARMALADE_BROWSER: ${{ matrix.browser }}
+  minternet:
+    name: Video quality (Minternet native Windows)
+    runs-on: windows-2025
+    timeout-minutes: 12
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '24'
+      - run: npm install --no-save --no-package-lock playwright@1.56.1
+      - name: Qualify in the released Minternet website tab
+        shell: pwsh
+        run: |
+          $PSNativeCommandUseErrorActionPreference = $true
+          if ($env:RUNNER_ENVIRONMENT -ne 'github-hosted') { throw 'Requires a disposable GitHub-hosted runner' }
+          $tag = 'v0.3.0-build.1483-g3355f5ab'
+          $name = "Minternet-Windows-Portable-$tag.exe"
+          $app = Join-Path $env:RUNNER_TEMP $name
+          Invoke-WebRequest "https://github.com/marcusdhaynes/Minternet/releases/download/$tag/$name" -OutFile $app
+          $digest = (Get-FileHash -Algorithm SHA256 $app).Hash
+          if ($digest -ne '6a2ef43f88f5e4882bdb2308e6a8ae09cfd5fa09afe9cd8868b811582962458a') { throw 'Pinned Minternet release digest mismatch' }
+          $profile = Join-Path $env:RUNNER_TEMP ("minternet-marmalade-" + [guid]::NewGuid().ToString('N'))
+          New-Item -ItemType Directory -Path $profile | Out-Null
+          $env:WEBVIEW2_USER_DATA_FOLDER = $profile
+          $env:MINTERNET_QUALITY_CDP = 'http://127.0.0.1:19226'
+          $env:MARMALADE_BROWSER = 'minternet'
+          $flags = '--remote-debugging-port=19226 --remote-debugging-address=127.0.0.1 --autoplay-policy=no-user-gesture-required'
+          $env:WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS = $flags
+          $key = 'HKLM:\SOFTWARE\Policies\Microsoft\Edge\WebView2\AdditionalBrowserArguments'
+          $keyExisted = Test-Path $key
+          if ($keyExisted -and (Get-Item -LiteralPath $key).GetValueNames() -contains $name) { throw 'Refusing to alter an existing browser policy' }
+          $proc = $null
+          try {
+            if (!$keyExisted) { New-Item -Path $key -Force | Out-Null }
+            New-ItemProperty -LiteralPath $key -Name $name -Value $flags -PropertyType String -ErrorAction Stop | Out-Null
+            $proc = Start-Process -FilePath $app -ArgumentList '--minternet-smoke' -PassThru
+            $ready = $false
+            for ($i=0; $i -lt 60; $i++) {
+              $proc.Refresh()
+              if ($proc.HasExited) { throw 'Minternet closed before the test' }
+              try { $null = Invoke-RestMethod "$env:MINTERNET_QUALITY_CDP/json/version" -TimeoutSec 2; $ready = $true; break }
+              catch { Start-Sleep -Seconds 1 }
+            }
+            if (!$ready) { throw 'No Minternet WebView2 debug endpoint' }
+            node tests/video-sender-quality.browser.mjs
+          } finally {
+            if ($null -ne $proc -and !$proc.HasExited) { Stop-Process -Id $proc.Id -Force -ErrorAction SilentlyContinue }
+            Get-CimInstance Win32_Process -Filter "Name='msedgewebview2.exe'" |
+              Where-Object { $_.CommandLine -like "*$profile*" } |
+              ForEach-Object { Stop-Process -Id $_.ProcessId -Force -ErrorAction SilentlyContinue }
+            if (Test-Path $key) {
+              Remove-ItemProperty -LiteralPath $key -Name $name -ErrorAction SilentlyContinue
+              if (!$keyExisted -and (Get-Item -LiteralPath $key).ValueCount -eq 0 -and (Get-Item -LiteralPath $key).SubKeyCount -eq 0) { Remove-Item -LiteralPath $key }
+            }
+            Remove-Item -LiteralPath $profile -Recurse -Force -ErrorAction SilentlyContinue
+          }
