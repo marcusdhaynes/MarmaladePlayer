@@ -1,0 +1,23 @@
+name: Firefox HD video capture qualification
+on:
+  pull_request:
+    paths:
+      - tests/firefox-video-capture*
+      - .github/workflows/firefox-video-capture.yml
+permissions:
+  contents: read
+jobs:
+  firefox:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '24'
+      - run: node --test tests/firefox-video-capture.test.mjs
+      - run: npm install --no-save --no-package-lock playwright@1.56.1
+      - run: npx playwright install --with-deps firefox
+      - run: node tests/firefox-video-capture.browser.mjs
