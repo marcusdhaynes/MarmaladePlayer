@@ -5264,7 +5264,14 @@ html[data-reduce-transparency="true"] .guest-welcome-card{background:var(--surfa
         const hdPressure=loss>.035||(networkLimited&&(
           outgoingCapacity>0?outgoingCapacity<minimumVideoBps:(blocky||undersized||fps<18)
         ))||(blocky&&(undersized||fps<18));
-        const pressure=!starting&&(sendingHeight>=720?hdPressure:(loss>.015||networkLimited||blocky))||starting&&loss>.08;
+        // 720p is the primary fallback for a 1080p request. A brief seek
+        // or burst of moderate loss should not cascade through the SD tiers.
+        const protecting720=height>=1080&&sendingHeight===720;
+        const hard720Pressure=loss>.075||(networkLimited&&(
+          outgoingCapacity>0?outgoingCapacity<1_800_000:(blocky&&(undersized||fps<16))
+        ));
+        const pressure=!starting&&(protecting720?hard720Pressure:
+          sendingHeight>=720?hdPressure:(loss>.015||networkLimited||blocky))||starting&&loss>.08;
         const legacyHold=height<720;
         const transferPressure=loss>.03;
         entry.liveTransferHealth={at:now,pressure:transferPressure,healthy:!transferPressure,local:Number.isFinite(rtt)&&rtt<.05};
@@ -5284,7 +5291,7 @@ html[data-reduce-transparency="true"] .guest-welcome-card{background:var(--surfa
         }else if(pressure){
           entry.clearQualityWindows=0;
           entry.congestedWindows=(entry.congestedWindows||0)+1;
-          if(entry.congestedWindows>=2&&(entry.qualityStepsDown||0)<roomBelow){
+          if(entry.congestedWindows>=(protecting720?3:2)&&(entry.qualityStepsDown||0)<roomBelow){
             entry.qualityStepsDown=(entry.qualityStepsDown||0)+1;
             entry.congestedWindows=0;
             entry.applied='';

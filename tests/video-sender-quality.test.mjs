@@ -214,3 +214,25 @@ test('720p does not jump to 1080p from isolated bursts or clean low-motion sampl
  for(let i=0;i<12;i++)await f.sample({capacity:i%2===0?6_000_000:3_400_000,reason:'none',qp:22});
  assert.equal(f.height(),720);
 });
+
+test('the 720p fallback survives moderate loss and short uplink dips after a seek',async()=>{
+ const f=wanFixture({qualityStepsDown:1});
+ await f.sample({capacity:3_300_000,qp:28});
+ for(let i=0;i<3;i++){
+  await f.sample({capacity:1_550_000,loss:.055,qp:37,rtt:.31});
+  await f.sample({capacity:2_000_000,loss:.045,qp:36,rtt:.31});
+  await f.sample({capacity:3_300_000,loss:.013,qp:29,rtt:.31});
+ }
+ assert.equal(f.height(),720);
+ assert.equal(f.retunes(),0);
+});
+
+test('fallback can still go below 720p when a severe uplink shortage persists',async()=>{
+ const f=wanFixture({qualityStepsDown:1});
+ await f.sample({capacity:3_300_000,qp:28});
+ for(let i=0;i<2;i++)await f.sample({capacity:1_550_000,loss:.09,qp:38,rtt:.31});
+ assert.equal(f.height(),720,'two severe samples are not enough to abandon 720p');
+ await f.sample({capacity:1_550_000,loss:.09,qp:38,rtt:.31});
+ assert.ok(f.height()<720);
+ assert.equal(f.retunes(),1);
+});
