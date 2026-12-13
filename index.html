@@ -5205,6 +5205,21 @@ html[data-reduce-transparency="true"] .guest-welcome-card{background:var(--surfa
     return {secs,frameDelta,fps:frameDelta/secs,qp,delta:measured.seconds-previous.seconds,
       upload:(measured.bytes-previous.bytes)*8/secs};
   }
+  function videoQuantizerHealth(qp,mime){
+    // RTC qpSum reports codec-native values (W3C WebRTC Stats). VP9's
+    // 0..255 quantizer is not an H.264 0..51 QP. Ignore unknown encodings.
+    const name=String(mime||'').toLowerCase().split(';')[0].trim();
+    const profile={
+      'video/h264':[51,30,34],
+      'video/vp8':[127,70,95],
+      'video/vp9':[255,160,205],
+    }[name];
+    if(!profile||!Number.isFinite(qp)||qp<0||qp>profile[0])
+      return {blocky:false,recovery:true,legacyRecovery:true};
+    const [,healthy,high]=profile;
+    return {blocky:qp>high,recovery:qp<=healthy,
+      legacyRecovery:name==='video/h264'?qp<28:qp<=healthy};
+  }
   async function reportHostEncoder(entry) {
     const pc=entry.call?.peerConnection;
     if(!pc?.getStats||!entry.conn?.open)return;
@@ -5222,6 +5237,7 @@ html[data-reduce-transparency="true"] .guest-welcome-card{background:var(--surfa
       if(!outbound)return;
       const sample=encoderWindow(entry,outbound,now,pc);
       const {secs=0,frameDelta=0,fps=0,qp=null,delta=0,upload=0}=sample||{};
+      const quantizer=videoQuantizerHealth(qp,stats.get?.(outbound.codecId)?.mimeType);
       let outgoingCapacity=0,rtt=Infinity;
       stats.forEach(x=>{
         if(x.type==='candidate-pair' && x.state==='succeeded' && (x.nominated||x.selected)){
@@ -5256,7 +5272,7 @@ html[data-reduce-transparency="true"] .guest-welcome-card{background:var(--surfa
         // A blocky high-resolution encode is the pixelation report. Step the
         // picture down so the same bits stay sharp. Do not treat that, or a
         // merely slow encoder, as a reason to stop the movie file.
-        const blocky=qp!=null&&qp>34;
+        const blocky=quantizer.blocky;
         entry.blocky=blocky;
         const starting=Date.now()-(entry.mediaOfferedAt||Date.now())<8000;
         // An encoder reporting "bandwidth" may still be delivering clean HD;
@@ -5300,10 +5316,10 @@ html[data-reduce-transparency="true"] .guest-welcome-card{background:var(--surfa
             void tuneGuest(entry);
           }
         }else if(height>=720
-          ?loss<.008&&fps>=22&&!undersized&&(qp==null||qp<=30)&&(
+          ?loss<.008&&fps>=22&&!undersized&&quantizer.recovery&&(
             outgoingCapacity>0?outgoingCapacity>=(sendingHeight>=720?5_300_000:2_900_000):!networkLimited
           )
-          :loss<.005&&fps>=20&&!networkLimited&&!blocky&&(qp==null||qp<28)){
+          :loss<.005&&fps>=20&&!networkLimited&&!blocky&&quantizer.legacyRecovery){
           entry.congestedWindows=0;
           entry.clearQualityWindows=(entry.clearQualityWindows||0)+1;
           // Use headroom above the fallback boundary, not the selected tier's
@@ -5365,7 +5381,7 @@ html[data-reduce-transparency="true"] .guest-welcome-card{background:var(--surfa
         // Never push harder into already lossy or congested Wi-Fi.
         if(sample && healthy && outgoingCapacity>target*1.35 &&
            (outbound.qualityLimitationReason==='bandwidth'||
-             (qp!=null&&qp>35)) &&
+             quantizer.blocky) &&
            (outbound.qualityLimitationReason==='bandwidth'||outbound.frameHeight>=targetHeight*.95)) {
           const step=outgoingCapacity>target*1.8?.12:.08;
           entry.highHeadroomFactor=Math.min(allowance,
