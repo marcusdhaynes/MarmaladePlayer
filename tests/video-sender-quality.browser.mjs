@@ -17,6 +17,7 @@ async function exercise({source,options}){
       cx.fillRect((f++*12)%(c.width-50),c.height/3,50,c.height/4);};
     paint();const timer=setInterval(paint,1000/24);
     const track=c.captureStream(24).getVideoTracks()[0];
+    if('contentHint' in track)track.contentHint='detail';
     captures.push({track,timer,height,width:c.width});return track;
    };
    const a=new RTCPeerConnection({iceServers:[]}),b=new RTCPeerConnection({iceServers:[]});
@@ -32,13 +33,10 @@ async function exercise({source,options}){
     for(const c of aCandidates)await b.addIceCandidate(c);
     await b.setLocalDescription(await b.createAnswer());await a.setRemoteDescription(b.localDescription);
     for(const c of bCandidates)await a.addIceCandidate(c);
-    const warmup=performance.now()+7000;
-    while(receiver.videoHeight!==1080&&performance.now()<warmup)await delay(100);
-    if(receiver.videoHeight!==1080)throw Error('No 1080p baseline (decoded '+receiver.videoHeight+') before applying quality settings: '+a.connectionState+'/'+b.connectionState+', ICE '+a.iceConnectionState+'/'+b.iceConnectionState);
     const sender={get track(){return nativeSender.track;},replaceTrack:t=>nativeSender.replaceTrack(t),getParameters:()=>nativeSender.getParameters(),
       async setParameters(p){if(p.encodings[0].scaleResolutionDownBy>1)throw Error('Sender scaling unavailable (fixture)');await nativeSender.setParameters(p);}};
     const pc={getSenders:()=>[sender],signalingState:'stable',getTransceivers:()=>[]};
-    const entry={call:{peerConnection:pc},conn:{open:true},phoneOnCopy:!!options.standby,qualityStepsDown:options.standby?0:1};
+    const entry={call:{peerConnection:pc},conn:{open:true},phoneOnCopy:false,qualityStepsDown:0};
     const state={connections:new Map([['guest',entry]]),lowCompatCaptures:new Map(),nativeCapture:{getVideoTracks:()=>[native]}};
     const current={height:1080,id:'1080',bitrate:8_000_000,fps:24},reports=[];
     const exact=height=>{const track=getTrack(height);state.lowCompatCaptures.set(height,captures.at(-1));return track;};
@@ -48,7 +46,6 @@ async function exercise({source,options}){
       requestedVideoBitrate:()=>entry.phoneOnCopy?300_000:entry.qualityStepsDown?4_000_000:8_000_000,budgetForGuest:(_,rate)=>rate,
       applyContentHint:()=>{},applyVideoCodecPreferences:()=>{},refreshCaptureWork:()=>{},send:(_,data)=>reports.push(data)};
     const tune=new Function(...Object.keys(args),source+'\nreturn tuneGuest;')(...Object.values(args));
-    await tune(entry);
     const waitFor=async height=>{
       const deadline=performance.now()+11000;
       let streak=0;
@@ -58,11 +55,7 @@ async function exercise({source,options}){
       }
       if(streak<4)throw Error('Expected stable '+height+'p; decoded '+receiver.videoHeight+'p');
     };
-    await waitFor(options.target);
-    const canvas=document.createElement('canvas');canvas.width=canvas.height=8;
-    const ctx=canvas.getContext('2d');ctx.drawImage(receiver,0,0,8,8);
-    const pixel=[...ctx.getImageData(0,0,1,1).data];
-    const fps=async()=>{
+    const measureFps=async()=>{
       if(!receiver.requestVideoFrameCallback)return null;
       let count=0,active=true,tag;
       const tick=()=>{if(active){count++;tag=receiver.requestVideoFrameCallback(tick);}};
@@ -72,11 +65,20 @@ async function exercise({source,options}){
       receiver.cancelVideoFrameCallback?.(tag);
       return Math.round(count*1000/(performance.now()-start)*10)/10;
     };
+    await tune(entry);
+    await waitFor(1080);
+    const initialFps=await measureFps();
+    entry.phoneOnCopy=!!options.standby;entry.qualityStepsDown=options.standby?0:1;entry.applied='';
+    await tune(entry);
+    await waitFor(options.target);
+    const canvas=document.createElement('canvas');canvas.width=canvas.height=8;
+    const ctx=canvas.getContext('2d');ctx.drawImage(receiver,0,0,8,8);
+    const pixel=[...ctx.getImageData(0,0,1,1).data];
     const sample={decodedHeight:receiver.videoHeight,pixel,bitrate:nativeSender.getParameters().encodings[0].maxBitrate,reportedHeight:reports.at(-1)?.height};
     entry.phoneOnCopy=false;entry.qualityStepsDown=0;entry.applied='';
     await tune(entry);
     await waitFor(1080);
-    return {...sample,recoveredHeight:receiver.videoHeight,recoveredFps:await fps(),browser:navigator.userAgent};
+    return {...sample,recoveredHeight:receiver.videoHeight,initialFps,recoveredFps:await measureFps(),browser:navigator.userAgent};
    }finally{receiver.remove();a.close();b.close();for(const {track,timer} of captures){clearInterval(timer);track.stop();}}
 }
 
@@ -98,6 +100,20 @@ try{
      if(result.error)throw Error(result.error);
      return result.value;
    };
+ }else if(config==='minternet'){
+   const endpoint=process.env.MINTERNET_QUALITY_CDP;
+   assert.equal(endpoint,'http://127.0.0.1:19226','Minternet fixture must use its disposable loopback browser');
+   const browser=await chromium.connectOverCDP(endpoint,{timeout:30000});
+   close=()=>browser.close();
+   let page;const until=Date.now()+45000;
+   while(!page&&Date.now()<until){
+     page=browser.contexts().flatMap(c=>c.pages()).find(p=>p.url().startsWith('https://example.com'));
+     if(!page)await new Promise(r=>setTimeout(r,250));
+   }
+   assert.ok(page,'Minternet did not open its website tab');
+   await page.goto(url);
+   assert.ok(await page.evaluate(()=>!!window.chrome?.webview),'expected an actual Minternet WebView2 website tab');
+   evaluate=args=>page.evaluate(exercise,args);
  }else{
    const engine=config==='firefox'?firefox:config==='webkit'?webkit:chromium;
    const options={headless:true};
