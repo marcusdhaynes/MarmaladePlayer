@@ -12,13 +12,23 @@ async function exercise({source,options}){
    const captures=[];
    const getTrack=height=>{
     const c=document.createElement('canvas');c.width=Math.round(height*16/9);c.height=height;
-    const cx=c.getContext('2d');let f=0;
+    c.style.cssText='display:block;width:160px;height:90px';
+    document.body.append(c);
+    const cx=c.getContext('2d');let f=0,track=null,manual=false;
     const paint=()=>{cx.fillStyle='#d02020';cx.fillRect(0,0,c.width,c.height);cx.fillStyle='white';
-      cx.fillRect((f++*12)%(c.width-50),c.height/3,50,c.height/4);};
+      cx.fillRect((f++*12)%(c.width-50),c.height/3,50,c.height/4);
+      if(manual)track.requestFrame();
+    };
+    // Match the app's one-frame-per-paint clock, rather than asking two
+    // independent 24 fps timers to align. Keep the paced fallback too.
+    paint();
+    track=c.captureStream(0).getVideoTracks()[0];
+    manual=typeof track?.requestFrame==='function';
+    if(!manual){track?.stop();track=c.captureStream(24).getVideoTracks()[0];}
+    if(!track)throw Error('Canvas delivered no video track at '+height+'p');
     paint();const timer=setInterval(paint,1000/24);
-    const track=c.captureStream(24).getVideoTracks()[0];
     if('contentHint' in track)track.contentHint='detail';
-    captures.push({track,timer,height,width:c.width});return track;
+    captures.push({track,timer,height,width:c.width,c,manual,paints:()=>f});return track;
    };
    const a=new RTCPeerConnection({iceServers:[]}),b=new RTCPeerConnection({iceServers:[]});
    const native=getTrack(1080),nativeSender=a.addTrack(native);
@@ -27,7 +37,23 @@ async function exercise({source,options}){
    const aCandidates=[],bCandidates=[];
    a.onicecandidate=e=>{if(e.candidate){if(b.remoteDescription)void b.addIceCandidate(e.candidate).catch(()=>{});else aCandidates.push(e.candidate);}};
    b.onicecandidate=e=>{if(e.candidate){if(a.remoteDescription)void a.addIceCandidate(e.candidate).catch(()=>{});else bCandidates.push(e.candidate);}};
-   b.ontrack=e=>{receiver.srcObject=new MediaStream([e.track]);void receiver.play().catch(()=>{});};
+   let playError=null;
+   b.ontrack=e=>{
+    receiver.srcObject=new MediaStream([e.track]);
+    const play=()=>{void receiver.play().catch(err=>{playError=String(err);});};
+    e.track.addEventListener('unmute',play,{once:true});play();
+   };
+   const diagnostic=async()=>{
+    const summary=async(pc,direction)=>{
+     const reports=await pc.getStats();let sample=null;
+     reports.forEach(r=>{if(r.type===direction+'-rtp'&&(r.kind==='video'||r.mediaType==='video'))sample={
+      codec:reports.get(r.codecId)?.mimeType,encoded:r.framesEncoded,decoded:r.framesDecoded,dropped:r.framesDropped,
+      sent:r.packetsSent,received:r.packetsReceived,limit:r.qualityLimitationReason,frameHeight:r.frameHeight
+     };});return {ice:pc.iceConnectionState,state:pc.connectionState,sample};
+    };
+    return {send:await summary(a,'outbound'),receive:await summary(b,'inbound'),playError,ready:receiver.readyState,
+      paused:receiver.paused,captures:captures.map(x=>({manual:x.manual,paints:x.paints(),height:x.height}))};
+   };
    try{
     await a.setLocalDescription(await a.createOffer());await b.setRemoteDescription(a.localDescription);
     for(const c of aCandidates)await b.addIceCandidate(c);
@@ -53,7 +79,7 @@ async function exercise({source,options}){
         await delay(100);
         streak=receiver.videoHeight===height?streak+1:0;
       }
-      if(streak<4)throw Error('Expected stable '+height+'p; decoded '+receiver.videoHeight+'p');
+      if(streak<4)throw Error('Expected stable '+height+'p; decoded '+receiver.videoHeight+'p '+JSON.stringify(await diagnostic()));
     };
     const measureFps=async()=>{
       if(!receiver.requestVideoFrameCallback)return null;
@@ -78,8 +104,8 @@ async function exercise({source,options}){
     entry.phoneOnCopy=false;entry.qualityStepsDown=0;entry.applied='';
     await tune(entry);
     await waitFor(1080);
-    return {...sample,recoveredHeight:receiver.videoHeight,initialFps,recoveredFps:await measureFps(),browser:navigator.userAgent};
-   }finally{receiver.remove();a.close();b.close();for(const {track,timer} of captures){clearInterval(timer);track.stop();}}
+    return {...sample,recoveredHeight:receiver.videoHeight,initialFps,recoveredFps:await measureFps(),browser:navigator.userAgent,diagnostic:await diagnostic()};
+   }finally{receiver.remove();a.close();b.close();for(const {track,timer,c} of captures){clearInterval(timer);track.stop();c.remove();}}
 }
 
 const config=process.env.MARMALADE_BROWSER||'chromium';
