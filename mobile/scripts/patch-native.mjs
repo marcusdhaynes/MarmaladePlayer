@@ -2,6 +2,7 @@
    Android WebRTC getUserMedia needs explicit Android microphone/camera
    declarations. File selection uses Capacitor's WebChromeClient picker. */
 import {readFileSync,writeFileSync,existsSync} from 'node:fs';
+import {execSync} from 'node:child_process';
 import {resolve} from 'node:path';
 const mobile=resolve(import.meta.dirname,'..');
 const manifest=resolve(mobile,'android/app/src/main/AndroidManifest.xml');
@@ -680,7 +681,9 @@ public class MarmaladeUpdaterPlugin extends Plugin {
     let g=readFileSync(gradle,'utf8');
     if(!g.includes('marmaladeVersionCode')){
       g=g.replace(/versionCode\s+\d+/,'versionCode marmaladeVersionCode');
-      g="def marmaladeVersionCode = (System.getenv('MARMALADE_VERSION_CODE') ?: '1').toInteger()\n"+g;
+      let vc=process.env.MARMALADE_VERSION_CODE;
+      if(!vc){try{vc=execSync('git rev-list --count HEAD',{cwd:resolve(mobile,'..')}).toString().trim();}catch{vc='1';}}
+      g="def marmaladeVersionCode = "+(parseInt(vc,10)||1)+"\n"+g;
       if(process.env.MARMALADE_KEYSTORE){
         g=g.replace(/buildTypes\s*\{/,`signingConfigs { release { storeFile file(System.getenv('MARMALADE_KEYSTORE')); storePassword System.getenv('MARMALADE_STORE_PASSWORD'); keyAlias System.getenv('MARMALADE_KEY_ALIAS'); keyPassword System.getenv('MARMALADE_KEY_PASSWORD') } }\n    buildTypes { release { signingConfig signingConfigs.release }`);
       }
