@@ -105,7 +105,19 @@ jobs:
           done
           exit 1
       - name: Verify APK exists and is an Android package
+        env:
+          MARMALADE_STORE_PASSWORD: ${{ secrets.MARMALADE_ANDROID_STORE_PASSWORD }}
+          MARMALADE_KEY_PASSWORD: ${{ secrets.MARMALADE_ANDROID_KEY_PASSWORD }}
+          MARMALADE_KEY_ALIAS: ${{ secrets.MARMALADE_ANDROID_KEY_ALIAS }}
         run: |
+          set -euo pipefail
+          base64 --decode .github/signing/marmaladeum-release.p12.enc.b64 > "$RUNNER_TEMP/keystore.enc"
+          openssl enc -d -aes-256-cbc -pbkdf2 -iter 600000 -pass "pass:$MARMALADE_STORE_PASSWORD" -in "$RUNNER_TEMP/keystore.enc" -out "$RUNNER_TEMP/marmalade-release.jks"
+          APK=mobile/android/app/build/outputs/apk/release/app-release.apk
+          TOOLS=$(ls -d "$ANDROID_HOME"/build-tools/* | sort -V | tail -n1)
+          "$TOOLS/zipalign" -f -p 4 "$APK" "$RUNNER_TEMP/aligned.apk"
+          "$TOOLS/apksigner" sign --ks "$RUNNER_TEMP/marmalade-release.jks" --ks-key-alias "$MARMALADE_KEY_ALIAS" --ks-pass "pass:$MARMALADE_STORE_PASSWORD" --key-pass "pass:$MARMALADE_KEY_PASSWORD" --out "$RUNNER_TEMP/signed.apk" "$RUNNER_TEMP/aligned.apk"
+          cp "$RUNNER_TEMP/signed.apk" "$APK"
           test -s mobile/android/app/build/outputs/apk/release/app-release.apk
           unzip -t mobile/android/app/build/outputs/apk/release/app-release.apk | tail -n 1
           unzip -Z1 mobile/android/app/build/outputs/apk/release/app-release.apk | grep 'assets/public/index.html'
