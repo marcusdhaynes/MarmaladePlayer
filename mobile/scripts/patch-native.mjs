@@ -9,7 +9,7 @@ if(existsSync(manifest)){
  let xml=readFileSync(manifest,'utf8');
  const perms=['android.permission.CAMERA','android.permission.RECORD_AUDIO',
    'android.permission.MODIFY_AUDIO_SETTINGS','android.permission.INTERNET',
-   'android.permission.ACCESS_NETWORK_STATE','android.permission.WAKE_LOCK','android.permission.SYSTEM_ALERT_WINDOW'];
+   'android.permission.ACCESS_NETWORK_STATE','android.permission.WAKE_LOCK','android.permission.SYSTEM_ALERT_WINDOW','android.permission.REQUEST_INSTALL_PACKAGES','android.permission.UPDATE_PACKAGES_WITHOUT_USER_ACTION'];
  for(const permission of perms){
   if(!xml.includes('android:name="'+permission+'"')){
    xml=xml.replace('<application','<uses-permission android:name="'+permission+'" />\n    <application');
@@ -467,6 +467,7 @@ public class MainActivity extends BridgeActivity {
     @Override
     public void onCreate(Bundle savedInstanceState) {
         registerPlugin(MarmaladePictureInPicturePlugin.class);
+        registerPlugin(MarmaladeUpdaterPlugin.class);
         super.onCreate(savedInstanceState);
         // Dedicated movie-player WebView: native host permission permits
         // audible autoplay without another in-video gesture on Android.
@@ -564,6 +565,129 @@ public class MainActivity extends BridgeActivity {
 }
 `);
   console.log('Android: System Picture-in-Picture enabled.');
+}
+
+// Iris-style silent updater: download the verified release APK, require the
+// same package, a higher versionCode, and the identical signing certificate
+// as the installed app, then commit via PackageInstaller with
+// USER_ACTION_NOT_REQUIRED (zero-click where Android permits; otherwise the
+// OS confirmation is surfaced once). Debug-signed previews have ephemeral
+// certs, so they correctly refuse and report instead of breaking installs.
+if(existsSync(activity)){
+  const updaterPlugin=`package app.marmaladeplayer.mobile;
+import android.app.PendingIntent;
+import android.content.BroadcastReceiver;
+import android.content.Context;
+import android.content.Intent;
+import android.content.IntentFilter;
+import android.content.pm.PackageInfo;
+import android.content.pm.PackageInstaller;
+import android.content.pm.PackageManager;
+import android.content.pm.Signature;
+import android.net.Uri;
+import android.os.Build;
+import android.provider.Settings;
+import com.getcapacitor.JSObject;
+import com.getcapacitor.Plugin;
+import com.getcapacitor.PluginCall;
+import com.getcapacitor.PluginMethod;
+import com.getcapacitor.annotation.CapacitorPlugin;
+import java.io.File;
+import java.io.FileInputStream;
+import java.io.FileOutputStream;
+import java.io.InputStream;
+import java.io.OutputStream;
+import java.net.HttpURLConnection;
+import java.net.URL;
+import java.security.MessageDigest;
+import java.util.concurrent.Executors;
+@CapacitorPlugin(name="MarmaladeUpdater")
+public class MarmaladeUpdaterPlugin extends Plugin {
+  private static final String ACTION="app.marmaladeplayer.mobile.UPDATE_RESULT";
+  private BroadcastReceiver receiver;
+  @Override public void load(){
+    receiver=new BroadcastReceiver(){@Override public void onReceive(Context c,Intent i){
+      int status=i.getIntExtra(PackageInstaller.EXTRA_STATUS,PackageInstaller.STATUS_FAILURE);
+      if(status==PackageInstaller.STATUS_PENDING_USER_ACTION){
+        Intent confirm=i.getParcelableExtra(Intent.EXTRA_INTENT);
+        if(confirm!=null){confirm.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);c.startActivity(confirm);}
+      }
+    }};
+    IntentFilter f=new IntentFilter(ACTION);
+    if(Build.VERSION.SDK_INT>=33)getContext().registerReceiver(receiver,f,Context.RECEIVER_NOT_EXPORTED);
+    else getContext().registerReceiver(receiver,f);
+  }
+  private static String signer(PackageInfo info)throws Exception{
+    if(info==null||info.signingInfo==null||info.signingInfo.hasMultipleSigners())return null;
+    Signature[] sigs=info.signingInfo.getApkContentsSigners();
+    if(sigs==null||sigs.length!=1)return null;
+    byte[] d=MessageDigest.getInstance("SHA-256").digest(sigs[0].toByteArray());
+    StringBuilder b=new StringBuilder();for(byte x:d)b.append(String.format("%02x",x));return b.toString();
+  }
+  @PluginMethod public void install(PluginCall call){
+    String url=call.getString("url");
+    if(url==null||!url.startsWith("https://github.com/marcusdhaynes/MarmaladePlayer/releases/download/")){call.reject("Untrusted update URL");return;}
+    Context ctx=getContext();
+    if(Build.VERSION.SDK_INT>=26&&!ctx.getPackageManager().canRequestPackageInstalls()){
+      try{ctx.startActivity(new Intent(Settings.ACTION_MANAGE_UNKNOWN_APP_SOURCES,Uri.parse("package:"+ctx.getPackageName())).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK));}catch(Exception ignored){}
+      JSObject r=new JSObject();r.put("started",false);r.put("reason","install-permission");call.resolve(r);return;
+    }
+    Executors.newSingleThreadExecutor().execute(()->{
+      File apk=null;
+      try{
+        apk=File.createTempFile("marmalade-update-",".apk",ctx.getCacheDir());
+        URL target=new URL(url);
+        for(int hop=0;hop<6;hop++){
+          HttpURLConnection conn=(HttpURLConnection)target.openConnection();
+          conn.setInstanceFollowRedirects(false);conn.setConnectTimeout(15000);conn.setReadTimeout(60000);
+          int code=conn.getResponseCode();
+          if(code==200){try(InputStream in=conn.getInputStream();FileOutputStream out=new FileOutputStream(apk)){byte[] buf=new byte[65536];int n;while((n=in.read(buf))!=-1)out.write(buf,0,n);out.getFD().sync();}conn.disconnect();break;}
+          String loc=conn.getHeaderField("Location");conn.disconnect();
+          if(code<300||code>399||loc==null)throw new Exception("Download HTTP "+code);
+          target=new URL(target,loc);
+          if(hop==5)throw new Exception("Too many redirects");
+        }
+        PackageManager pm=ctx.getPackageManager();
+        PackageInfo installed=pm.getPackageInfo(ctx.getPackageName(),PackageManager.GET_SIGNING_CERTIFICATES);
+        PackageInfo candidate=pm.getPackageArchiveInfo(apk.getAbsolutePath(),PackageManager.GET_SIGNING_CERTIFICATES);
+        if(candidate==null||!ctx.getPackageName().equals(candidate.packageName))throw new Exception("Package mismatch");
+        if(candidate.getLongVersionCode()<=installed.getLongVersionCode())throw new Exception("Not a newer build");
+        String a=signer(installed),b=signer(candidate);
+        if(a==null||!a.equals(b))throw new Exception("Signing certificate differs; a full signed release is required before silent updates can install over this build");
+        PackageInstaller installer=pm.getPackageInstaller();
+        PackageInstaller.SessionParams params=new PackageInstaller.SessionParams(PackageInstaller.SessionParams.MODE_FULL_INSTALL);
+        params.setAppPackageName(ctx.getPackageName());params.setSize(apk.length());
+        if(Build.VERSION.SDK_INT>=31)params.setRequireUserAction(PackageInstaller.SessionParams.USER_ACTION_NOT_REQUIRED);
+        int id=installer.createSession(params);
+        try(PackageInstaller.Session session=installer.openSession(id)){
+          try(InputStream in=new FileInputStream(apk);OutputStream out=session.openWrite("base.apk",0,apk.length())){byte[] buf=new byte[65536];int n;while((n=in.read(buf))!=-1)out.write(buf,0,n);session.fsync(out);}
+          Intent result=new Intent(ACTION).setPackage(ctx.getPackageName());
+          PendingIntent cb=PendingIntent.getBroadcast(ctx,id,result,PendingIntent.FLAG_CANCEL_CURRENT|PendingIntent.FLAG_MUTABLE);
+          session.commit(cb.getIntentSender());
+        }
+        JSObject r=new JSObject();r.put("started",true);call.resolve(r);
+      }catch(Exception e){call.reject(e.getMessage()==null?"Update failed":e.getMessage());}
+      finally{if(apk!=null&&!apk.delete())apk.deleteOnExit();}
+    });
+  }
+}
+`;
+  writeFileSync(resolve(nativeDir,'MarmaladeUpdaterPlugin.java'),updaterPlugin);
+  // Monotonic versionCode (commit count) + optional permanent release signing
+  // from CI secrets. Without secrets the build stays debug-signed preview.
+  const gradle=resolve(mobile,'android/app/build.gradle');
+  if(existsSync(gradle)){
+    let g=readFileSync(gradle,'utf8');
+    if(!g.includes('marmaladeVersionCode')){
+      g=g.replace(/versionCode\s+\d+/,'versionCode marmaladeVersionCode');
+      g="def marmaladeVersionCode = (System.getenv('MARMALADE_VERSION_CODE') ?: '1').toInteger()\n"+g;
+      if(process.env.MARMALADE_KEYSTORE){
+        g=g.replace(/buildTypes\s*\{/,`signingConfigs { release { storeFile file(System.getenv('MARMALADE_KEYSTORE')); storePassword System.getenv('MARMALADE_STORE_PASSWORD'); keyAlias System.getenv('MARMALADE_KEY_ALIAS'); keyPassword System.getenv('MARMALADE_KEY_PASSWORD') } }\n    buildTypes { release { signingConfig signingConfigs.release }`);
+      }
+      writeFileSync(gradle,g);
+    }
+  }
+  console.log('Android: Iris-style silent updater configured.');
 }
 const plist=resolve(mobile,'ios/App/App/Info.plist');
 if(existsSync(plist)){

@@ -71,7 +71,7 @@
       if(comparison?.status==='behind'||comparison?.status==='identical'||comparison?.status==='diverged')continue;
       if(comparison?.status!=='ahead'||!(comparison.ahead_by>0)||comparison.behind_by!==0)throw Error('Unverified installer ancestry');
       return {version:short,tag:sha,native:true,preview:!!pkg.preview,downloadUrl:expected,
-        notes:pkg.preview?'Android debug preview; manual installation and signature compatibility are required.':'Native installer download; confirm OS and architecture compatibility before installing.'};
+        notes:pkg.preview?'Android update installs silently only when the signing certificate matches this build; debug previews may require the full signed release.':'Native installer download; confirm OS and architecture compatibility before installing.'};
     }
     if(installedIndex<0)throw Error('Installed commit outside recent release history');
     return null;
@@ -110,10 +110,21 @@
   function dismissVersion(version) {
     try { localStorage.setItem(dismissedKey(version), '1'); } catch (e) { /* ignore */ }
   }
-  function applyUpdate() {
-    // Never reload, navigate, or download from this page. A newer build
-    // waits until the next time the app is opened.
-    window.MarmaladeAddonBridge?.notify('An update is available. It applies the next time you open Marmalade.');
+  function applyUpdate(info) {
+    // Native Android: Iris-style single click. The native updater downloads
+    // the release APK, verifies package/version/signing certificate against
+    // the installed app, and commits via PackageInstaller (zero-click where
+    // Android permits). Web/desktop keep the next-open behavior.
+    var plugin=window.Capacitor?.Plugins?.MarmaladeUpdater;
+    if(info&&info.native&&plugin&&window.Capacitor?.getPlatform?.()==='android'){
+      plugin.install({url:info.downloadUrl}).then(function(r){
+        window.MarmaladeAddonBridge?.notify(r&&r.started?'Updating Marmaladeum…':'Allow Marmaladeum to install updates once, then tap Update again.');
+      }).catch(function(e){
+        window.MarmaladeAddonBridge?.notify('Update could not install: '+String(e&&e.message||e));
+      });
+      return;
+    }
+    window.MarmaladeAddonBridge?.notify('An update is available. It applies the next time you open Marmaladeum.');
   }
 
   function renderSection(el,info,status){
@@ -150,7 +161,7 @@
     actions.append(check);
     if(info){
       var update=document.createElement('button');update.type='button';
-      update.className='updates-install';update.textContent='Applies next time you open Marmalade';
+      update.className='updates-install';update.textContent=info.native?'Update now':'Applies next time you open Marmaladeum';
       update.addEventListener('click',function(){applyUpdate(info);});
       actions.append(update);
     }
@@ -177,7 +188,7 @@
       'font-size:12px;line-height:1.4;background:rgba(127,127,127,.16);' +
       'border:1px solid rgba(127,127,127,.35);backdrop-filter:blur(6px);cursor:pointer;';
     var label = document.createElement('span');
-    label.textContent = info.web?'Different deployed build · '+info.version:info.native?'Installer available · '+info.version:'Update available · v' + info.version;
+    label.textContent = info.web?'Different deployed build · '+info.version:info.native?'Update available · '+info.version:'Update available · v' + info.version;
     var close = document.createElement('button');
     close.type = 'button'; close.textContent = '×'; close.setAttribute('aria-label', 'Dismiss this update');
     close.style.cssText = 'background:none;border:none;color:inherit;cursor:pointer;padding:0 4px;font-size:12px;';
