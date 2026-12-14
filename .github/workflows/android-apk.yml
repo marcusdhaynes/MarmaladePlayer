@@ -1,4 +1,4 @@
-name: MarmaladePlayer Android APK
+name: Marmaladeum Android APK
 on:
   push:
     branches: [main]
@@ -41,6 +41,8 @@ jobs:
     timeout-minutes: 40
     steps:
       - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
       - name: Normalize shared app icons before packaging
         run: |
           python -m pip install --quiet pillow
@@ -63,9 +65,18 @@ jobs:
           npm run prepare:web
       - name: Generate Native Android Project
         working-directory: mobile
+        env:
+          MARMALADE_STORE_PASSWORD: ${{ secrets.MARMALADE_ANDROID_STORE_PASSWORD }}
+          MARMALADE_KEY_PASSWORD: ${{ secrets.MARMALADE_ANDROID_KEY_PASSWORD }}
+          MARMALADE_KEY_ALIAS: ${{ secrets.MARMALADE_ANDROID_KEY_ALIAS }}
         run: |
+          set -euo pipefail
+          for name in MARMALADE_STORE_PASSWORD MARMALADE_KEY_PASSWORD MARMALADE_KEY_ALIAS; do if [ -z "${!name}" ]; then echo "::error::Missing $name"; exit 1; fi; done
+          base64 --decode ../.github/signing/marmaladeum-release.p12.enc.b64 > "$RUNNER_TEMP/keystore.enc"
+          openssl enc -d -aes-256-cbc -pbkdf2 -iter 600000 -pass "pass:$MARMALADE_STORE_PASSWORD" -in "$RUNNER_TEMP/keystore.enc" -out "$RUNNER_TEMP/marmalade-release.jks"
+          echo "MARMALADE_KEYSTORE=$RUNNER_TEMP/marmalade-release.jks" >> "$GITHUB_ENV"
           npx cap add android
-          node scripts/patch-native.mjs
+          MARMALADE_KEYSTORE="$RUNNER_TEMP/marmalade-release.jks" node scripts/patch-native.mjs
           npx cap sync android
       - name: Add MarmaladePlayer Launcher Icon
         run: |
@@ -73,13 +84,17 @@ jobs:
           python mobile/scripts/generate_icons.py
       - name: Build Installable Android APK
         working-directory: mobile/android
+        env:
+          MARMALADE_STORE_PASSWORD: ${{ secrets.MARMALADE_ANDROID_STORE_PASSWORD }}
+          MARMALADE_KEY_PASSWORD: ${{ secrets.MARMALADE_ANDROID_KEY_PASSWORD }}
+          MARMALADE_KEY_ALIAS: ${{ secrets.MARMALADE_ANDROID_KEY_ALIAS }}
         run: |
           chmod +x gradlew
           # Reuse successfully fetched dependencies and retry only transient
           # upstream rate limits/network failures; real compile errors fail.
           set -euo pipefail
           for attempt in 1 2 3; do
-            if ./gradlew --no-daemon assembleDebug 2>&1 | tee "$RUNNER_TEMP/gradle-build.log"; then
+            if ./gradlew --no-daemon assembleRelease 2>&1 | tee "$RUNNER_TEMP/gradle-build.log"; then
               exit 0
             fi
             if ! grep -Eiq 'Received status code (429|502|503|504)|Read timed out|Connection reset|Connect timed out' "$RUNNER_TEMP/gradle-build.log" || [ "$attempt" = 3 ]; then
@@ -91,30 +106,32 @@ jobs:
           exit 1
       - name: Verify APK exists and is an Android package
         run: |
-          test -s mobile/android/app/build/outputs/apk/debug/app-debug.apk
-          unzip -t mobile/android/app/build/outputs/apk/debug/app-debug.apk | tail -n 1
-          unzip -Z1 mobile/android/app/build/outputs/apk/debug/app-debug.apk | grep 'assets/public/index.html'
+          test -s mobile/android/app/build/outputs/apk/release/app-release.apk
+          unzip -t mobile/android/app/build/outputs/apk/release/app-release.apk | tail -n 1
+          unzip -Z1 mobile/android/app/build/outputs/apk/release/app-release.apk | grep 'assets/public/index.html'
           APKSIGNER="$(find "${ANDROID_HOME:-$ANDROID_SDK_ROOT}/build-tools" -type f -name apksigner | sort -V | tail -n 1)"
           test -n "$APKSIGNER"
-          "$APKSIGNER" verify --verbose mobile/android/app/build/outputs/apk/debug/app-debug.apk
-          ls -lh mobile/android/app/build/outputs/apk/debug/app-debug.apk
+          "$APKSIGNER" verify --verbose mobile/android/app/build/outputs/apk/release/app-release.apk
+          actual=$("$APKSIGNER" verify --print-certs mobile/android/app/build/outputs/apk/release/app-release.apk | sed -n 's/^Signer #1 certificate SHA-256 digest: //p')
+          test "$actual" = "${{ vars.MARMALADE_ANDROID_CERT_SHA256 }}" || { echo "::error::Signer mismatch"; exit 1; }
+          ls -lh mobile/android/app/build/outputs/apk/release/app-release.apk
       - uses: actions/upload-artifact@v4
         with:
-          name: MarmaladePlayer-Android-APK
-          path: mobile/android/app/build/outputs/apk/debug/app-debug.apk
+          name: Marmaladeum-Android-APK
+          path: mobile/android/app/build/outputs/apk/release/app-release.apk
           if-no-files-found: error
           retention-days: 30
-      - name: Publish Downloadable Preview APK
+      - name: Publish Full Signed APK
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
           set -euo pipefail
-          TAG="android-preview-${GITHUB_SHA:0:10}"
-          cp mobile/android/app/build/outputs/apk/debug/app-debug.apk MarmaladePlayer-Android.apk
+          TAG="marmaladeum-android-${GITHUB_SHA:0:10}"
+          cp mobile/android/app/build/outputs/apk/release/app-release.apk "Marmaladeum-Android-${GITHUB_SHA:0:10}.apk"
           if gh release view "$TAG" >/dev/null 2>&1; then
-            gh release upload "$TAG" MarmaladePlayer-Android.apk --clobber
+            gh release upload "$TAG" "Marmaladeum-Android-${GITHUB_SHA:0:10}.apk" --clobber
           else
-            gh release create "$TAG" MarmaladePlayer-Android.apk --title "MarmaladePlayer Android Preview ${GITHUB_SHA:0:10}" --notes "Installable debug-signed Android preview. WebRTC hosting and local file playback require device testing. Android 8+; not a Play Store-signed release." --prerelease --target "$GITHUB_SHA"
+            gh release create "$TAG" "Marmaladeum-Android-${GITHUB_SHA:0:10}.apk" --title "Marmaladeum Android ${GITHUB_SHA:0:10}" --notes "Full signed Marmaladeum Android release. Updates install in place and preserve app data." --target "$GITHUB_SHA"
           fi
       - name: Preserve Android APK beside the web and desktop version backups
         shell: bash
@@ -130,5 +147,5 @@ jobs:
               --notes "Commit-pinned version backup. Successful platform packages are attached separately." \
               --prerelease || gh release view "$TAG" >/dev/null
           fi
-          cp mobile/android/app/build/outputs/apk/debug/app-debug.apk "Marmaladeum-Android-${SHORT}.apk"
+          cp mobile/android/app/build/outputs/apk/release/app-release.apk "Marmaladeum-Android-${SHORT}.apk"
           gh release upload "$TAG" "Marmaladeum-Android-${SHORT}.apk" --clobber
