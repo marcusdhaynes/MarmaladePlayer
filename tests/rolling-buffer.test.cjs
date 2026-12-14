@@ -410,3 +410,29 @@ test('phone copy MP4 helpers (tests/phone-copy.test.mjs)',()=>{
  const r=spawnSync(process.execPath,['--test',require('node:path').join(__dirname,'phone-copy.test.mjs')],{encoding:'utf8'});
  assert.equal(r.status,0,r.stdout+r.stderr);
 });
+
+
+test('bulk pacing rotates between viewers rather than giving a many-lane viewer every turn',async()=>{
+ const {createTransferScheduler}=require('../rolling-buffer.js');
+ let clock=0;const sent=[];
+ const schedule=createTransferScheduler({rate:16384*100,burst:16384,now:()=>clock,sleep:async ms=>{clock+=ms;}});
+ const submit=(id,guest)=>schedule(16384,()=>true,()=>sent.push(id),guest);
+ await Promise.all([submit('A1','A'),submit('A2','A'),submit('A3','A'),submit('B1','B'),submit('C1','C')]);
+ assert.deepEqual(sent,['A1','B1','A2','C1','A3']);
+});
+
+test('a replacement far read is served without silently dropping queued reads',async()=>{
+ const {api,state,channel}=hostFixture();
+ let release,first=true;const gate=new Promise(r=>{release=r;});
+ const raw=state.file;state.file={name:'large.mp4',size:4*1024*1024,slice(a,b){return {arrayBuffer:async()=>{if(first){first=false;await gate;}return new Uint8Array(b-a).buffer;}};}};
+ const c=channel('guest',api.offer().id);api.hostChannel(c);
+ const old=c.data({type:'read',id:1,offset:0,length:100});
+ await Promise.resolve();await Promise.resolve();
+ await c.data({type:'read',id:2,offset:100,length:100});
+ await c.data({type:'read',id:3,offset:2*1024*1024,length:100});
+ release();await old;
+ assert.ok(c.sent.some(m=>m.id===1&&m.type==='failed'));
+ assert.ok(c.sent.some(m=>m.id===2&&m.type==='failed'));
+ assert.ok(c.sent.some(m=>m.id===3&&m.type==='done'));
+ assert.ok(!c.sent.some(m=>m.id===1&&m.type==='part'));
+});

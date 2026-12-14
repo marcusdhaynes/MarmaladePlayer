@@ -4230,11 +4230,16 @@ html[data-reduce-transparency="true"] .guest-welcome-card{background:var(--surfa
     const hls=state.hls;
     if (!hls || !hls.levels?.length) return;
     const height=state.role==='host' ? 1080 : (Number(state.requestedQuality) || 480);
-    // Do not enable ABR: explicit manually locked resolution at every moment.
+    // Automatic selection is buffer-aware until the viewer explicitly locks
+    // a quality. Respect persisted/manual choices and cap automatic HD.
     const candidates=hls.levels.map((l,i)=>({height:l.height||0,index:i})).filter(l=>l.height<=height);
     const chosen=(candidates.sort((a,b)=>b.height-a.height)[0] ||
       hls.levels.map((l,i)=>({height:l.height||0,index:i})).sort((a,b)=>a.height-b.height)[0]);
-    if (chosen) { hls.currentLevel=chosen.index; hls.nextLevel=chosen.index; hls.loadLevel=chosen.index; }
+    if (chosen) {
+      if(state.role==='guest'&&!state.userChoseQuality){
+        hls.autoLevelCapping=chosen.index;hls.currentLevel=-1;
+      }else{hls.autoLevelCapping=-1;hls.currentLevel=chosen.index;hls.nextLevel=chosen.index;hls.loadLevel=chosen.index;}
+    }
   }
   async function loadHostedPlayback(url, alternate=false) {
     if (!url || state.pendingHostedLoad === url) return;
@@ -4267,7 +4272,7 @@ html[data-reduce-transparency="true"] .guest-welcome-card{background:var(--surfa
         });
         hls.on(Hls.Events.MANIFEST_PARSED,()=>{
           lockHlsLevel(); hls.startLoad(Math.max(0,expectedHostTime()));
-          updateQualityHint('Buffered HLS · manual quality locked');
+          updateQualityHint(state.role==='guest'&&!state.userChoseQuality?'Buffered HLS · adaptive quality':'Buffered HLS · manual quality locked');
         });
         hls.on(Hls.Events.ERROR,(_event,data)=>{
           if (!data.fatal) return;
@@ -4875,7 +4880,7 @@ html[data-reduce-transparency="true"] .guest-welcome-card{background:var(--surfa
             noteRoomLog('phone-copy',conn.peer,conn.peer,ok?'Phone copy available: buffered 1080p H.264 sized to the phone link':'Phone copy unavailable: this browser cannot encode H.264 1080p');
           });
           entry.holdLive=true;
-          if(levelForGuest(entry).height<720){entry.qualityStepsDown=0;entry.congestedWindows=0;}
+          entry.qualityStepsDown=0;entry.congestedWindows=0;
           entry.applied='';
           const order=videoCodecOrder(entry).filter(c=>/^video\/(AV1|VP9|H264|VP8)$/i.test(c.mimeType))
             .map(c=>c.mimeType.replace(/^video\//i,'')).filter((v,i,a)=>a.indexOf(v)===i);
@@ -4922,6 +4927,7 @@ html[data-reduce-transparency="true"] .guest-welcome-card{background:var(--surfa
           const was=!!entry.slowLink;
           entry.fileLink={at:Date.now(),fileBps,liveBps,linkBps:fileBps+liveBps,movieBps:data.movieBps};
           entry.slowLink=slow;
+          entry.bufferFetchPending=!data.onFile;
           // A guest short on memory that is already watching the file does
           // not need a hidden 1080p live decode as well: send a low standby.
           const standby=!!(data.onFile&&data.memoryTight);
@@ -4954,6 +4960,7 @@ html[data-reduce-transparency="true"] .guest-welcome-card{background:var(--surfa
           if(phoneCopy||!data.active){const on=phoneCopy&&data.active;if(on!==!!entry.phoneOnCopy){entry.phoneOnCopy=on;entry.applied='';void tuneGuest(entry);}}
           const wasBuffered=entry.bufferedFile;
           entry.bufferedFile=data.active;
+          entry.bufferFetchPending=false;
           entry.bufferReady=null;
           if(wasBuffered&&!data.active){
             // Low-memory standby applies only while the original file is visible.
@@ -5080,6 +5087,7 @@ html[data-reduce-transparency="true"] .guest-welcome-card{background:var(--surfa
   // down. Lower resolution stays sharp; holding 1080p on a full link pixelates.
   function sendLevelForGuest(entry){
     const selected=levelForGuest(entry);
+    if(entry.device?.mobile&&entry.holdLive)return selected;
     if(selected.height<720&&(entry.slowLink||entry.holdLive))return selected;
     const steps=Math.max(0,entry.qualityStepsDown||0);
     if(!steps)return selected;
@@ -5291,7 +5299,13 @@ html[data-reduce-transparency="true"] .guest-welcome-card{background:var(--surfa
         const transferPressure=loss>.03;
         entry.liveTransferHealth={at:now,pressure:transferPressure,healthy:!transferPressure,local:Number.isFinite(rtt)&&rtt<.05};
         const roomBelow=LEVELS.filter(level=>level.height<height).length;
-        if(legacyHold&&entry.holdLive&&!entry.slowLink){
+        if(entry.device?.mobile&&entry.holdLive){
+          // Phones use bitrate adaptation, not visible resolution steps.
+          entry.qualityStepsDown=0;entry.congestedWindows=0;
+          const prior=entry.slowFactor||1;
+          entry.slowFactor=pressure?Math.max(.45,prior*.85):loss<.01&&!networkLimited?Math.min(1,prior+.05):prior;
+          if(entry.slowFactor!==prior){entry.applied='';void tuneGuest(entry);}
+        }else if(legacyHold&&entry.holdLive&&!entry.slowLink){
           // Preserve the bitrate-only policy for explicit sub-HD selections.
           entry.congestedWindows=0;
           const linkPressure=!starting&&(loss>.015||networkLimited)||starting&&loss>.08;
@@ -5414,7 +5428,10 @@ html[data-reduce-transparency="true"] .guest-welcome-card{background:var(--surfa
     // Apply each viewer's link or standby ceiling before apportioning the
     // room's upload. A viewer on their buffered copy doesn't need an HD share.
     if(entry.slowLink&&entry.fileLink?.linkBps>0){
-      demand=Math.min(demand,Math.max(900000,Math.round(entry.fileLink.linkBps*.75*(entry.slowFactor||1)/100000)*100000));
+      // Reserve most of the measured capacity for the seekable movie during
+      // bootstrap/recovery; avoid a live-first feedback loop on far links.
+      const fraction=entry.bufferFetchPending?.35:.75;
+      demand=Math.min(demand,Math.max(350000,Math.round(entry.fileLink.linkBps*fraction*(entry.slowFactor||1)/100000)*100000));
     }else if(entry.holdLive){
       demand=Math.min(demand,Math.max(900000,Math.round(demand*(entry.slowFactor||1)/100000)*100000));
     }
@@ -10049,7 +10066,7 @@ html[data-reduce-transparency="true"] .guest-welcome-card{background:var(--surfa
 </script>
 <script src="./mkv-decoder-io.js?v=20261120-webview-range-audio-v2"></script>
 <script src="./auto-mkv-audio.js?v=20261204-isolated-codec-recovery"></script>
-<script src="./rolling-buffer.js?v=20261212-playback-recovery"></script>
+<script src="./rolling-buffer.js?v=20261213-buffer-fairness-004"></script>
 <script src="./public-movie-info.js?v=20261120-metascore-lookup-v1" defer></script>
 <script src="./movie-info.js?v=20261120-metascore-lookup-v1" defer></script>
 <script src="./media-library.js?v=20261126-audit-v5" defer></script>
