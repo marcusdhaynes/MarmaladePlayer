@@ -149,13 +149,14 @@
      close:()=>{closed=true;return queue(async()=>{entries.clear();bytes=0;key=null;await env.caches.delete(name).catch(()=>{});});}
    };
  }
- // Shared FIFO chunk admission: each busy guest queues at most one chunk.
+ // Shared chunk admission with round-robin turns across viewers.
  // A congested connection waits outside this scheduler, so other guests continue.
  // Charge short chunks as a full part to bound tiny-request abuse too.
  function createTransferScheduler({rate=32*BLOCK,burst=256*1024,maxPending=64,now=Date.now,sleep=delay}={}){
    let tokens=burst,last=now(),running=false;
    const queue=[];
-   let lastGuest=null;
+   let turn=0;
+   const lastServed=new Map();
    async function drain(){
      if(running)return;
      running=true;
@@ -163,8 +164,19 @@
        while(queue.length){
          // Rotate between viewers, not individual SCTP lanes. A distant viewer
          // with 24 lanes must not take 24 turns before a one-lane viewer.
-         const other=lastGuest===null?-1:queue.findIndex(job=>job.guest!==lastGuest);
-         const index=other<0?0:other;
+         let index=0,oldest=Infinity;
+         const pending=new Set();
+         for(let i=0;i<queue.length;i++){
+           const guest=queue[i].guest;
+           if(pending.has(guest))continue;
+           pending.add(guest);
+           const served=lastServed.get(guest)??0;
+           if(served<oldest){index=i;oldest=served;}
+         }
+         // Keep only pending viewers and the immediately preceding turn. A
+         // departing viewer cannot leave unbounded scheduling state behind.
+         for(const [guest,served] of lastServed)
+           if(served!==turn&&!pending.has(guest))lastServed.delete(guest);
          const job=queue[index];
          if(!job.allowed()){queue.splice(index,1);job.resolve(false);continue;}
          const time=now(),elapsed=Math.max(0,time-last);
@@ -178,7 +190,7 @@
            await sleep(Math.min(250,Math.max(1,Math.ceil((job.cost-tokens)*1000/safeRate))));
            continue;
          }
-         queue.splice(index,1);tokens-=job.cost;lastGuest=job.guest;
+         queue.splice(index,1);tokens-=job.cost;lastServed.set(job.guest,++turn);
          try{job.send();job.resolve(true);}catch(e){job.reject(e);}
        }
      }catch(e){for(const job of queue.splice(0))job.reject(e);}
@@ -192,7 +204,7 @@
    };
  }
  // Adapt the amount queued per guest, not their chosen video resolution.
- // The shared FIFO scheduler remains the hard aggregate admission bound.
+ // The shared scheduler remains the hard aggregate admission bound.
  function createTransferWindow({min=128*1024,max=512*1024,initial=256*1024}={}){
    let limit=initial,healthy=0;
    return {

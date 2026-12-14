@@ -418,7 +418,7 @@ test('bulk pacing rotates between viewers rather than giving a many-lane viewer 
  const schedule=createTransferScheduler({rate:16384*100,burst:16384,now:()=>clock,sleep:async ms=>{clock+=ms;}});
  const submit=(id,guest)=>schedule(16384,()=>true,()=>sent.push(id),guest);
  await Promise.all([submit('A1','A'),submit('A2','A'),submit('A3','A'),submit('B1','B'),submit('C1','C')]);
- assert.deepEqual(sent,['A1','B1','A2','C1','A3']);
+ assert.deepEqual(sent,['A1','B1','C1','A2','A3']);
 });
 
 test('a replacement far read is served without silently dropping queued reads',async()=>{
@@ -435,4 +435,17 @@ test('a replacement far read is served without silently dropping queued reads',a
  assert.ok(c.sent.some(m=>m.id===2&&m.type==='failed'));
  assert.ok(c.sent.some(m=>m.id===3&&m.type==='done'));
  assert.ok(!c.sent.some(m=>m.id===1&&m.type==='part'));
+});
+
+
+test('a sparse third viewer is served before either busy viewer receives a second turn',async()=>{
+ const {createTransferScheduler}=require('../rolling-buffer.js');
+ let clock=0;const sent=[];
+ const schedule=createTransferScheduler({rate:100000,burst:16384,now:()=>clock,sleep:async ms=>{clock+=ms;}});
+ const submit=(id,guest)=>schedule(16384,()=>true,()=>sent.push({id,clock}),guest);
+ await Promise.all([...Array.from({length:24},(_,i)=>submit('A'+i,'A')),
+   ...Array.from({length:24},(_,i)=>submit('B'+i,'B')),submit('C0','C')]);
+ assert.deepEqual(sent.slice(0,3).map(x=>x.id),['A0','B0','C0']);
+ assert.ok(sent[2].clock<500);
+ assert.equal(sent.length,49);
 });
