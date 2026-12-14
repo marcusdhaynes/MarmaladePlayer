@@ -488,21 +488,25 @@ public class MainActivity extends BridgeActivity {
         if (root != null) {
             root.setBackgroundColor(Color.rgb(13,7,34));
             root.setOnApplyWindowInsetsListener((view, insets) -> {
-                int top, bottom;
+                int top, bottom, left, right;
                 if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
                     int types = WindowInsets.Type.systemBars() | WindowInsets.Type.displayCutout();
                     android.graphics.Insets bars = insets.getInsets(types);
                     top = bars.top;
                     bottom = bars.bottom;
+                    left = bars.left;
+                    right = bars.right;
                 } else {
                     top = insets.getSystemWindowInsetTop();
                     bottom = insets.getSystemWindowInsetBottom();
+                    left = insets.getSystemWindowInsetLeft();
+                    right = insets.getSystemWindowInsetRight();
                 }
                 if (videoFullscreen ||
                     (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O && isInPictureInPictureMode())) {
-                    top = 0; bottom = 0;
+                    top = 0; bottom = 0; left = 0; right = 0;
                 }
-                view.setPadding(0, top, 0, bottom);
+                view.setPadding(left, top, right, bottom);
                 return insets;
             });
             root.requestApplyInsets();
@@ -687,6 +691,8 @@ public class MarmaladeUpdaterPlugin extends Plugin {
       if(process.env.MARMALADE_KEYSTORE){
         g=g.replace(/buildTypes\s*\{/,`signingConfigs { release { storeFile file(System.getenv('MARMALADE_KEYSTORE')); storePassword System.getenv('MARMALADE_STORE_PASSWORD'); keyAlias System.getenv('MARMALADE_KEY_ALIAS'); keyPassword System.getenv('MARMALADE_KEY_PASSWORD') } }\n    buildTypes { release { signingConfig signingConfigs.release }`);
       }
+      // R8 + resource shrinking: classes.dex was 2.5 MB compressed unminified.
+      g=g.replace('minifyEnabled false','minifyEnabled true\n            shrinkResources true');
       writeFileSync(gradle,g);
     }
   }

@@ -1,9 +1,9 @@
 # Marmaladeum — Android & iOS
 Both native apps embed the **same** web player shipped by GitHub Pages.
 
-## Android APK (installable unsigned-store preview)
+## Android APK (full signed release)
 CI: GitHub Actions → **Marmaladeum Android APK** → latest successful run → `Marmaladeum-Android-APK` artifact.
-It contains `app-debug.apk`, which Android can install after enabling installation from the chosen file manager. The APK is debug-signed, **not Google Play production signed**; separate CI runs may use different debug keys and require reinstalling.
+CI publishes the full signed `Marmaladeum-Android-<sha>.apk` release asset, signed with the permanent Marmaladeum distribution certificate; updates install in place and preserve app data.
 
 ## Local Android build
 ```sh
