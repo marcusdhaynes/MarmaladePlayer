@@ -110,11 +110,12 @@ jobs:
           MARMALADE_KEY_PASSWORD: ${{ secrets.MARMALADE_ANDROID_KEY_PASSWORD }}
           MARMALADE_KEY_ALIAS: ${{ secrets.MARMALADE_ANDROID_KEY_ALIAS }}
         run: |
-          set -euo pipefail
+          set -euxo pipefail
           base64 --decode .github/signing/marmaladeum-release.p12.enc.b64 > "$RUNNER_TEMP/keystore.enc"
           openssl enc -d -aes-256-cbc -pbkdf2 -iter 600000 -pass "pass:$MARMALADE_STORE_PASSWORD" -in "$RUNNER_TEMP/keystore.enc" -out "$RUNNER_TEMP/marmalade-release.jks"
           APK=mobile/android/app/build/outputs/apk/release/app-release.apk
           TOOLS=$(ls -d "$ANDROID_HOME"/build-tools/* | sort -V | tail -n1)
+          echo "TOOLS=$TOOLS ANDROID_HOME=${ANDROID_HOME:-unset}"; ls "$TOOLS" | head
           "$TOOLS/zipalign" -f -p 4 "$APK" "$RUNNER_TEMP/aligned.apk"
           "$TOOLS/apksigner" sign --ks "$RUNNER_TEMP/marmalade-release.jks" --ks-key-alias "$MARMALADE_KEY_ALIAS" --ks-pass "pass:$MARMALADE_STORE_PASSWORD" --key-pass "pass:$MARMALADE_KEY_PASSWORD" --out "$RUNNER_TEMP/signed.apk" "$RUNNER_TEMP/aligned.apk"
           cp "$RUNNER_TEMP/signed.apk" "$APK"
@@ -125,6 +126,7 @@ jobs:
           test -n "$APKSIGNER"
           "$APKSIGNER" verify --verbose mobile/android/app/build/outputs/apk/release/app-release.apk
           actual=$("$APKSIGNER" verify --print-certs mobile/android/app/build/outputs/apk/release/app-release.apk | sed -n 's/^Signer #1 certificate SHA-256 digest: //p')
+          echo "ACTUAL_SIGNER=$actual EXPECTED=${{ vars.MARMALADE_ANDROID_CERT_SHA256 }}"
           test "$actual" = "${{ vars.MARMALADE_ANDROID_CERT_SHA256 }}" || { echo "::error::Signer mismatch"; exit 1; }
           ls -lh mobile/android/app/build/outputs/apk/release/app-release.apk
       - uses: actions/upload-artifact@v4
