@@ -77,30 +77,10 @@
     return null;
   }
   function checkForUpdate() {
+    // Web apps never show update prompts; native stamped builds only.
+    if(!nativeStamped)return Promise.resolve(null);
     if(inFlight)return inFlight;
-    var request=nativeStamped?checkNativeInstaller():stamped?fetch(new URL('build-info.json',document.baseURI),{cache:'no-store'}).then(function(res){
-      if(!res.ok)throw Error('Deployment check failed');
-      return res.json();
-    }).then(function(data){
-      if(!/^[a-f0-9]{40}$/.test(data?.commit)||!/^[a-f0-9]{64}$/.test(data.files?.['index.html']||''))throw Error('Invalid deployment manifest');
-      return data.commit===build?null:{version:data.commit.slice(0,12),tag:data.commit,web:true,notes:'A different build identity is deployed. Refresh to load that build.'};
-    }):fetch('https://api.github.com/repos/' + REPO + '/releases/latest', {
-      headers: { Accept: 'application/vnd.github+json' },
-    }).then(function (res) {
-      if (!res.ok) throw Error('Release check failed');
-      return res.json();
-    }).then(function (data) {
-      if (!data || !/^v?\d+\.\d+\.\d+$/.test(data.tag_name||'')) throw Error('No comparable release version');
-      if (!isNewer(data.tag_name, CURRENT_VERSION)) return null;
-      var asset = Array.isArray(data.assets) && data.assets[0];
-      return {
-        version: String(data.tag_name).replace(/^v/i, ''),
-        tag: String(data.tag_name),
-        notes: String(data.body || ''),
-        url: String(data.html_url || ''),
-        downloadUrl: (asset && asset.browser_download_url) || data.html_url || null,
-      };
-    });
+    var request=checkNativeInstaller();
     inFlight=request.finally(function(){inFlight=null;});
     return inFlight;
   }
@@ -170,6 +150,7 @@
 
   var renderRevision=0;
   function mountSection(el) {
+    if(!nativeStamped){el.remove?.();return;}
     var revision=++renderRevision;
     renderSection(el, null, 'Checking…');
     checkForUpdate().then(function (info) {
@@ -178,6 +159,7 @@
   }
 
   function mountRibbon(info) {
+    if(!nativeStamped)return;
     if (document.getElementById('museUpdateRibbon')) return;
     var ribbon = document.createElement('div');
     ribbon.id = 'museUpdateRibbon';
@@ -210,6 +192,7 @@
 
   // Live wiring entry point: a no-op on pages without the mount points.
   function init() {
+    if(!nativeStamped){document.getElementById('museUpdateRibbon')?.remove();document.getElementById('updatesSection')?.remove();return;}
     // Live wiring for this repo: the Settings panel (#settingsPanel) is
     // reorganised by settings-layout.js, so update controls belong inside
     // its dedicated Updates accordion rather than a second floating card.

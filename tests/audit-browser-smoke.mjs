@@ -59,9 +59,10 @@ try{
   assert.equal(await page.evaluate(()=>localStorage.getItem('marmalade:last-joined-room-code')),null);
   await page.locator('#rememberLastRoom').check();
   await page.evaluate(()=>localStorage.setItem('marmalade:last-joined-room-code','PRIVATE-ROOM'));
-  await page.locator('#settingsUpdates > summary').click();
-  await page.locator('#automaticUpdateChecks').uncheck();
-  await page.waitForFunction(()=>document.querySelector('#updatesSection').textContent.includes('Automatic checks off.'));
+  // Web: no update UI at all (native only).
+  assert.equal(await page.locator('#settingsUpdates').count(),0);
+  assert.equal(await page.locator('#automaticUpdateChecks').count(),0);
+  assert.equal(await page.locator('#updatesSection').count(),0);
   await page.locator('#settingsBackup > summary').click();
   await page.evaluate(()=>{localStorage.setItem('marmalade:volume-maximum','400');localStorage.setItem('marmalade:skip-interval-seconds','30');localStorage.setItem('marmalade-subtitle-style-v1',JSON.stringify({textSize:32,textColor:'#ffcc00',timing:17.5}));});
   const [download]=await Promise.all([page.waitForEvent('download'),page.locator('#settingsExport').click()]);
@@ -76,7 +77,6 @@ try{
   assert.equal(exported.preferences['marmalade:mini-player-fade'],'8');
   assert.equal(exported.preferences['marmalade:playback-diagnostics'],'true');
   assert.equal(exported.preferences['marmalade:remember-last-room'],'true');
-  assert.equal(exported.preferences['marmalade:auto-update-checks'],'false');
   assert.equal(exported.preferences['marmalade:volume-maximum'],'400');
   assert.equal(exported.preferences['marmalade:skip-interval-seconds'],'30');
   assert(!Object.hasOwn(exported.preferences,'marmalade:last-joined-room-code'));
@@ -100,7 +100,7 @@ try{
   await page.reload({waitUntil:'domcontentloaded'});
   await page.waitForFunction(()=>window.MarmaladeSettingsLayout);
   assert.equal(await page.locator('#skipInterval').inputValue(),'20');
-  assert.equal(await page.locator('#automaticUpdateChecks').isChecked(),false);
+  assert.equal(await page.locator('#automaticUpdateChecks').count(),0);
   assert.equal(await page.locator('#rememberLastRoom').isChecked(),true);
   assert.equal(await page.locator('#miniPlayerFadeDelay').inputValue(),'8');
   assert.equal(await page.locator('#diagnosticsToggle').getAttribute('aria-expanded'),'true');

@@ -327,10 +327,11 @@
   try{localStorage.setItem('marmalade:auto-update-checks',String(autoUpdate.checked));}catch{}
   window.dispatchEvent(new Event('marmalade:update-preference-changed'));
  });
- panel.appendChild(updatePreference);
+ if(/^[a-f0-9]{40}$/.test(nativeCommit))panel.appendChild(updatePreference);
  const backup=document.createElement('details');backup.id='settingsBackup';backup.className='settings-advanced';
  backup.innerHTML='<summary>Settings Backup &amp; Reset</summary><div class="settings-stack"><p class="settings-hint">Personal preferences only. New backups restore saved preferences and defaults; older backups merge supplied preferences. Movie files, credentials, library data and viewing history are not changed.</p><button type="button" id="settingsExport">Export Settings</button><button type="button" id="settingsImport">Import Settings</button><input type="file" accept=".json,application/json" id="settingsImportFile" hidden><label>Reset Category <select id="settingsResetCategory"><option value="video">Video</option><option value="audio">Audio</option><option value="subtitles">Subtitles</option><option value="party">Party</option><option value="buffering">Buffering</option><option value="library">Library</option><option value="games">Games</option><option value="controls">Controls</option><option value="miniPlayer">Mini-Player</option><option value="appearance">Appearance</option><option value="privacy">Privacy</option><option value="performance">Performance</option><option value="updates">Updates</option></select></label><button type="button" id="settingsReset">Reset Selected Category</button><button type="button" id="settingsApplyBackup" hidden>Save Settings</button><p id="settingsBackupStatus" class="settings-hint" role="status"></p></div>';
  panel.appendChild(backup);
+ if(!/^[a-f0-9]{40}$/.test(nativeCommit))backup.querySelector('option[value="updates"]')?.remove();
  const backupStatus=$('settingsBackupStatus'),applyBackup=$('settingsApplyBackup');
  const bool=v=>v==='true'||v==='false';
  const choices=(...values)=>v=>values.includes(v);
@@ -493,8 +494,10 @@
  group('controls','Timeline',['timelineBookmarks','timelineChapters']);
  group('party','Streaming & Synchronization',['stabilityMode','strictSync','allowOriginalBuffer','peerAssist','hostMatchRow','hostMatchStatus']);
  group('party','Privacy & Resume',['rememberLastRoom','resumePlayback','forgetLastRoom']);
+ if(/^[a-f0-9]{40}$/.test(nativeCommit)){
  const general=document.createElement('details');general.id='settingsUpdates';general.className='settings-group settings-general';
  const generalTitle=document.createElement('summary');generalTitle.textContent='Updates';const generalBody=document.createElement('div');generalBody.id='settingsUpdatesBody';generalBody.className='settings-group-body';general.append(generalTitle,generalBody);generalBody.append(updatePreference,build);footer.before(general);
+ }
  const backupGroup=document.createElement('div');backupGroup.className='settings-backup-group';backupGroup.append(backup);footer.before(backupGroup);
  backup.classList.add('settings-group');
  // Keyboard help always follows the last Controls group.
@@ -556,9 +559,9 @@
   ['buffering','Buffering','party','allowOriginalBuffer'],['library','Library','video','mlVisibilityToggle'],
   ['games','Games','video','gamesVisibilityToggle'],['controls','Controls','controls','skipInterval'],
   ['miniPlayer','Mini-Player','controls','miniPlayerFadeDelay'],['appearance','Appearance','video','backgroundTheme'],
-  ['privacy','Privacy','party','rememberLastRoom'],['performance','Performance','party','diagnosticsToggle'],
-  ['updates','Updates',null,'automaticUpdateChecks']
+  ['privacy','Privacy','party','rememberLastRoom'],['performance','Performance','party','diagnosticsToggle']
  ];
+ if(/^[a-f0-9]{40}$/.test(nativeCommit))categories.push(['updates','Updates',null,'automaticUpdateChecks']);
  categoryJump.add(new Option('Go to Category…',''));
  for(const [key,label] of categories)categoryJump.add(new Option(label,key));
  nav.after(categoryRow);

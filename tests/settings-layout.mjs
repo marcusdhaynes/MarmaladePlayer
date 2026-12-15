@@ -146,7 +146,7 @@ try{
   await layout('video');
   // Every original audit category can be reached directly without changing
   // the compact three-tab architecture or duplicating actual inputs.
-  const jumpTargets={video:'qualitySelect',audio:'volumeIncrement',subtitles:'preferredSubtitleLanguage',party:'stabilityMode',buffering:'allowOriginalBuffer',library:'mlVisibilityToggle',games:'gamesVisibilityToggle',controls:'skipInterval',miniPlayer:'miniPlayerFadeDelay',appearance:'backgroundTheme',privacy:'rememberLastRoom',performance:'diagnosticsToggle',updates:'automaticUpdateChecks'};
+  const jumpTargets={video:'qualitySelect',audio:'volumeIncrement',subtitles:'preferredSubtitleLanguage',party:'stabilityMode',buffering:'allowOriginalBuffer',library:'mlVisibilityToggle',games:'gamesVisibilityToggle',controls:'skipInterval',miniPlayer:'miniPlayerFadeDelay',appearance:'backgroundTheme',privacy:'rememberLastRoom',performance:'diagnosticsToggle'};
   await page.waitForFunction(()=>document.querySelector('#mlVisibilityToggle')&&document.querySelector('#gamesVisibilityToggle'));
   assert.deepEqual(await page.locator('#settingsCategoryJump option').evaluateAll(options=>options.slice(1).map(o=>o.value)),Object.keys(jumpTargets));
   for(const [category,id] of Object.entries(jumpTargets)){
@@ -157,8 +157,7 @@ try{
     console.log('PASS category navigation '+category);
   }
   await page.locator('#settingsSearch').fill('automatic update checks');
-  await page.locator('#settingsSearchResults button').filter({hasText:'Automatic Update Checks'}).click();
-  assert.equal(await page.locator('#automaticUpdateChecks').isVisible(),true);
+  assert.equal(await page.locator('#automaticUpdateChecks').count(),0);
   await page.locator('#settingsSearch').fill('export settings');
   await page.locator('#settingsSearchResults button').filter({hasText:'Export Settings'}).click();
   assert.equal(await page.locator('#settingsBackup').getAttribute('open'),'');
@@ -244,8 +243,7 @@ try{
       ['miniPlayer','mini-player-fade','8','follow','miniPlayerFadeDelay','select'],
       ['appearance','window-theme','glass','classic','windowTheme','select'],
       ['privacy','remember-last-room','false','true','rememberLastRoom','checkbox'],
-      ['performance','playback-diagnostics','true','false','diagnosticsToggle','expanded'],
-      ['updates','auto-update-checks','false','true','automaticUpdateChecks','checkbox']
+      ['performance','playback-diagnostics','true','false','diagnosticsToggle','expanded']
     ];
     // Cover every currently allowlisted portable preference, not just one
     // representative per category. The legacy subtitle style key is distinct
