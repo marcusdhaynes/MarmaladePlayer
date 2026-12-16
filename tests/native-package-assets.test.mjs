@@ -20,7 +20,9 @@ for(const [dir,shell,script] of [['desktop/web','desktop','desktop/scripts/prepa
  const first=readFileSync(manifest);
  const info=verifyNativeRuntime(dest,commit,shell);
  assert.ok(Object.keys(info.files).length>30);
- assert.ok(info.files['vendor/libav-wasm/libav-jspi.wasm']);
+ // The mobile packager intentionally omits the optional JSPI WASM to keep the APK under its size budget.
+ if(shell==='desktop')assert.ok(info.files['vendor/libav-wasm/libav-jspi.wasm']);
+ else assert.ok(!info.files['vendor/libav-wasm/libav-jspi.wasm']);
  execFileSync(process.execPath,[resolve(root,script)],{cwd:root,stdio:'pipe',timeout:180000});
  assert.deepEqual(readFileSync(manifest),first,'Independent staging must produce identical manifest bytes');
  verifyNativeRuntime(dest,commit,shell);
