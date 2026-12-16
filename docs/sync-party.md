@@ -11,3 +11,6 @@ Tests: provider routes, URL safety, room validation, 20 named playback scenarios
 A two-page Chromium integration fixture also uses actual HTML media and 20 alternating host/guest seeks, play/pause, chat, reactions, control lock and disconnect. It mocks signaling to make the test reproducible; it does not verify external providers or production network traversal.
 
 Local mirroring is optional and explicitly user initiated. It uses Chromium tabCapture or the browser's tab-selection API; only local rendering, no video is added to the party transport. Capture is released on stop/leave. Protected content may fail or show black and must use original-site playback. Firefox/Safari packages remain library-only. See extension/README.md.
+
+## Current integration
+Internet Sync now uses existing Marmaladeum rooms via a new mediaKind on their existing state messages. The old separate room page redirects to the main app; its experimental room codes are not compatible. Existing host streaming remains untouched except guards preventing Internet Sync from entering that encoder. Source changes reuse an active host room. Guest permissions and DRM restrictions still apply. The old standalone tests no longer represent the production UI; the new existing-room fixture exercises 20 source changes.

@@ -3,7 +3,7 @@ on:
   push:
     branches: ['feature/native-sync-checkpoint-005']
   pull_request:
-    paths: ['sync-party*','extension/**','tests/sync-party*','tests/sync-mirror*','tests/extension*','scripts/build-media-extensions.mjs','.github/workflows/sync-party.yml']
+    paths: ['sync-party*','internet-sync*','index.html','extension/**','tests/sync-party*','tests/sync-mirror*','tests/internet-room*','tests/extension*','scripts/build-media-extensions.mjs','.github/workflows/sync-party.yml']
 permissions:
   contents: read
 jobs:
@@ -23,7 +23,8 @@ jobs:
           node tests/extension-catalog.mjs
           node tests/extension-bridge.mjs
           node scripts/build-media-extensions.mjs
-          node --test tests/sync-mirror.test.mjs
+          node --check internet-sync.js
+          node --test tests/internet-room.test.mjs
       - name: Package combined Chromium extension
         run: cd dist/media-extensions/chrome && zip -q -r ../../../Marmaladeum-Chromium.zip .
       - uses: actions/upload-artifact@v4
@@ -40,4 +41,4 @@ jobs:
           node-version: '22'
       - run: npm install --no-save --no-package-lock playwright@1.56.1
       - run: npx playwright install --with-deps chromium
-      - run: node tests/sync-party-browser.mjs
+      - run: node tests/internet-room-browser.mjs

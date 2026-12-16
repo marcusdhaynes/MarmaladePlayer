@@ -665,6 +665,7 @@ html[data-reduce-transparency="true"] .guest-welcome-card{background:var(--surfa
    <button type="button" id="localCopyButton" class="theater-pill quick-link-btn" hidden disabled aria-pressed="false" title="Guest Local Video: Click to Choose; Hold to Toggle Local Mode" aria-label="Choose Local Video">
     <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.65" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M9.8 13.9a5 5 0 0 0 7.4.5l2.1-2.1a5 5 0 0 0-7.1-7.1l-1.2 1.2"/><path d="M14.2 10.1a5 5 0 0 0-7.4-.5l-2.1 2.1a5 5 0 0 0 7.1 7.1l1.2-1.2"/></svg>
   </button>
+  <button type="button" id="internetSource" class="theater-pill" title="Watch an Internet Video" aria-label="Watch an Internet Video"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7"><circle cx="12" cy="12" r="9"/><path d="M3 12h18M12 3c5 5 5 13 0 18M12 3c-5 5-5 13 0 18"/></svg></button>
   <button type="button" id="copyLink" class="theater-pill quick-share-btn" title="Share Room" aria-label="Share Room">
     <svg viewBox="10 14 132 120" fill="currentColor" aria-hidden="true" focusable="false"><path fill-rule="evenodd" d="M41 107 39 107 23 123 22 125 24 127 42 110Z M38 95 36 95 19 112 20 115 22 115 39 98Z M133 20 19 66 17 68 18 71 39 82 46 87 55 125 58 125 77 104 84 107 102 118 110 121 134 26 134 21Z M65 97 73 102 62 114 61 111 63 107Z M105 45 106 46 105 48 62 92 59 107 56 112 49 85Z M111 35 46 82 24 69 108 34Z M127 31 128 34 119 67 118 75 116 79 116 83 109 108 109 112 107 115 105 115 67 93Z"/></svg> 
   </button>
@@ -676,6 +677,7 @@ html[data-reduce-transparency="true"] .guest-welcome-card{background:var(--surfa
       <section class="screen-column" aria-label="Video player">
         <div class="stage" id="dropZone" tabindex="0" aria-label="Video theater, tap to reveal controls">
           <video id="player" playsinline preload="metadata"></video>
+          <div id="internetSurface" hidden><div id="internetVideo"></div><div id="internetActions"><button type="button" id="internetOpen">Open Video</button><button type="button" id="internetMirror">Watch Here</button><button type="button" id="internetStopMirror" hidden>Stop Mirror</button><span id="internetNotice" role="status"></span></div></div>
           <svg class="adaptive-gamma-definitions" width="0" height="0" aria-hidden="true" focusable="false" xmlns="http://www.w3.org/2000/svg"><defs><filter id="adaptiveBrightnessGamma" color-interpolation-filters="sRGB" x="0" y="0" width="100%" height="100%"><feComponentTransfer><feFuncR id="adaptiveGammaR" type="gamma" amplitude="1" exponent="1" offset="0"/><feFuncG id="adaptiveGammaG" type="gamma" amplitude="1" exponent="1" offset="0"/><feFuncB id="adaptiveGammaB" type="gamma" amplitude="1" exponent="1" offset="0"/></feComponentTransfer></filter></defs></svg>
           <video id="hostMonitor" playsinline preload="metadata" aria-hidden="true" tabindex="-1"></video>
 
@@ -1090,8 +1092,9 @@ html[data-reduce-transparency="true"] .guest-welcome-card{background:var(--surfa
         </div>
         <div id="joinPanel"><button id="joinRoom" type="button">Join</button></div>
       </div>   </main>
-    <footer class="footer"><span>© Marmaladeum</span> <a href="sync-party.html" target="_blank" rel="noopener noreferrer" title="Watch independent internet streams together">Sync Party</a></footer>
+    <footer class="footer"><span>© Marmaladeum</span></footer>
   </div>
+  <link rel="stylesheet" href="./internet-sync.css"><script src="./internet-sync.js"></script>
   <div id="toast" class="toast" role="status" aria-live="polite" hidden></div>
   <script>
 /* Marmaladeum — zero-build, WebRTC watch-together client.
@@ -2655,6 +2658,7 @@ html[data-reduce-transparency="true"] .guest-welcome-card{background:var(--surfa
   let durationResourceKey = '';
   let durationHighWater = 0;
   function stableMovieDuration() {
+    if(state.source==='internet')return window.MarmaladeInternet?.clock()?.duration||0;
     const localFile = state.role === 'host' &&
       (state.source === 'file' && Boolean(state.fileUrl) ||
        state.source === 'native' && Boolean(state.nativeStreamUrl));
@@ -2680,6 +2684,7 @@ html[data-reduce-transparency="true"] .guest-welcome-card{background:var(--surfa
   });
 
   function updateTransport() {
+    if(state.source==='internet'&&window.MarmaladeInternet?.renderTransport())return;
     updateBroadcastIndicator();
     const chromePaused=isPlaybackPausedForControls();
     if(state.lastChromePaused!==chromePaused){
@@ -3023,6 +3028,7 @@ html[data-reduce-transparency="true"] .guest-welcome-card{background:var(--surfa
     }
   }
   function hostStatus() {
+    if(state.source==='internet')return window.MarmaladeInternet.packet();
     noteHostAdvance();
     const clock=['file','native','hosted'].includes(state.source);
     return { type: 'state', name: state.file ? state.file.name : state.source === 'native' ? state.nativeMediaName : state.source === 'screen' ? 'Shared player window' : 'Waiting for video',
@@ -3095,6 +3101,7 @@ html[data-reduce-transparency="true"] .guest-welcome-card{background:var(--surfa
   // Everyone controls ONE authoritative media clock: the host's local file.
   // Guests never seek their live MediaStream (which has no seekable timeline).
   function applyTransport(action, value, commandPeer = '', commandId = 0) {
+    if(state.source==='internet'){window.MarmaladeInternet.command(action,value);return;}
     // While a game owns the player, its rules alone control the displayed
     // frame. The ordinary play, skip and scrub handlers must not override it.
     if(state.gameFrameMode){
@@ -3144,6 +3151,7 @@ html[data-reduce-transparency="true"] .guest-welcome-card{background:var(--surfa
   }
   function guestCommand(action, value) {
     if (!state.guestConn?.open) return;
+    if(state.source==='internet'){window.MarmaladeInternet.command(action,value);return;}
     // A screen-share WebRTC stream cannot be rewound. Its play button instead
     // controls only this guest's view until a shared movie timeline is available.
     if (!(state.sharedDuration > 0)) {
@@ -3982,6 +3990,7 @@ html[data-reduce-transparency="true"] .guest-welcome-card{background:var(--surfa
   function declineGuestWelcome(){hideGuestWelcome();hideAudioUnlock();leaveGuestRoomToStart('Invitation declined');notify('Invitation declined.');}
   function openFriendInvitation(code,name){const id=parseCode(code);if(!id)return;if(state.role!=='guest')selectRole('guest');else if(state.connecting)closeConnections();clearGuestSession('new friend invitation');state.guestWelcomeConfirmed=false;state.guestOutputUnlocked=false;state.guestJoinGesture=false;el.joinInput.value=id;const rapid=$('rapidJoinCode');if(rapid)rapid.value=id;$('guestWelcomeTitle').textContent='Join '+String(name||'your friend')+'?';void joinRoom();}
   function confirmGuestWelcome(){
+    if(state.source==='internet'){state.guestWelcomeConfirmed=true;hideGuestWelcome();window.MarmaladeInternet.open();return;}
     unlockGuestOutput();
     state.guestWelcomeConfirmed=true;
     hideGuestWelcome();
@@ -4463,6 +4472,7 @@ html[data-reduce-transparency="true"] .guest-welcome-card{background:var(--surfa
     notify('Playback stopped. Select a video to begin again.');
   }
   function removeMedia({preserveGuestAudio=false}={}) {
+    window.MarmaladeInternet?.reset();
     saveWatchPosition(true);
     state.resumeChecked=false;
     state.subtitles=[];state.subtitlesEnabled=false;
@@ -4505,6 +4515,7 @@ html[data-reduce-transparency="true"] .guest-welcome-card{background:var(--surfa
   }
 
   function updateBroadcastIndicator(){
+    if(state.source==='internet'){el.broadcastToggle.disabled=true;el.broadcastToggle.setAttribute('aria-pressed','false');el.broadcastToggle.title='Internet Sync · no broadcast required';return;}
     const hosted=state.role==='host'&&state.source==='hosted'&&
       state.peer?.open&&state.fileReady;
     const live=state.role==='host'?(!!state.broadcasting||!!hosted):
@@ -4853,6 +4864,7 @@ html[data-reduce-transparency="true"] .guest-welcome-card{background:var(--surfa
       });
       conn.on('data', (data) => {
         if (state.peer!==peer||state.connections.get(conn.peer)!==entry||!conn.open||!data||typeof data!=='object') return;
+        if(data.type==='internet-command'&&state.source==='internet'){window.MarmaladeInternet.hostCommand(data);return;}
         if(data.type==='ping'){
           const receivedAt=performance.now();
           send(conn,{type:'pong',at:data.at,hostReceivedAt:receivedAt,hostSentAt:performance.now()});
@@ -5816,7 +5828,7 @@ html[data-reduce-transparency="true"] .guest-welcome-card{background:var(--surfa
     }catch{return sdp;}
   }
   function callGuest(peerId) {
-    if (!state.peer || !state.outgoing || state.source==='hosted') return;
+    if (!state.peer || !state.outgoing || state.source==='hosted'||state.source==='internet') return;
     const entry = state.connections.get(peerId);
     if (!entry?.conn.open || entry.localMirror || entry.callStarting) return;
     entry.callStarting=true;
@@ -6022,7 +6034,7 @@ html[data-reduce-transparency="true"] .guest-welcome-card{background:var(--surfa
   }
   function setupGuestCallHandler(peer) {
     peer.on('call', (call) => {
-      if (state.peer !== peer || state.role !== 'guest' ||
+      if (state.peer !== peer || state.role !== 'guest' || state.source==='internet' ||
           (state.localVerified && !state.localReturnPending) ||
           (state.bufferedMode && !state.localVerified && state.source!=='buffered-guest') ||
           call.peer !== PEER_PREFIX + state.code) { call.close(); return; }
@@ -6214,6 +6226,7 @@ html[data-reduce-transparency="true"] .guest-welcome-card{background:var(--surfa
     });
   }
   function requestMissingMedia(reason = 'waiting-for-video') {
+    if(state.source==='internet')return;
     if (state.role !== 'guest' || state.localVerified || !state.guestConn?.open) return;
     const buffered=state.source==='buffered-guest';
     if(state.bufferedMode&&!buffered)return;
@@ -6225,6 +6238,8 @@ html[data-reduce-transparency="true"] .guest-welcome-card{background:var(--surfa
     send(state.guestConn,{type:'requestmedia',reason});
   }
   function receiveState(data) {
+    if(data.mediaKind==='internet'){window.MarmaladeInternet.receive(data);return;}
+    if(state.source==='internet')removeMedia({preserveGuestAudio:true});
     const receivedAt=performance.now();
     if(state.localVerified&&Number.isSafeInteger(data.seq)){
       if(data.seq<=state.lastLocalSnapshotSeq)return;
@@ -7363,6 +7378,7 @@ html[data-reduce-transparency="true"] .guest-welcome-card{background:var(--surfa
     }
   }
   async function startBroadcast() {
+    if(state.source==='internet'){notify('Internet video is synchronized directly; no broadcast is needed.');return;}
     // Only construct Web Audio for hosts lacking native capture or already
     // using a custom speaker-gain graph. Normal movie sound stays native.
     if(state.role==='host' && ['file','native'].includes(state.source) &&
@@ -7447,6 +7463,7 @@ html[data-reduce-transparency="true"] .guest-welcome-card{background:var(--surfa
     syncState();
   }
   async function togglePlay(origin='button') {
+    if(state.source==='internet'){window.MarmaladeInternet.command('toggle');return;}
     if(state.gameFrameMode){if(!media.paused)media.pause();return;}
     if(state.role==='host'&&['file','native'].includes(state.source) &&
        (!(media.captureStream||media.mozCaptureStream) || state.audioSourceNode || state.volumePercent>100))
@@ -8804,6 +8821,7 @@ html[data-reduce-transparency="true"] .guest-welcome-card{background:var(--surfa
     }else{state.autoBufferSuppressed=false;void startBroadcast().finally(updateBroadcastIndicator);}
   });
   el.endRoom.addEventListener('click',()=>{
+    if(state.source==='internet')removeMedia();
     broadcast({type:'playback-stopped'});
     stopHostRecovery();
     clearHostSession();
@@ -10001,6 +10019,7 @@ html[data-reduce-transparency="true"] .guest-welcome-card{background:var(--surfa
       if(state.gameFrameMode&&!media.paused)media.pause();
     });
   }
+  window.MarmaladeInternet.install({state,el,media,removeMedia,selectRole,createRoom,updateRoomPanel,updateRoomActions,updateBroadcastIndicator,showStage,refreshGuestWelcome,notify,syncState,send,connection,timeString,PLAY_PATH,PAUSE_PATH});
   window.MarmaladeAddonBridge={state,media,el,ensureAudioPlayback,
     subtitleMediaKey,subtitleRestoreSequence:()=>subtitleRestoreSequence,
     subtitleHostMedia:()=>state.role==='host'?(state.source==='file'&&state.localFingerprint?'hash:'+state.localFingerprint:state.source==='hosted'&&state.hostedUrl?'hosted:'+state.hostedUrl:''):'',

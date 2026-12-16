@@ -22,9 +22,9 @@
     },
     {
       "matches": [
-        "https://marmaladeum.com/sync-party.html*",
-        "https://www.marmaladeum.com/sync-party.html*",
-        "https://marcusdhaynes.github.io/MarmaladePlayer/sync-party.html*"
+        "https://marmaladeum.com/*",
+        "https://www.marmaladeum.com/*",
+        "https://marcusdhaynes.github.io/MarmaladePlayer/*"
       ],
       "js": [
         "sync-bridge.js"
@@ -44,7 +44,7 @@
     "webNavigation",
     "tabCapture"
   ],
-  "version": "0.3.0",
+  "version": "0.3.1",
   "optional_host_permissions": [
     "https://*/*"
   ]
