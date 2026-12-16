@@ -1,0 +1,21 @@
+name: Sync Party isolated tests
+on:
+  push:
+    branches: ['feature/native-sync-checkpoint-005']
+  pull_request:
+    paths: ['sync-party*','sync-party-extension/**','tests/sync-party.test.mjs','.github/workflows/sync-party.yml']
+permissions:
+  contents: read
+jobs:
+  contracts:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+      - run: |
+          node --test tests/sync-party.test.mjs
+          node --input-type=module --check < sync-party.js
+          node --check sync-party-extension/background.js
+          node --check sync-party-extension/bridge.js

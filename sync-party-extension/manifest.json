@@ -1,0 +1,30 @@
+{
+  "manifest_version": 3,
+  "name": "Marmaladeum Sync Party",
+  "version": "0.1.0",
+  "description": "Connect a user-selected video tab to an independent Marmaladeum Sync Party.",
+  "permissions": [
+    "activeTab",
+    "scripting",
+    "storage"
+  ],
+  "background": {
+    "service_worker": "background.js"
+  },
+  "action": {
+    "default_title": "Connect this video tab"
+  },
+  "content_scripts": [
+    {
+      "matches": [
+        "https://marmaladeum.com/sync-party.html*",
+        "https://www.marmaladeum.com/sync-party.html*",
+        "https://marcusdhaynes.github.io/MarmaladePlayer/sync-party.html*"
+      ],
+      "js": [
+        "bridge.js"
+      ],
+      "run_at": "document_start"
+    }
+  ]
+}
