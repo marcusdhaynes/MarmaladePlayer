@@ -26,3 +26,14 @@ jobs:
         with:
           name: Marmaladeum-Sync-Party-Chromium
           path: Marmaladeum-Sync-Party-Chromium.zip
+  browser-fixture:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+      - run: npm install --no-save --no-package-lock playwright@1.56.1
+      - run: npx playwright install --with-deps chromium
+      - run: node tests/sync-party-browser.mjs

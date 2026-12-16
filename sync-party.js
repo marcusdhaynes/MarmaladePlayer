@@ -28,10 +28,11 @@ function hello(c){send(c,{type:'hello',source,locked,hostName:nickname()});if(la
 function allowChat(c){const now=Date.now();if(now-(chatTimes.get(c.peer)||0)<400)return false;chatTimes.set(c.peer,now);return true;}
 async function snapshot(){const p=player;if(!p)return;const s=await p.read();if(p!==player||!host||!s)return;const next={...s,sent:Date.now(),seq:++seq};if(validSnapshot(next)){last=next;all({type:'state',state:next});}}
 async function sync(force=false){const p=player,s=last;if(!p||!s||host)return;const local=await p.read();if(p!==player||!local)return;const now=Date.now();
- if(!force&&!locked&&previousLocal&&now>ignoreUntil){const intent=nativeIntent(previousLocal,local,(now-previousAt)/1000);if(intent&&commandValid(intent)){send(connection,{type:'command',command:intent});ignoreUntil=now+1800;previousLocal=local;previousAt=now;return;}}
+ if(!force&&!locked&&previousLocal&&now>ignoreUntil&&now+offset-s.sent<3000){const intent=nativeIntent(previousLocal,local,(now-previousAt)/1000);if(intent&&commandValid(intent)){send(connection,{type:'command',command:intent});ignoreUntil=now+1800;previousLocal=local;previousAt=now;return;}}
  previousLocal=local;previousAt=now;
  if(local.ad||s.ad){note('Advertisement detected · synchronization suspended until the program resumes.');return;}
  if(Number.isFinite(s.duration)&&Number.isFinite(local.duration)&&s.duration>0&&local.duration>0&&Math.abs(s.duration-local.duration)>Math.max(5,s.duration*.03)){note('Different video duration · verify that everyone opened the same title.');return;}
+ if(local.playing&&!local.buffering)blocked=false;
  for(const c of syncPlan(s,local,now,offset,force)){if(p!==player)return;if(c.action==='play'&&blocked)continue;ignoreUntil=Date.now()+2500;try{await p.apply(c);}catch(e){if(c.action==='play'){blocked=true;note('Playback blocked · click the original video and Resync.');}else throw e;}}
 }
 function perform(c){const p=player,gen=session;commandQueue=commandQueue.catch(()=>{}).then(async()=>{if(!commandValid(c)||!p||p!==player||gen!==session)return;await p.apply(c);if(host)await snapshot();});return commandQueue;}
@@ -55,7 +56,7 @@ $('roomLock').onchange=()=>{if(host){locked=$('roomLock').checked;all({type:'loc
 for(const emoji of reactions){const b=document.createElement('button');b.type='button';b.textContent=emoji;b.onclick=()=>{$('message').value=emoji;$('chat').requestSubmit();};$('reactions').append(b);}
 $('attach').onclick=async()=>{try{const s=await bridge('read');if(!s)throw Error('No accessible video found in that tab.');note('Video tab connected.');}catch(e){note(e.message);}};
 setInterval(async()=>{if(!peer||tickBusy||!player)return;const gen=session;tickBusy=true;try{if(host)await snapshot();else await sync();}catch(e){note(e.message);}finally{if(gen===session)tickBusy=false;}},1000);
-setInterval(()=>{if(!host&&connection?.open)send(connection,{type:'ping',sent:Date.now()});},5000);
+setInterval(()=>{if(!host&&connection?.open)send(connection,{type:'ping',sent:Date.now()});if(voiceStream)reconcileVoice();},5000);
 // Optional peer-to-peer calls, separate from movie transport. No microphone or camera access until clicked.
 function broadcastVoiceRoster(){if(!host)return;const list=[...voicePeers].filter(id=>id===peer?.id||peers.get(id)?.open);all({type:'voice-roster',peers:list});reconcileVoice();}
 function watchCall(call){voiceCalls.set(call.peer,call);call.on('stream',stream=>{if(voiceCalls.get(call.peer)!==call||!voiceStream)return;let el=[...$('calls').children].find(x=>x.dataset.peer===call.peer);if(!el){el=document.createElement('video');el.dataset.peer=call.peer;el.autoplay=true;el.playsInline=true;$('calls').append(el);}el.srcObject=stream;el.classList.toggle('audio-only',!stream.getVideoTracks().length);void el.play().catch(()=>note('Click the call tile to enable audio.'));el.onclick=()=>void el.play().catch(()=>{});});const clear=()=>{if(voiceCalls.get(call.peer)!==call)return;voiceCalls.delete(call.peer);for(const el of $('calls').children)if(el.dataset.peer===call.peer){el.srcObject=null;el.remove();break;}};call.on('close',clear);call.on('error',clear);}
