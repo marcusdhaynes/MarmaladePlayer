@@ -345,6 +345,14 @@
      if(prior.peer===conn.peer&&(lane===0||hostLaneInfo.get(prior)?.lane===lane))prior.close();
    }
    // The aggregate channel limit is unchanged; additional lanes are optional.
+   // A viewer's optional parallel lanes must not block another viewer's
+   // primary transfer. Reserve eight slots for primary associations; if
+   // exhausted, reclaim one optional lane before rejecting a primary.
+   if(lane!==0&&hostChannels.size>=MAX_BULK_GUESTS-8){conn.close();return true;}
+   if(lane===0&&hostChannels.size>=MAX_BULK_GUESTS){
+     const optional=[...hostChannels].find(c=>hostLaneInfo.get(c)?.lane>0);
+     if(optional){hostChannels.delete(optional);try{optional.close();}catch{}}
+   }
    if(hostChannels.size>=MAX_BULK_GUESTS){conn.close();return true;}
    hostLaneInfo.set(conn,phone?{lane,entry,phone:true}:{lane,entry});hostChannels.add(conn);
    let busy=false,invalid=0,lastId=0,queue=[],serving=0,abortId=0;

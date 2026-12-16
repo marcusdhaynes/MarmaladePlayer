@@ -1292,7 +1292,9 @@ try {
       const joined=Date.now();
       await Promise.all(guests.map(page=>page.goto(invite)));
       await Promise.all(guests.map(page=>page.locator('#guestWelcomeJoin').click()));
-      await Promise.all(guests.map(page=>full(page)));
+      try{await Promise.all(guests.map(page=>full(page)));}catch(error){
+        console.error('Multi-guest buffer diagnostic',JSON.stringify(await Promise.all(guests.map(page=>page.evaluate(()=>{const s=window.MarmaladeAddonBridge.state,v=document.querySelector('#player');return {source:s.source,connected:!!s.guestConn?.open,paused:v.paused,time:v.currentTime,height:v.videoHeight,buffered:Array.from({length:v.buffered.length},(_,i)=>[v.buffered.start(i),v.buffered.end(i)]),buffer:window.MarmaladeRollingBuffer?.getStatus?.()};}).catch(()=>null)))));throw error;
+      }
       await sender.waitForFunction(()=>{
         const s=window.MarmaladeAddonBridge.state;
         return [...s.connections.values()].filter(e=>e.conn.open&&e.bufferedFile).length===3;

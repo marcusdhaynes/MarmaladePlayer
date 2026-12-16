@@ -1,9 +1,11 @@
 name: Internet Sync existing room tests
 on:
-  push:
-    branches: ['feature/native-sync-checkpoint-005']
+  workflow_dispatch:
   pull_request:
     paths: ['sync-party*','internet-sync*','index.html','extension/**','tests/sync-party*','tests/sync-mirror*','tests/internet-room*','tests/extension*','scripts/build-media-extensions.mjs','.github/workflows/sync-party.yml']
+concurrency:
+  group: ${{ github.workflow }}-${{ github.event.pull_request.number || github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 permissions:
   contents: read
 jobs:

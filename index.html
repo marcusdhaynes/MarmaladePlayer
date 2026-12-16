@@ -1814,6 +1814,12 @@ html[data-reduce-transparency="true"] .guest-welcome-card{background:var(--surfa
     return true;
   }
   function openVideoCanvasStream(canvas,fps,userAgent=navigator.userAgent){
+    // WebKit may expose requestFrame yet fail to emit a usable canvas track.
+    // Use its native paced capture clock instead of the manual zero-rate path.
+    if(/AppleWebKit\//i.test(userAgent)&&!/Chrome\/|Chromium\/|Edg\/|OPR\//i.test(userAgent)){
+      const stream=canvas.captureStream(fps);
+      return {stream,track:stream.getVideoTracks()[0]||null,manual:false,paintPaced:false};
+    }
     let stream=canvas.captureStream(0);
     let track=stream.getVideoTracks()[0]||null;
     const manual=typeof track?.requestFrame==='function';
@@ -4471,7 +4477,7 @@ html[data-reduce-transparency="true"] .guest-welcome-card{background:var(--surfa
     notify('Playback stopped. Select a video to begin again.');
   }
   function removeMedia({preserveGuestAudio=false}={}) {
-    window.MarmaladeInternet?.reset();
+    if(state.source==='internet')window.MarmaladeInternet?.reset();
     saveWatchPosition(true);
     state.resumeChecked=false;
     state.subtitles=[];state.subtitlesEnabled=false;
@@ -5229,6 +5235,15 @@ html[data-reduce-transparency="true"] .guest-welcome-card{background:var(--surfa
     return {secs,frameDelta,fps:frameDelta/secs,qp,delta:measured.seconds-previous.seconds,
       upload:(measured.bytes-previous.bytes)*8/secs};
   }
+  // WebRTC qpSum is codec-specific: VP9/AV1 q-index is not H.264 QP.
+  // A VP9 sample of 132 is not a H.264 QP of 132. Use comparable
+  // relative thresholds, retaining the existing H.264 policy.
+  function comparableEncoderQp(qp,mime){
+    if(!Number.isFinite(qp)||qp<0)return null;
+    if(/^video\/(VP9|AV1)$/i.test(mime||''))return qp*51/255;
+    if(/^video\/VP8$/i.test(mime||''))return qp*51/127;
+    return qp;
+  }
   async function reportHostEncoder(entry) {
     const pc=entry.call?.peerConnection;
     if(!pc?.getStats||!entry.conn?.open)return;
@@ -5245,7 +5260,9 @@ html[data-reduce-transparency="true"] .guest-welcome-card{background:var(--surfa
       });
       if(!outbound)return;
       const sample=encoderWindow(entry,outbound,now,pc);
-      const {secs=0,frameDelta=0,fps=0,qp=null,delta=0,upload=0}=sample||{};
+      const {secs=0,frameDelta=0,fps=0,qp:rawQp=null,delta=0,upload=0}=sample||{};
+      const qp=comparableEncoderQp(rawQp,stats.get(outbound.codecId)?.mimeType);
+      entry.rawEncoderQp=rawQp;
       let outgoingCapacity=0,rtt=Infinity;
       stats.forEach(x=>{
         if(x.type==='candidate-pair' && x.state==='succeeded' && (x.nominated||x.selected)){
@@ -5352,7 +5369,7 @@ html[data-reduce-transparency="true"] .guest-welcome-card{background:var(--surfa
         if(fps<18){
           entry.goodFpsWindows=0;
           entry.lowFpsWindows=(entry.lowFpsWindows||0)+1;
-          if(entry.lowFpsWindows>=2 && !entry.motionRescue){
+          if(entry.lowFpsWindows>=2 && !entry.motionRescue && (!Number.isFinite(rtt)||rtt>=.05||fps<12||undersized||networkLimited)){
             entry.motionRescue=true;
             entry.motionRescueSince=now;
             // An apparently-live native video track may have stopped emitting.

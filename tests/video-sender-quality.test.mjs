@@ -169,10 +169,11 @@ function wanFixture(flags={}){
   sourceHeight:()=>1080,tuneGuest:async()=>retunes++,send:()=>{}};
  const api=new Function(...Object.keys(args),levelSource+reportSource+'\nreturn {reportHostEncoder,sendLevelForGuest};')(...Object.values(args));
  return {entry,steps:()=>entry.qualityStepsDown||0,retunes:()=>retunes,height:()=>api.sendLevelForGuest(entry).height,
-  async sample({capacity=6_000_000,loss=.003,qp=28,fps=24,rtt=.31,reason='bandwidth'}={}){
+  async sample({capacity=6_000_000,loss=.003,qp=28,fps=24,rtt=.31,reason='bandwidth',codec='video/H264'}={}){
    now+=2000;entry.lastLoss=loss;frames+=fps*2;bytes+=Math.round(Math.min(capacity*.8,5_000_000)/4);qpSum+=fps*2*qp;
    stats=new Map([['video',{id:'video',type:'outbound-rtp',kind:'video',ssrc:1,framesEncoded:frames,
-    bytesSent:bytes,qpSum,frameHeight:api.sendLevelForGuest(entry).height,qualityLimitationReason:reason}],
+    bytesSent:bytes,qpSum,codecId:'codec',frameHeight:api.sendLevelForGuest(entry).height,qualityLimitationReason:reason}],
+   ['codec',{type:'codec',mimeType:codec}],
    ['pair',{type:'candidate-pair',nominated:true,state:'succeeded',currentRoundTripTime:rtt,availableOutgoingBitrate:capacity}]]);
    await api.reportHostEncoder(entry);
   }};
@@ -268,3 +269,6 @@ test('an unneeded 1080p canvas sleeps after the sender switches to exact 720p',(
  entry.tuning=false;videoSender.track=high;
  refresh();assert.equal(state.highPaintIdle,false);
 });
+
+test('healthy VP9 encoder q-index does not cause false 1080p downgrade on mobile',async()=>{const f=wanFixture({holdLive:true});for(let i=0;i<8;i++)await f.sample({codec:'video/VP9',qp:148,fps:14,loss:0,rtt:.01,reason:'none'});assert.equal(f.height(),1080);assert.equal(f.entry.blocky,false);});
+test('WebKit uses paced canvas capture even when requestFrame is exposed',()=>{const open=new Function(take('  function openVideoCanvasStream(','  function videoCanvasPaintDue(')+'\nreturn openVideoCanvasStream;')();const rates=[];const track={requestFrame(){},stop(){}};const canvas={captureStream(rate){rates.push(rate);return {getVideoTracks:()=>[track]};}};assert.equal(open(canvas,24,'Mozilla/5.0 AppleWebKit/605.1.15 Version/18.0 Safari/605.1.15').manual,false);assert.deepEqual(rates,[24]);assert.equal(open(canvas,24,'Mozilla/5.0 AppleWebKit/537.36 Chrome/140.0').manual,true);});
