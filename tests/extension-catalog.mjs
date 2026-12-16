@@ -94,3 +94,5 @@ for(let pass=1;pass<=10;pass++){
   assert.equal(repeatedlyIndexed[1].id,'stable|Sub/Nested Film.mkv');
 }
 console.log('PASS 10x extension indexing, browser manifests, seven-file runtime and independent backup bridge');
+
+const minternetManifest=JSON.parse(readFileSync(resolve(root,'extension/targets/minternet/manifest.json'),'utf8'));assert.equal(minternetManifest.action.default_icon['32'],'icon.png');assert.equal(minternetManifest.version,manifest.version);assert.ok(readFileSync(resolve(root,'extension/icon.png.b64'),'utf8').startsWith('iVBOR'));

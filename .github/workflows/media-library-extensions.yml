@@ -39,25 +39,25 @@ jobs:
             cd ../../..
           done
           cp dist/extension-packages/marmalade-library-firefox.zip dist/extension-packages/marmalade-library-firefox-unsigned.xpi
-          cp dist/extension-packages/marmalade-library-minternet.zip dist/extension-packages/Marmalade-Library.mext
-          python3 -c "import zipfile; z=zipfile.ZipFile('dist/extension-packages/Marmalade-Library.mext'); assert z.testzip() is None; assert set(z.namelist())=={'manifest.json','background.js','content.js','library.html','library.js','popup.html','popup.js','sync-background.js','sync-bridge.js'}"
-          python3 -c "import glob,zipfile; files=glob.glob('dist/extension-packages/*.zip'); assert len(files)==8; assert all(len([n for n in zipfile.ZipFile(f).namelist() if not n.endswith('/')])==(5 if f.endswith(('firefox.zip','safari.zip')) else 9) for f in files)"
+          cp dist/extension-packages/marmalade-library-minternet.zip dist/extension-packages/Marmaladeum-Minternet.mext
+          python3 -c "import zipfile; z=zipfile.ZipFile('dist/extension-packages/Marmaladeum-Minternet.mext'); assert z.testzip() is None; assert set(z.namelist())=={'manifest.json','background.js','content.js','library.html','library.js','popup.html','popup.js','sync-background.js','sync-bridge.js','icon.png'}"
+          python3 -c "import glob,zipfile; files=glob.glob('dist/extension-packages/*.zip'); assert len(files)==8; assert all(len([n for n in zipfile.ZipFile(f).namelist() if not n.endswith('/')])==(5 if f.endswith(('firefox.zip','safari.zip')) else 10) for f in files)"
           node --input-type=module --check < dist/media-extensions/chrome/library.js
           node --input-type=module --check < dist/media-extensions/firefox/library.js
       - name: Build outer ZIP that also imports in older Minternet builds
         run: |
           set -euo pipefail
           mkdir -p dist/universal-direct-import/browser-packages
-          for file in manifest.json background.js content.js library.html library.js popup.html popup.js sync-background.js sync-bridge.js; do
+          for file in manifest.json background.js content.js library.html library.js popup.html popup.js sync-background.js sync-bridge.js icon.png; do
             cp "dist/media-extensions/minternet/$file" "dist/universal-direct-import/$file"
           done
           cp dist/extension-packages/*.zip dist/universal-direct-import/browser-packages/
           printf '%s\n' 'Minternet: select THIS OUTER ZIP from Extensions > Minternet > Import. Its manifest.json and runtime files are at the ZIP root for compatibility with older importers. The browser-specific ZIPs remain inside browser-packages/. File permissions still follow browser/OS rules.' > dist/universal-direct-import/DIRECT-IMPORT.txt
-          (cd dist/universal-direct-import && zip -q -r ../extension-packages/marmalade-library-universal-direct-import.zip manifest.json background.js content.js library.html library.js popup.html popup.js sync-background.js sync-bridge.js DIRECT-IMPORT.txt browser-packages)
+          (cd dist/universal-direct-import && zip -q -r ../extension-packages/marmalade-library-universal-direct-import.zip manifest.json background.js content.js library.html library.js popup.html popup.js sync-background.js sync-bridge.js icon.png DIRECT-IMPORT.txt browser-packages)
           python3 -c "import zipfile,json; p='dist/extension-packages/marmalade-library-universal-direct-import.zip'; z=zipfile.ZipFile(p); assert z.testzip() is None; assert json.loads(z.read('manifest.json'))['manifest_version']==3; assert len([x for x in z.namelist() if x.endswith('.zip')])==8; print('PASS: outer ZIP imports directly and includes eight nested browser packages')"
       - uses: actions/upload-artifact@v4
         with:
-          name: marmaladeum-extensions-v0.3.1
+          name: marmaladeum-extensions-v0.3.2
           path: dist/extension-packages/*
           retention-days: 90
       - name: Publish downloadable prerelease
@@ -65,8 +65,8 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
-          gh release view marmaladeum-extension-v0.3.1 || gh release create marmaladeum-extension-v0.3.1 --prerelease --title 'Marmaladeum Extension v0.3.1' --notes 'Combined Chromium media library and Sync Party extension. Firefox and Safari packages retain library features only; signing remains required.'
-          gh release upload marmaladeum-extension-v0.3.1 dist/extension-packages/* --clobber
+          gh release view marmaladeum-extension-v0.3.2 || gh release create marmaladeum-extension-v0.3.2 --prerelease --title 'Marmaladeum Extension v0.3.2' --notes 'Combined Chromium media library and Sync Party extension. Firefox and Safari packages retain library features only; signing remains required.'
+          gh release upload marmaladeum-extension-v0.3.2 dist/extension-packages/* --clobber
   safari-project:
     needs: package
     runs-on: macos-15

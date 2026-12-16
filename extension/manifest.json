@@ -1,7 +1,10 @@
 {
   "action": {
     "default_title": "Marmaladeum",
-    "default_popup": "popup.html"
+    "default_popup": "popup.html",
+    "default_icon": {
+      "32": "icon.png"
+    }
   },
   "background": {
     "service_worker": "background.js"
@@ -44,8 +47,11 @@
     "webNavigation",
     "tabCapture"
   ],
-  "version": "0.3.1",
+  "version": "0.3.2",
   "optional_host_permissions": [
     "https://*/*"
-  ]
+  ],
+  "icons": {
+    "32": "icon.png"
+  }
 }

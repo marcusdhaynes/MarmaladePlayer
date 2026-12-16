@@ -1,0 +1,57 @@
+{
+  "action": {
+    "default_title": "Marmaladeum",
+    "default_popup": "popup.html",
+    "default_icon": {
+      "32": "icon.png"
+    }
+  },
+  "background": {
+    "service_worker": "background.js"
+  },
+  "content_scripts": [
+    {
+      "matches": [
+        "https://marmaladeum.com/*",
+        "https://www.marmaladeum.com/*",
+        "https://marcusdhaynes.github.io/MarmaladePlayer/*",
+        "http://localhost/*",
+        "http://127.0.0.1/*"
+      ],
+      "js": [
+        "content.js"
+      ],
+      "run_at": "document_start"
+    },
+    {
+      "matches": [
+        "https://marmaladeum.com/*",
+        "https://www.marmaladeum.com/*",
+        "https://marcusdhaynes.github.io/MarmaladePlayer/*"
+      ],
+      "js": [
+        "sync-bridge.js"
+      ],
+      "run_at": "document_start"
+    }
+  ],
+  "description": "Media Library and Internet Sync for Minternet. Toolbar launcher requires the updated Minternet browser.",
+  "manifest_version": 3,
+  "name": "Marmaladeum",
+  "options_page": "library.html",
+  "permissions": [
+    "storage",
+    "unlimitedStorage",
+    "activeTab",
+    "scripting",
+    "webNavigation",
+    "tabCapture"
+  ],
+  "version": "0.3.2",
+  "optional_host_permissions": [
+    "https://*/*"
+  ],
+  "icons": {
+    "32": "icon.png"
+  }
+}

@@ -31,6 +31,16 @@ jobs:
         with:
           name: Marmaladeum-Chromium
           path: Marmaladeum-Chromium.zip
+      - name: Package dedicated Minternet extension
+        run: |
+          cd dist/media-extensions/minternet
+          zip -q -r ../../../Marmaladeum-Minternet.mext .
+          cd ../../..
+          python3 -c "import zipfile,json; z=zipfile.ZipFile('Marmaladeum-Minternet.mext'); assert z.testzip() is None; m=json.loads(z.read('manifest.json')); assert m['version']=='0.3.2'; assert m['action']['default_icon']['32']=='icon.png'; assert z.read('icon.png').startswith(bytes.fromhex('89504e470d0a1a0a'))"
+      - uses: actions/upload-artifact@v4
+        with:
+          name: Marmaladeum-Minternet
+          path: Marmaladeum-Minternet.mext
   browser-fixture:
     runs-on: ubuntu-24.04
     timeout-minutes: 10
