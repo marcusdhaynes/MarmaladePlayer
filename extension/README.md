@@ -45,3 +45,5 @@ Open a Sync Party using the Marmaladeum toolbar menu, then open the original vid
 
 ## Existing room integration (0.3.1)
 Open Marmaladeum normally. Use the globe button to choose a video, or open an authorized video page and select the Marmaladeum toolbar extension's video player. The app uses its ordinary host room and invitation. A guest uses the existing invitation, then opens and connects the original video tab when browser permission requires it. No separate Sync Party registration or invitation. The old experimental page redirects to the main app. Automatic local capture may still require explicit selection. The local capture never enters the host encoder.
+
+The popup defaults to Watch Here (the user can uncheck it), and switches back to the existing app tab after an explicit video selection. This does not guarantee capture of protected media. If a newly opened room is still initializing, use Watch Here after the room appears.

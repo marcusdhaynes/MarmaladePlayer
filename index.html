@@ -6540,7 +6540,7 @@ html[data-reduce-transparency="true"] .guest-welcome-card{background:var(--surfa
         renderCount();
         // The media offer may beat the data channel's 'open' callback.
         // Never cover an already playing video with the waiting-room stage.
-        if (state.source !== 'remote' && !state.localVerified && !state.bufferedMode)
+        if (state.source !== 'remote' && state.source!=='internet' && !state.localVerified && !state.bufferedMode)
           setStage('Waiting for the host…','They’ll start the movie when they’re ready.','ROOM CONNECTED');
         el.localCopyPanel.hidden = true;
         updateRoomActions();

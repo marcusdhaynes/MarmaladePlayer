@@ -10,8 +10,8 @@ async function attach(tabId,frameId,mirror){
  const state=await chrome.storage.session.get('partyTab');let party;try{party=state.partyTab?await chrome.tabs.get(state.partyTab):null;}catch{}
  if(!party||party.url&&!allowed(party.url)){party=await chrome.tabs.create({url:home,active:false});mirror=false;}
  const key='target:'+party.id;const prior=(await chrome.storage.session.get(key))[key];if(prior){await chrome.tabs.sendMessage(party.id,{type:'sync-mirror-stop'}).catch(()=>{});await chrome.action.setBadgeText({tabId:prior.tabId,text:''}).catch(()=>{});}
- await chrome.storage.session.set({partyTab:party.id,[key]:{tabId,frameId,topOrigin:origin(tab.url),frameOrigin:origin(frame.url),documentId:frame.documentId||null,selectedUrl:tab.url,pendingSelection:true}});
- await chrome.tabs.sendMessage(party.id,{type:'sync-selected-source',url:tab.url}).then(async r=>{if(r?.ok){const value=(await chrome.storage.session.get(key))[key];if(value?.tabId===tabId&&value.frameId===frameId)await chrome.storage.session.set({[key]:{...value,pendingSelection:false}});}}).catch(()=>{});
+ await chrome.storage.session.set({partyTab:party.id,[key]:{tabId,frameId,topOrigin:origin(tab.url),frameOrigin:origin(frame.url),documentId:frame.documentId||null,selectedUrl:tab.url,pendingSelection:true,selectionId:crypto.randomUUID()}});
+ const selected=(await chrome.storage.session.get(key))[key];await chrome.tabs.sendMessage(party.id,{type:'sync-selected-source',url:tab.url,selectionId:selected.selectionId}).catch(()=>{});
  await chrome.action.setBadgeText({tabId,text:'SYNC'});
  if(mirror){try{
   if(!chrome.tabCapture?.getMediaStreamId)throw Error('Local mirroring is unavailable in this browser.');
@@ -19,14 +19,15 @@ async function attach(tabId,frameId,mirror){
   const token=await chrome.tabCapture.getMediaStreamId({targetTabId:tabId,consumerTabId:party.id});
   const response=await chrome.tabs.sendMessage(party.id,{type:'sync-mirror-start',token,topOrigin:origin(tab.url)});
   if(!response?.ok)throw Error('Sync Party page did not accept the mirror request.');
-  return {ok:true,mirrorRequested:true};
- }catch(e){return {ok:true,mirrorError:String(e.message||e).slice(0,200)};}}
- return {ok:true};
+  await chrome.tabs.update(party.id,{active:true}).catch(()=>{});return {ok:true,mirrorRequested:true};
+ }catch(e){await chrome.tabs.update(party.id,{active:true}).catch(()=>{});return {ok:true,mirrorError:String(e.message||e).slice(0,200)};}}
+ await chrome.tabs.update(party.id,{active:true}).catch(()=>{});return {ok:true};
 }
 chrome.runtime.onMessage.addListener((m,s,reply)=>{
  if(popup(s)&&m?.type==='sync-attach'&&Number.isInteger(m.tabId)&&Number.isInteger(m.frameId)&&m.frameId>=0){attach(m.tabId,m.frameId,m.mirror===true).then(reply,e=>reply({ok:false,error:e.message}));return true;}
  if(s.tab?.id&&allowed(s.url)&&m?.type==='sync-register'){chrome.storage.session.set({partyTab:s.tab.id}).then(()=>reply({ok:true}),()=>reply({ok:false}));return true;}
- if(s.tab?.id&&allowed(s.url)&&m?.type==='sync-discover'){const key='target:'+s.tab.id;chrome.storage.session.get(key).then(async data=>{const t=data[key];if(t?.pendingSelection){await chrome.storage.session.set({[key]:{...t,pendingSelection:false}});reply({ok:true,url:t.selectedUrl});}else reply({ok:true});},()=>reply({ok:false}));return true;}
+ if(s.tab?.id&&allowed(s.url)&&m?.type==='sync-discover'){const key='target:'+s.tab.id;chrome.storage.session.get(key).then(async data=>{const t=data[key];if(t?.pendingSelection){await chrome.storage.session.set({[key]:{...t,pendingSelection:false}});reply({ok:true,url:t.selectedUrl,selectionId:t.selectionId});}else reply({ok:true});},()=>reply({ok:false}));return true;}
+ if(s.tab?.id&&allowed(s.url)&&m?.type==='sync-ack-selection'){const key='target:'+s.tab.id;chrome.storage.session.get(key).then(async data=>{const t=data[key];if(t?.selectionId===m.selectionId)await chrome.storage.session.set({[key]:{...t,pendingSelection:false}});reply({ok:true});},()=>reply({ok:false}));return true;}
  if(!s.tab?.id||!allowed(s.url)||m?.type!=='sync-command'||!['read','play','pause','seek','rate','detach'].includes(m.action)||m.action==='seek'&&(!Number.isFinite(m.time)||m.time<0||m.time>1e8)||m.action==='rate'&&(!Number.isFinite(m.rate)||m.rate<.25||m.rate>4))return false;
  (async()=>{try{
  const key='target:'+s.tab.id;const target=(await chrome.storage.session.get(key))[key];if(m.action==='detach'){await chrome.storage.session.remove(key);await chrome.tabs.sendMessage(s.tab.id,{type:'sync-mirror-stop'}).catch(()=>{});if(target)await chrome.action.setBadgeText({tabId:target.tabId,text:''}).catch(()=>{});reply({ok:true,result:true});return;}
