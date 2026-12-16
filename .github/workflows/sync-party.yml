@@ -19,3 +19,10 @@ jobs:
           node --input-type=module --check < sync-party.js
           node --check sync-party-extension/background.js
           node --check sync-party-extension/bridge.js
+          node --check sync-party-extension/popup.js
+      - name: Package isolated Chromium extension
+        run: cd sync-party-extension && zip -q -r ../Marmaladeum-Sync-Party-Chromium.zip .
+      - uses: actions/upload-artifact@v4
+        with:
+          name: Marmaladeum-Sync-Party-Chromium
+          path: Marmaladeum-Sync-Party-Chromium.zip
