@@ -1,0 +1,32 @@
+{
+  "action": {
+    "default_title": "Marmaladeum Library"
+  },
+  "background": {
+    "service_worker": "background.js"
+  },
+  "content_scripts": [
+    {
+      "matches": [
+        "https://marmaladeum.com/*",
+        "https://www.marmaladeum.com/*",
+        "https://marcusdhaynes.github.io/MarmaladePlayer/*",
+        "http://localhost/*",
+        "http://127.0.0.1/*"
+      ],
+      "js": [
+        "content.js"
+      ],
+      "run_at": "document_start"
+    }
+  ],
+  "description": "Marmaladeum media library backup. Internet Sync and local mirroring are not supported in this Safari package.",
+  "manifest_version": 3,
+  "name": "Marmaladeum",
+  "options_page": "library.html",
+  "permissions": [
+    "storage",
+    "unlimitedStorage"
+  ],
+  "version": "0.3.0"
+}

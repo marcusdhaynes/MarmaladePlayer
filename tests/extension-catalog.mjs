@@ -13,8 +13,9 @@ const manifest = JSON.parse(readFileSync(resolve(root, 'extension/manifest.json'
 assert.equal(manifest.manifest_version, 3, 'Chromium target is Manifest V3');
 assert.ok(manifest.content_scripts[0].matches.some((m) => m.includes('marmaladeum.com')),
   'Content script covers marmaladeum.com');
-assert.equal(manifest.action.default_popup,undefined,
-  'Marmalade Library uses one toolbar click, no popup HTML/JS');
+assert.equal(manifest.action.default_popup,'popup.html','Combined toolbar exposes library and Sync Party');
+assert.equal(manifest.name,'Marmaladeum');
+assert(manifest.permissions.includes('tabCapture'));
 assert.equal(manifest.background.service_worker,'background.js');
 assert(!JSON.stringify(manifest).toLowerCase().includes('minternet'),
   'The independent browser extension must not depend on Minternet');
@@ -36,8 +37,9 @@ assert(bridge.includes('backup-site-catalog')&&bridge.includes('siteCatalog'),
   'The extension must persist Marmaladeum catalog metadata, not only its own');
 assert(app.includes('restoreSiteCatalog')&&app.includes('queueLibraryBackup'),
   'The website must restore missing metadata before its backup overwrites it');
-const runtimeFiles=['background.js','content.js','library.html','library.js'];
-assert.equal(runtimeFiles.length+1,5,'Bundled extension ships just five files');
+const runtimeFiles=['background.js','content.js','library.html','library.js','popup.html','popup.js','sync-background.js','sync-bridge.js'];
+for(const file of runtimeFiles)assert.ok(existsSync(resolve(root,'extension',file)));
+assert.equal(runtimeFiles.length+1,9,'Combined Chromium extension ships nine files');
 
 // --- Recursive scan: root file + nested files, non-videos excluded -------
 const mkFile = (name) => ({

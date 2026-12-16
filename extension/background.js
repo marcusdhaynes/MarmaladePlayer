@@ -10,7 +10,7 @@ runtime.onInstalled.addListener(()=>{ /* Catalog lives in extension storage. */ 
 runtime.onMessage.addListener((message,sender,respond)=>{
   if(!message||typeof message.type!=='string')return false;
   if(message.type==='marmalade:ping'){
-    respond({ok:true,extension:'marmalade-library',version:'0.2.0'});return false;
+    respond({ok:true,extension:'marmalade-library',version:chrome.runtime.getManifest().version});return false;
   }
   if(message.type==='marmalade:open-library'){
     void openLibrary(message.itemId||'')
@@ -20,3 +20,6 @@ runtime.onMessage.addListener((message,sender,respond)=>{
   }
   return false;
 });
+
+// Chromium-only Sync Party functionality; Safari/Firefox keep the library-only background.
+if(chrome.runtime.getManifest().action?.default_popup&&typeof importScripts==='function')importScripts('sync-background.js');

@@ -3,12 +3,12 @@ on:
   push:
     branches: ['feature/native-sync-checkpoint-005']
   pull_request:
-    paths: ['sync-party*','sync-party-extension/**','tests/sync-party.test.mjs','.github/workflows/sync-party.yml']
+    paths: ['sync-party*','extension/**','tests/sync-party*','tests/sync-mirror*','tests/extension*','scripts/build-media-extensions.mjs','.github/workflows/sync-party.yml']
 permissions:
   contents: read
 jobs:
   contracts:
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-24.04
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-node@v4
@@ -17,17 +17,21 @@ jobs:
       - run: |
           node --test tests/sync-party.test.mjs
           node --input-type=module --check < sync-party.js
-          node --check sync-party-extension/background.js
-          node --check sync-party-extension/bridge.js
-          node --check sync-party-extension/popup.js
-      - name: Package isolated Chromium extension
-        run: cd sync-party-extension && zip -q -r ../Marmaladeum-Sync-Party-Chromium.zip .
+          node --check extension/sync-background.js
+          node --check extension/sync-bridge.js
+          node --check extension/popup.js
+          node tests/extension-catalog.mjs
+          node tests/extension-bridge.mjs
+          node scripts/build-media-extensions.mjs
+          node --test tests/sync-mirror.test.mjs
+      - name: Package combined Chromium extension
+        run: cd dist/media-extensions/chrome && zip -q -r ../../../Marmaladeum-Chromium.zip .
       - uses: actions/upload-artifact@v4
         with:
-          name: Marmaladeum-Sync-Party-Chromium
-          path: Marmaladeum-Sync-Party-Chromium.zip
+          name: Marmaladeum-Chromium
+          path: Marmaladeum-Chromium.zip
   browser-fixture:
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-24.04
     timeout-minutes: 10
     steps:
       - uses: actions/checkout@v4

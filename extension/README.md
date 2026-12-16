@@ -1,6 +1,6 @@
-# Marmalade Library — Independent Browser Extensions v0.2.0
+# Marmaladeum Extension v0.3.0
 
-This is one shared five-file WebExtension packaged for Chrome, Edge, Brave, Opera, Vivaldi, Minternet, Firefox and Safari. **No Minternet native module, .mext media server, local HTTP server or native file bridge is required.**
+The existing library is retained. Chromium packages add Sync Party and optional local tab mirroring; Firefox and Safari retain library-only support. **No Minternet native module, .mext media server, local HTTP server or native file bridge is required.**
 
 ## What is retained
 
@@ -36,6 +36,9 @@ No browser extension can silently bypass a system-files protection warning or pe
 
 ## Per-package files
 
-Each installable package contains exactly five files: manifest.json, background.js, content.js, library.html, and library.js. The catalog and IndexedDB source modules are bundled into library.js during the build, so all browser packages share the same tested implementation without extra runtime files.
+Chromium packages contain the existing five library runtime files plus popup.html, popup.js, sync-background.js and sync-bridge.js. Firefox and Safari keep the five-file library package. Existing catalog storage keys, extension origin, folder handles and file access code are unchanged. The catalog and IndexedDB source modules are bundled into library.js during the build, so all browser packages share the same tested implementation without extra runtime files.
 
 The GitHub Actions workflow in .github/workflows/media-library-extensions.yml builds the ZIP packages and uploads them to a dedicated prerelease after verification.
+
+## Sync Party and local mirroring
+Open a Sync Party using the Marmaladeum toolbar menu, then open the original video page, select the video frame in the same extension, and optionally check Watch inside Marmaladeum. If automatic capture is unavailable, use Watch Here in Sync Party and choose the original browser tab. Each host and guest must independently authorize their own local capture. The selected tab stays open; video/audio is only rendered locally and never passed to party connections. A protected or unsupported video may be black or unavailable; return to the original site without attempting to bypass protection. Stop Mirror, disconnect or leave to end capture. Browser picker requires a user gesture and supports only browser-tab surfaces. Firefox/Safari library functionality is unchanged; sync and mirroring are not certified on those browsers or Minternet. To preserve data in Chromium, replace the installed extension's existing directory in place and reload, do not uninstall or change the extension ID. Store-signed distributions require the original signing identity.
