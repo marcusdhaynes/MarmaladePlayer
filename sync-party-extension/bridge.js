@@ -1,4 +1,5 @@
 'use strict';
+chrome.runtime.sendMessage({type:'sync-register'},()=>{void chrome.runtime.lastError;});
 window.addEventListener('message',e=>{
  if(e.source!==window||e.origin!==location.origin||e.data?.source!=='marmalade-sync-page')return;
  const {id,action,time}=e.data;if(typeof id!=='string'||id.length>64||!['read','play','pause','seek'].includes(action))return;
