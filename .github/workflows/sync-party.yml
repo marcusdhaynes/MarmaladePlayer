@@ -1,4 +1,4 @@
-name: Sync Party isolated tests
+name: Internet Sync existing room tests
 on:
   push:
     branches: ['feature/native-sync-checkpoint-005']
