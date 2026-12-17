@@ -8,11 +8,14 @@ const badge=async(tabId,text)=>{try{await chrome.action?.setBadgeText?.({tabId,t
 const exact=url=>{try{return new URL(url).href;}catch{return '';}};
 function safeSource(url){try{const u=new URL(url);return !!origin(url)&&u.href.length<=4096&&![...u.searchParams.keys()].some(k=>/token|signature|credential|password|auth|key/i.test(k));}catch{return false;}}
 async function attach(tabId,frameId,mirror){
- const tab=await chrome.tabs.get(tabId);if(!tab.active||!safeSource(tab.url)||allowed(tab.url))throw Error('Select the original video tab first.');
+ const tab=await chrome.tabs.get(tabId);if(!tab.active||tab.incognito||!safeSource(tab.url)||allowed(tab.url))throw Error('Select the original video tab first.');
  const frame=await chrome.webNavigation.getFrame({tabId,frameId});if(!frame||!origin(frame.url))throw Error('Video frame not accessible.');
  if(frameId!==0&&origin(frame.url)!==origin(tab.url)&&!await chrome.permissions.contains({origins:[origin(frame.url)+'/*']}))throw Error('Approve access to this embedded player first.');
+ // Reject empty or unrelated frames before activating a room.
+ const probe=await chrome.scripting.executeScript({target:{tabId,frameIds:[frameId]},func:()=>{const roots=[document];for(let i=0;i<roots.length&&i<300;i++){const root=roots[i];for(const v of root.querySelectorAll('video,audio')){const r=v.getBoundingClientRect();if(v.readyState>0&&Number.isFinite(v.currentTime)&&(v.tagName==='AUDIO'||r.width>0&&r.height>0))return true;}for(const el of root.querySelectorAll('*'))if(el.shadowRoot)roots.push(el.shadowRoot);}return false;}});
+ if(!probe.some(r=>r.result===true))throw Error('No loaded video in this frame. Start the video or choose the embedded player.');
  const state=await chrome.storage.session.get('partyTab');let party;try{party=state.partyTab?await chrome.tabs.get(state.partyTab):null;}catch{}
- if(!party||party.url&&!allowed(party.url)){const tabs=await chrome.tabs.query({});party=tabs.find(t=>allowed(t.url)&&!t.incognito)||await chrome.tabs.create({url:home,active:false});}
+ if(!party||party.incognito||party.url&&!allowed(party.url)){const tabs=await chrome.tabs.query({});party=tabs.find(t=>allowed(t.url)&&!t.incognito)||await chrome.tabs.create({url:home,active:false});}
  const key='target:'+party.id;const prior=(await chrome.storage.session.get(key))[key];if(prior){await chrome.tabs.sendMessage(party.id,{type:'sync-mirror-stop'}).catch(()=>{});await badge(prior.tabId,'');}
  await chrome.storage.session.set({partyTab:party.id,[key]:{tabId,frameId,topOrigin:origin(tab.url),frameOrigin:origin(frame.url),documentId:frame.documentId||null,selectedUrl:tab.url,pendingSelection:true,selectionId:crypto.randomUUID()}});
  const selected=(await chrome.storage.session.get(key))[key];await chrome.tabs.sendMessage(party.id,{type:'sync-selected-source',url:tab.url,selectionId:selected.selectionId}).catch(()=>{});
