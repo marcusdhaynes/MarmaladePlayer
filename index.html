@@ -5306,15 +5306,18 @@ html[data-reduce-transparency="true"] .guest-welcome-card{background:var(--surfa
         const minimumVideoBps=sendingHeight>=1080?4_200_000:2_200_000;
         const hdPressure=loss>.035||(networkLimited&&(
           outgoingCapacity>0?outgoingCapacity<minimumVideoBps:(blocky||undersized||fps<18)
-        ))||(blocky&&(undersized||fps<18));
+        ))||(blocky&&(undersized||fps<18)&&(!entry.holdLive||networkLimited||loss>.015));
         // 720p is the primary fallback for a 1080p request. A brief seek
         // or burst of moderate loss should not cascade through the SD tiers.
         const protecting720=height>=1080&&sendingHeight===720;
         const hard720Pressure=loss>.075||(networkLimited&&(
           outgoingCapacity>0?outgoingCapacity<1_800_000:(blocky&&(undersized||fps<16))
         ));
-        const pressure=!starting&&(protecting720?hard720Pressure:
-          sendingHeight>=720?hdPressure:(loss>.015||networkLimited||blocky))||starting&&loss>.08;
+        // Phone live-hold should not interpret encoder-only quality telemetry as a weak link.
+        // Sustained packet loss or actual bandwidth limitation can still adapt it.
+        const phoneEncoderOnly=entry.holdLive&&!networkLimited&&loss<=.035;
+        const pressure=!phoneEncoderOnly&&(!starting&&(protecting720?hard720Pressure:
+          sendingHeight>=720?hdPressure:(loss>.015||networkLimited||blocky))||starting&&loss>.08);
         const legacyHold=height<720;
         const transferPressure=loss>.03;
         entry.liveTransferHealth={at:now,pressure:transferPressure,healthy:!transferPressure,local:Number.isFinite(rtt)&&rtt<.05};

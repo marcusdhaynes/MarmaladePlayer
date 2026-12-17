@@ -57,7 +57,7 @@ jobs:
           python3 -c "import zipfile,json; p='dist/extension-packages/marmalade-library-universal-direct-import.zip'; z=zipfile.ZipFile(p); assert z.testzip() is None; assert json.loads(z.read('manifest.json'))['manifest_version']==3; assert len([x for x in z.namelist() if x.endswith('.zip')])==8; print('PASS: outer ZIP imports directly and includes eight nested browser packages')"
       - uses: actions/upload-artifact@v4
         with:
-          name: marmaladeum-extensions-v0.3.2
+          name: marmaladeum-extensions-v0.3.3
           path: dist/extension-packages/*
           retention-days: 90
       - name: Publish downloadable prerelease
@@ -65,8 +65,8 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
-          gh release view marmaladeum-extension-v0.3.2 || gh release create marmaladeum-extension-v0.3.2 --prerelease --title 'Marmaladeum Extension v0.3.2' --notes 'Combined Chromium media library and Sync Party extension. Firefox and Safari packages retain library features only; signing remains required.'
-          gh release upload marmaladeum-extension-v0.3.2 dist/extension-packages/* --clobber
+          gh release view marmaladeum-extension-v0.3.3 || gh release create marmaladeum-extension-v0.3.3 --prerelease --title 'Marmaladeum Extension v0.3.3' --notes 'Combined Chromium media library and Sync Party extension. Firefox and Safari packages retain library features only; signing remains required.'
+          gh release upload marmaladeum-extension-v0.3.3 dist/extension-packages/* --clobber
   safari-project:
     needs: package
     runs-on: macos-15

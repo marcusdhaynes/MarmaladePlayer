@@ -1,5 +1,7 @@
 'use strict';
 chrome.runtime.sendMessage({type:'sync-register'},()=>{void chrome.runtime.lastError;});
+// The page and content script can initialize in either order.
+window.postMessage({source:'marmalade-sync-extension',type:'sync-bridge-ready'},location.origin);
 window.addEventListener('message',e=>{
  if(e.source!==window||e.origin!==location.origin||e.data?.source!=='marmalade-sync-page')return;
  if(e.data.action==='discover'){chrome.runtime.sendMessage({type:'sync-discover'},r=>{if(!chrome.runtime.lastError&&r?.url)window.postMessage({source:'marmalade-sync-extension',type:'sync-selected-source',url:r.url,selectionId:r.selectionId},location.origin);});return;}

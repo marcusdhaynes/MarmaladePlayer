@@ -33,6 +33,9 @@ async function exercise({source,capturePolicy,options}){
    };
    const a=new RTCPeerConnection({iceServers:[]}),b=new RTCPeerConnection({iceServers:[]});
    const native=getTrack(1080),nativeSender=a.addTrack(native);
+   // WebKit's Linux VP9 encoder has produced zero encoded frames in the
+   // loopback. Negotiate H.264 when both endpoints actually advertise it.
+   if(options.webkit){const tx=a.getTransceivers().find(t=>t.sender===nativeSender);const caps=RTCRtpSender.getCapabilities?.('video')?.codecs||[];const h264=caps.filter(c=>/^video\/H264$/i.test(c.mimeType));if(h264.length&&tx?.setCodecPreferences)tx.setCodecPreferences([...h264,...caps.filter(c=>!/^video\/H264$/i.test(c.mimeType))]);}
    const receiver=document.createElement('video');receiver.autoplay=true;receiver.muted=true;receiver.playsInline=true;
    document.body.append(receiver);
    const aCandidates=[],bCandidates=[];
@@ -157,7 +160,7 @@ try{
    {name:'1080p to standby and back',target:360,bps:300_000,standby:true},
    {name:'Exact-sized 720p canvas fallback',target:720,bps:4_000_000,exactFallback:true}
  ]){
-   const sample=await evaluate({source,capturePolicy,options});
+   const sample=await evaluate({source,capturePolicy,options:{...options,webkit:config==='webkit'||config==='safari'}});
    console.log(config,options.name,JSON.stringify(sample));
    if(options.exactFallback)assert.equal(sample.captureWidth*sample.captureHeight,921600,'fallback should not paint a 1080p source');
    assert.equal(sample.decodedHeight,options.target);

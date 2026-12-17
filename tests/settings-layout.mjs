@@ -243,7 +243,8 @@ try{
       ['miniPlayer','mini-player-fade','8','follow','miniPlayerFadeDelay','select'],
       ['appearance','window-theme','glass','classic','windowTheme','select'],
       ['privacy','remember-last-room','false','true','rememberLastRoom','checkbox'],
-      ['performance','playback-diagnostics','true','false','diagnosticsToggle','expanded']
+      ['performance','playback-diagnostics','true','false','diagnosticsToggle','expanded'],
+      ['updates','auto-update-checks','false','true','automaticUpdateChecks','storage']
     ];
     // Cover every currently allowlisted portable preference, not just one
     // representative per category. The legacy subtitle style key is distinct
@@ -307,7 +308,7 @@ try{
       await page.waitForFunction(()=>window.MarmaladeSettingsLayout&&document.getElementById('mlAutoNext')&&document.getElementById('gamesVisibilityToggle'));
       const actual=await page.evaluate(fixtures=>fixtures.map(([,key,,,id,type])=>{
         const el=document.getElementById(id);
-        return {stored:localStorage.getItem('marmalade:'+key),value:type==='checkbox'?String(el.checked):type==='expanded'?el.getAttribute('aria-expanded'):el.value};
+        return {stored:localStorage.getItem('marmalade:'+key),value:type==='storage'?localStorage.getItem('marmalade:'+key)||'true':type==='checkbox'?String(el.checked):type==='expanded'?el.getAttribute('aria-expanded'):el.value};
       }),fixtures);
       for(let i=0;i<fixtures.length;i++){
         const [category,,chosen,reset]=fixtures[i];
