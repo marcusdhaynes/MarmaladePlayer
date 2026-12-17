@@ -1,0 +1,63 @@
+name: Internet Sync existing room tests
+on:
+  push:
+    branches: [main]
+  workflow_dispatch:
+  pull_request:
+    paths: ['sync-party*','internet-sync*','local-mirror.js','tests/local-mirror-browser.mjs','index.html','extension/**','tests/sync-party*','tests/sync-mirror*','tests/internet-room*','tests/extension*','scripts/build-media-extensions.mjs','.github/workflows/sync-party.yml']
+concurrency:
+  group: ${{ github.workflow }}-${{ github.event.pull_request.number || github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+permissions:
+  contents: read
+jobs:
+  contracts:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+      - run: |
+          node --test tests/sync-party.test.mjs
+          node --input-type=module --check < sync-party.js
+          node --check extension/sync-background.js
+          node --check extension/sync-bridge.js
+          node --check extension/popup.js
+          node tests/extension-catalog.mjs
+          node tests/extension-bridge.mjs
+          node scripts/build-media-extensions.mjs
+          node --check internet-sync.js
+          node --check local-mirror.js
+          node --test tests/internet-room.test.mjs tests/extension-attachment.test.mjs
+      - name: Package combined Chromium extension
+        run: cd dist/media-extensions/chrome && zip -q -r ../../../Marmaladeum-Chromium.zip .
+      - uses: actions/upload-artifact@v4
+        with:
+          name: Marmaladeum-Chromium
+          path: Marmaladeum-Chromium.zip
+      - name: Package dedicated Minternet extension
+        run: |
+          cd dist/media-extensions/minternet
+          zip -q -r ../../../Marmaladeum-Minternet.mext .
+          cd ../../..
+          python3 -c "import zipfile,json; z=zipfile.ZipFile('Marmaladeum-Minternet.mext'); assert z.testzip() is None; m=json.loads(z.read('manifest.json')); assert m['version']=='0.3.3'; assert m['action']['default_icon']['32']=='icon.png'; assert z.read('icon.png').startswith(bytes.fromhex('89504e470d0a1a0a'))"
+      - uses: actions/upload-artifact@v4
+        with:
+          name: Marmaladeum-Minternet
+          path: Marmaladeum-Minternet.mext
+  browser-fixture:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+      - run: npm install --no-save --no-package-lock playwright@1.56.1
+      - run: npx playwright install --with-deps chromium
+      - run: node tests/internet-room-browser.mjs
+      - name: Install fixture encoder
+        run: sudo apt-get update -qq && sudo apt-get install -y -qq ffmpeg
+      - name: Verify real decoded local video and audio in an existing room
+        run: node tests/local-mirror-browser.mjs

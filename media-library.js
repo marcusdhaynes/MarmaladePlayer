@@ -2911,4 +2911,5 @@
     getGameLibraries,getGameVideos,playGameVideo,connectGameLibrary,connectGameFiles,
     isVisible:()=>!panel.hidden,refresh:()=>{const l=selectedLibrary();return l?scanLibrary(l,{ask:true}):Promise.resolve();}
   };
+  if(location.hash==='#marmalade-library'){try{history.replaceState(history.state,'',location.pathname+location.search);}catch{}Promise.resolve(ready).then(()=>setVisibility(true)).catch(()=>{});}
 })();
