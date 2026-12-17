@@ -2,7 +2,7 @@ name: Internet Sync existing room tests
 on:
   workflow_dispatch:
   pull_request:
-    paths: ['sync-party*','internet-sync*','index.html','extension/**','tests/sync-party*','tests/sync-mirror*','tests/internet-room*','tests/extension*','scripts/build-media-extensions.mjs','.github/workflows/sync-party.yml']
+    paths: ['sync-party*','internet-sync*','local-mirror.js','tests/local-mirror-browser.mjs','index.html','extension/**','tests/sync-party*','tests/sync-mirror*','tests/internet-room*','tests/extension*','scripts/build-media-extensions.mjs','.github/workflows/sync-party.yml']
 concurrency:
   group: ${{ github.workflow }}-${{ github.event.pull_request.number || github.ref }}
   cancel-in-progress: ${{ github.event_name == 'pull_request' }}
@@ -26,6 +26,7 @@ jobs:
           node tests/extension-bridge.mjs
           node scripts/build-media-extensions.mjs
           node --check internet-sync.js
+          node --check local-mirror.js
           node --test tests/internet-room.test.mjs tests/extension-attachment.test.mjs
       - name: Package combined Chromium extension
         run: cd dist/media-extensions/chrome && zip -q -r ../../../Marmaladeum-Chromium.zip .
@@ -54,3 +55,7 @@ jobs:
       - run: npm install --no-save --no-package-lock playwright@1.56.1
       - run: npx playwright install --with-deps chromium
       - run: node tests/internet-room-browser.mjs
+      - name: Install fixture encoder
+        run: sudo apt-get update -qq && sudo apt-get install -y -qq ffmpeg
+      - name: Verify real decoded local video and audio in an existing room
+        run: node tests/local-mirror-browser.mjs
