@@ -669,13 +669,14 @@ html[data-reduce-transparency="true"] .guest-welcome-card{background:var(--surfa
     <svg viewBox="10 14 132 120" fill="currentColor" aria-hidden="true" focusable="false"><path fill-rule="evenodd" d="M41 107 39 107 23 123 22 125 24 127 42 110Z M38 95 36 95 19 112 20 115 22 115 39 98Z M133 20 19 66 17 68 18 71 39 82 46 87 55 125 58 125 77 104 84 107 102 118 110 121 134 26 134 21Z M65 97 73 102 62 114 61 111 63 107Z M105 45 106 46 105 48 62 92 59 107 56 112 49 85Z M111 35 46 82 24 69 108 34Z M127 31 128 34 119 67 118 75 116 79 116 83 109 108 109 112 107 115 105 115 67 93Z"/></svg> 
   </button>
   <button type="button" id="marmaladeAccount" class="theater-pill quick-account-btn" title="Somniel Account" aria-label="Somniel Account" aria-haspopup="dialog" aria-expanded="false"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="12" cy="7.5" r="3.5"/><path d="M4.5 20v-1.5c0-3.5 3.3-5.5 7.5-5.5s7.5 2 7.5 5.5V20z"/></svg></button>
-</div><span class="top-slogan">A little closer, wherever you are.</span><span class="connection-pill" id="connectionPill" hidden aria-hidden="true"><span class="connection-dot"></span><span id="connectionText">Not connected</span></span></div>
+</div><button type="button" id="internetSource" class="theater-pill" title="Watch an Internet Video" aria-label="Watch an Internet Video"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7"><circle cx="12" cy="12" r="9"/><path d="M3 12h18M12 3c5 5 5 13 0 18M12 3c-5 5-5 13 0 18"/></svg></button><span class="top-slogan">A little closer, wherever you are.</span><span class="connection-pill" id="connectionPill" hidden aria-hidden="true"><span class="connection-dot"></span><span id="connectionText">Not connected</span></span></div>
     </header>
 
     <main class="workspace">
       <section class="screen-column" aria-label="Video player">
         <div class="stage" id="dropZone" tabindex="0" aria-label="Video theater, tap to reveal controls">
           <video id="player" playsinline preload="metadata"></video>
+          <div id="internetSurface" hidden><div id="internetVideo"></div><div id="internetActions"><button type="button" id="internetOpen">Open Video</button><button type="button" id="internetMirror">Watch Here</button><button type="button" id="internetStopMirror" hidden>Stop Mirror</button><span id="internetNotice" role="status"></span></div></div>
           <svg class="adaptive-gamma-definitions" width="0" height="0" aria-hidden="true" focusable="false" xmlns="http://www.w3.org/2000/svg"><defs><filter id="adaptiveBrightnessGamma" color-interpolation-filters="sRGB" x="0" y="0" width="100%" height="100%"><feComponentTransfer><feFuncR id="adaptiveGammaR" type="gamma" amplitude="1" exponent="1" offset="0"/><feFuncG id="adaptiveGammaG" type="gamma" amplitude="1" exponent="1" offset="0"/><feFuncB id="adaptiveGammaB" type="gamma" amplitude="1" exponent="1" offset="0"/></feComponentTransfer></filter></defs></svg>
           <video id="hostMonitor" playsinline preload="metadata" aria-hidden="true" tabindex="-1"></video>
 
@@ -1092,6 +1093,7 @@ html[data-reduce-transparency="true"] .guest-welcome-card{background:var(--surfa
       </div>   </main>
     <footer class="footer"><span>© Marmaladeum</span></footer>
   </div>
+  <link rel="stylesheet" href="./internet-sync.css"><script src="./local-mirror.js"></script><script src="./internet-sync.js"></script>
   <div id="toast" class="toast" role="status" aria-live="polite" hidden></div>
   <script>
 /* Marmaladeum — zero-build, WebRTC watch-together client.
@@ -1812,6 +1814,12 @@ html[data-reduce-transparency="true"] .guest-welcome-card{background:var(--surfa
     return true;
   }
   function openVideoCanvasStream(canvas,fps,userAgent=navigator.userAgent){
+    // WebKit may expose requestFrame yet fail to emit a usable canvas track.
+    // Use its native paced capture clock instead of the manual zero-rate path.
+    if(/AppleWebKit\//i.test(userAgent)&&!/Chrome\/|Chromium\/|Edg\/|OPR\//i.test(userAgent)){
+      const stream=canvas.captureStream(fps);
+      return {stream,track:stream.getVideoTracks()[0]||null,manual:false,paintPaced:false};
+    }
     let stream=canvas.captureStream(0);
     let track=stream.getVideoTracks()[0]||null;
     const manual=typeof track?.requestFrame==='function';
@@ -2655,6 +2663,7 @@ html[data-reduce-transparency="true"] .guest-welcome-card{background:var(--surfa
   let durationResourceKey = '';
   let durationHighWater = 0;
   function stableMovieDuration() {
+    if(state.source==='internet')return window.MarmaladeInternet?.clock()?.duration||0;
     const localFile = state.role === 'host' &&
       (state.source === 'file' && Boolean(state.fileUrl) ||
        state.source === 'native' && Boolean(state.nativeStreamUrl));
@@ -2680,6 +2689,7 @@ html[data-reduce-transparency="true"] .guest-welcome-card{background:var(--surfa
   });
 
   function updateTransport() {
+    if(state.source==='internet'&&window.MarmaladeInternet?.renderTransport())return;
     updateBroadcastIndicator();
     const chromePaused=isPlaybackPausedForControls();
     if(state.lastChromePaused!==chromePaused){
@@ -3023,6 +3033,7 @@ html[data-reduce-transparency="true"] .guest-welcome-card{background:var(--surfa
     }
   }
   function hostStatus() {
+    if(state.source==='internet')return window.MarmaladeInternet.packet();
     noteHostAdvance();
     const clock=['file','native','hosted'].includes(state.source);
     return { type: 'state', name: state.file ? state.file.name : state.source === 'native' ? state.nativeMediaName : state.source === 'screen' ? 'Shared player window' : 'Waiting for video',
@@ -3095,6 +3106,7 @@ html[data-reduce-transparency="true"] .guest-welcome-card{background:var(--surfa
   // Everyone controls ONE authoritative media clock: the host's local file.
   // Guests never seek their live MediaStream (which has no seekable timeline).
   function applyTransport(action, value, commandPeer = '', commandId = 0) {
+    if(state.source==='internet'){window.MarmaladeInternet.command(action,value);return;}
     // While a game owns the player, its rules alone control the displayed
     // frame. The ordinary play, skip and scrub handlers must not override it.
     if(state.gameFrameMode){
@@ -3144,6 +3156,7 @@ html[data-reduce-transparency="true"] .guest-welcome-card{background:var(--surfa
   }
   function guestCommand(action, value) {
     if (!state.guestConn?.open) return;
+    if(state.source==='internet'){window.MarmaladeInternet.command(action,value);return;}
     // A screen-share WebRTC stream cannot be rewound. Its play button instead
     // controls only this guest's view until a shared movie timeline is available.
     if (!(state.sharedDuration > 0)) {
@@ -3982,6 +3995,7 @@ html[data-reduce-transparency="true"] .guest-welcome-card{background:var(--surfa
   function declineGuestWelcome(){hideGuestWelcome();hideAudioUnlock();leaveGuestRoomToStart('Invitation declined');notify('Invitation declined.');}
   function openFriendInvitation(code,name){const id=parseCode(code);if(!id)return;if(state.role!=='guest')selectRole('guest');else if(state.connecting)closeConnections();clearGuestSession('new friend invitation');state.guestWelcomeConfirmed=false;state.guestOutputUnlocked=false;state.guestJoinGesture=false;el.joinInput.value=id;const rapid=$('rapidJoinCode');if(rapid)rapid.value=id;$('guestWelcomeTitle').textContent='Join '+String(name||'your friend')+'?';void joinRoom();}
   function confirmGuestWelcome(){
+    if(state.source==='internet'){state.guestWelcomeConfirmed=true;hideGuestWelcome();window.MarmaladeInternet.open();return;}
     unlockGuestOutput();
     state.guestWelcomeConfirmed=true;
     hideGuestWelcome();
@@ -4463,6 +4477,7 @@ html[data-reduce-transparency="true"] .guest-welcome-card{background:var(--surfa
     notify('Playback stopped. Select a video to begin again.');
   }
   function removeMedia({preserveGuestAudio=false}={}) {
+    if(state.source==='internet')window.MarmaladeInternet?.reset();
     saveWatchPosition(true);
     state.resumeChecked=false;
     state.subtitles=[];state.subtitlesEnabled=false;
@@ -4505,6 +4520,7 @@ html[data-reduce-transparency="true"] .guest-welcome-card{background:var(--surfa
   }
 
   function updateBroadcastIndicator(){
+    if(state.source==='internet'){el.broadcastToggle.disabled=true;el.broadcastToggle.setAttribute('aria-pressed','false');el.broadcastToggle.title='Internet Sync · no broadcast required';return;}
     const hosted=state.role==='host'&&state.source==='hosted'&&
       state.peer?.open&&state.fileReady;
     const live=state.role==='host'?(!!state.broadcasting||!!hosted):
@@ -4853,6 +4869,7 @@ html[data-reduce-transparency="true"] .guest-welcome-card{background:var(--surfa
       });
       conn.on('data', (data) => {
         if (state.peer!==peer||state.connections.get(conn.peer)!==entry||!conn.open||!data||typeof data!=='object') return;
+        if(data.type==='internet-command'&&state.source==='internet'){window.MarmaladeInternet.hostCommand(data);return;}
         if(data.type==='ping'){
           const receivedAt=performance.now();
           send(conn,{type:'pong',at:data.at,hostReceivedAt:receivedAt,hostSentAt:performance.now()});
@@ -5218,6 +5235,15 @@ html[data-reduce-transparency="true"] .guest-welcome-card{background:var(--surfa
     return {secs,frameDelta,fps:frameDelta/secs,qp,delta:measured.seconds-previous.seconds,
       upload:(measured.bytes-previous.bytes)*8/secs};
   }
+  // WebRTC qpSum is codec-specific: VP9/AV1 q-index is not H.264 QP.
+  // A VP9 sample of 132 is not a H.264 QP of 132. Use comparable
+  // relative thresholds, retaining the existing H.264 policy.
+  function comparableEncoderQp(qp,mime){
+    if(!Number.isFinite(qp)||qp<0)return null;
+    if(/^video\/(VP9|AV1)$/i.test(mime||''))return qp*51/255;
+    if(/^video\/VP8$/i.test(mime||''))return qp*51/127;
+    return qp;
+  }
   async function reportHostEncoder(entry) {
     const pc=entry.call?.peerConnection;
     if(!pc?.getStats||!entry.conn?.open)return;
@@ -5234,7 +5260,9 @@ html[data-reduce-transparency="true"] .guest-welcome-card{background:var(--surfa
       });
       if(!outbound)return;
       const sample=encoderWindow(entry,outbound,now,pc);
-      const {secs=0,frameDelta=0,fps=0,qp=null,delta=0,upload=0}=sample||{};
+      const {secs=0,frameDelta=0,fps=0,qp:rawQp=null,delta=0,upload=0}=sample||{};
+      const qp=comparableEncoderQp(rawQp,stats.get(outbound.codecId)?.mimeType);
+      entry.rawEncoderQp=rawQp;
       let outgoingCapacity=0,rtt=Infinity;
       stats.forEach(x=>{
         if(x.type==='candidate-pair' && x.state==='succeeded' && (x.nominated||x.selected)){
@@ -5278,15 +5306,18 @@ html[data-reduce-transparency="true"] .guest-welcome-card{background:var(--surfa
         const minimumVideoBps=sendingHeight>=1080?4_200_000:2_200_000;
         const hdPressure=loss>.035||(networkLimited&&(
           outgoingCapacity>0?outgoingCapacity<minimumVideoBps:(blocky||undersized||fps<18)
-        ))||(blocky&&(undersized||fps<18));
+        ))||(blocky&&(undersized||fps<18)&&(!entry.holdLive||networkLimited||loss>.015));
         // 720p is the primary fallback for a 1080p request. A brief seek
         // or burst of moderate loss should not cascade through the SD tiers.
         const protecting720=height>=1080&&sendingHeight===720;
         const hard720Pressure=loss>.075||(networkLimited&&(
           outgoingCapacity>0?outgoingCapacity<1_800_000:(blocky&&(undersized||fps<16))
         ));
-        const pressure=!starting&&(protecting720?hard720Pressure:
-          sendingHeight>=720?hdPressure:(loss>.015||networkLimited||blocky))||starting&&loss>.08;
+        // Phone live-hold should not interpret encoder-only quality telemetry as a weak link.
+        // Sustained packet loss or actual bandwidth limitation can still adapt it.
+        const phoneEncoderOnly=entry.holdLive&&!networkLimited&&loss<=.035;
+        const pressure=!phoneEncoderOnly&&(!starting&&(protecting720?hard720Pressure:
+          sendingHeight>=720?hdPressure:(loss>.015||networkLimited||blocky))||starting&&loss>.08);
         const legacyHold=height<720;
         const transferPressure=loss>.03;
         entry.liveTransferHealth={at:now,pressure:transferPressure,healthy:!transferPressure,local:Number.isFinite(rtt)&&rtt<.05};
@@ -5341,7 +5372,7 @@ html[data-reduce-transparency="true"] .guest-welcome-card{background:var(--surfa
         if(fps<18){
           entry.goodFpsWindows=0;
           entry.lowFpsWindows=(entry.lowFpsWindows||0)+1;
-          if(entry.lowFpsWindows>=2 && !entry.motionRescue){
+          if(entry.lowFpsWindows>=2 && !entry.motionRescue && (!Number.isFinite(rtt)||rtt>=.05||fps<12||undersized||networkLimited)){
             entry.motionRescue=true;
             entry.motionRescueSince=now;
             // An apparently-live native video track may have stopped emitting.
@@ -5816,7 +5847,7 @@ html[data-reduce-transparency="true"] .guest-welcome-card{background:var(--surfa
     }catch{return sdp;}
   }
   function callGuest(peerId) {
-    if (!state.peer || !state.outgoing || state.source==='hosted') return;
+    if (!state.peer || !state.outgoing || state.source==='hosted'||state.source==='internet') return;
     const entry = state.connections.get(peerId);
     if (!entry?.conn.open || entry.localMirror || entry.callStarting) return;
     entry.callStarting=true;
@@ -6022,7 +6053,7 @@ html[data-reduce-transparency="true"] .guest-welcome-card{background:var(--surfa
   }
   function setupGuestCallHandler(peer) {
     peer.on('call', (call) => {
-      if (state.peer !== peer || state.role !== 'guest' ||
+      if (state.peer !== peer || state.role !== 'guest' || state.source==='internet' ||
           (state.localVerified && !state.localReturnPending) ||
           (state.bufferedMode && !state.localVerified && state.source!=='buffered-guest') ||
           call.peer !== PEER_PREFIX + state.code) { call.close(); return; }
@@ -6214,6 +6245,7 @@ html[data-reduce-transparency="true"] .guest-welcome-card{background:var(--surfa
     });
   }
   function requestMissingMedia(reason = 'waiting-for-video') {
+    if(state.source==='internet')return;
     if (state.role !== 'guest' || state.localVerified || !state.guestConn?.open) return;
     const buffered=state.source==='buffered-guest';
     if(state.bufferedMode&&!buffered)return;
@@ -6225,6 +6257,8 @@ html[data-reduce-transparency="true"] .guest-welcome-card{background:var(--surfa
     send(state.guestConn,{type:'requestmedia',reason});
   }
   function receiveState(data) {
+    if(data.mediaKind==='internet'){window.MarmaladeInternet.receive(data);return;}
+    if(state.source==='internet')removeMedia({preserveGuestAudio:true});
     const receivedAt=performance.now();
     if(state.localVerified&&Number.isSafeInteger(data.seq)){
       if(data.seq<=state.lastLocalSnapshotSeq)return;
@@ -6525,7 +6559,7 @@ html[data-reduce-transparency="true"] .guest-welcome-card{background:var(--surfa
         renderCount();
         // The media offer may beat the data channel's 'open' callback.
         // Never cover an already playing video with the waiting-room stage.
-        if (state.source !== 'remote' && !state.localVerified && !state.bufferedMode)
+        if (state.source !== 'remote' && state.source!=='internet' && !state.localVerified && !state.bufferedMode)
           setStage('Waiting for the host…','They’ll start the movie when they’re ready.','ROOM CONNECTED');
         el.localCopyPanel.hidden = true;
         updateRoomActions();
@@ -7363,6 +7397,7 @@ html[data-reduce-transparency="true"] .guest-welcome-card{background:var(--surfa
     }
   }
   async function startBroadcast() {
+    if(state.source==='internet'){notify('Internet video is synchronized directly; no broadcast is needed.');return;}
     // Only construct Web Audio for hosts lacking native capture or already
     // using a custom speaker-gain graph. Normal movie sound stays native.
     if(state.role==='host' && ['file','native'].includes(state.source) &&
@@ -7447,6 +7482,7 @@ html[data-reduce-transparency="true"] .guest-welcome-card{background:var(--surfa
     syncState();
   }
   async function togglePlay(origin='button') {
+    if(state.source==='internet'){window.MarmaladeInternet.command('toggle');return;}
     if(state.gameFrameMode){if(!media.paused)media.pause();return;}
     if(state.role==='host'&&['file','native'].includes(state.source) &&
        (!(media.captureStream||media.mozCaptureStream) || state.audioSourceNode || state.volumePercent>100))
@@ -8804,6 +8840,7 @@ html[data-reduce-transparency="true"] .guest-welcome-card{background:var(--surfa
     }else{state.autoBufferSuppressed=false;void startBroadcast().finally(updateBroadcastIndicator);}
   });
   el.endRoom.addEventListener('click',()=>{
+    if(state.source==='internet')removeMedia();
     broadcast({type:'playback-stopped'});
     stopHostRecovery();
     clearHostSession();
@@ -10001,6 +10038,7 @@ html[data-reduce-transparency="true"] .guest-welcome-card{background:var(--surfa
       if(state.gameFrameMode&&!media.paused)media.pause();
     });
   }
+  window.MarmaladeInternet.install({state,el,media,removeMedia,selectRole,createRoom,updateRoomPanel,updateRoomActions,updateBroadcastIndicator,showStage,refreshGuestWelcome,notify,syncState,send,connection,timeString,PLAY_PATH,PAUSE_PATH});
   window.MarmaladeAddonBridge={state,media,el,ensureAudioPlayback,
     subtitleMediaKey,subtitleRestoreSequence:()=>subtitleRestoreSequence,
     subtitleHostMedia:()=>state.role==='host'?(state.source==='file'&&state.localFingerprint?'hash:'+state.localFingerprint:state.source==='hosted'&&state.hostedUrl?'hosted:'+state.hostedUrl:''):'',

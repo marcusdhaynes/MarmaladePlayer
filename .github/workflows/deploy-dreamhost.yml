@@ -65,10 +65,13 @@ jobs:
           npm install --no-save --no-package-lock playwright@1.56.1
           npx playwright install --with-deps chromium chrome
           node tests/mkv-hevc-fallback.mjs
+          node tests/local-mirror-browser.mjs
           rm -rf node_modules
       - name: Validate static web app
         run: |
           test -s index.html
+          test -s internet-sync.js
+          test -s local-mirror.js
           test -s mkv-decoder-io.js
           test -s mkv-asyncify-worker.js
           test -s auto-mkv-audio.js

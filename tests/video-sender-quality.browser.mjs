@@ -7,9 +7,12 @@ import {chromium, firefox, webkit} from 'playwright';
 const html=readFileSync(process.env.MARMALADE_QUALITY_HTML||new URL('../index.html',import.meta.url),'utf8');
 const start=html.indexOf('  async function tuneGuest(entry)');
 const source=html.slice(start,html.indexOf('  function refreshCaptureWork()',start));
-async function exercise({source,options}){
+const captureStart=html.indexOf('  function openVideoCanvasStream(');
+const capturePolicy=html.slice(captureStart,html.indexOf('  function videoCanvasPaintDue(',captureStart));
+async function exercise({source,capturePolicy,options}){
    const delay=ms=>new Promise(r=>setTimeout(r,ms));
    const captures=[];
+   const openCanvas=new Function(capturePolicy+'\nreturn openVideoCanvasStream;')();
    const getTrack=height=>{
     const c=document.createElement('canvas');c.width=Math.round(height*16/9);c.height=height;
     c.style.cssText='display:block;width:160px;height:90px';
@@ -22,9 +25,7 @@ async function exercise({source,options}){
     // Match the app's one-frame-per-paint clock, rather than asking two
     // independent 24 fps timers to align. Keep the paced fallback too.
     paint();
-    track=c.captureStream(0).getVideoTracks()[0];
-    manual=typeof track?.requestFrame==='function';
-    if(!manual){track?.stop();track=(options.paintClockOnly?c.captureStream():c.captureStream(24)).getVideoTracks()[0];}
+    ({track,manual}=openCanvas(c,24));
     if(!track)throw Error('Canvas delivered no video track at '+height+'p');
     paint();const timer=setInterval(paint,1000/24);
     if('contentHint' in track)track.contentHint='detail';
@@ -32,6 +33,9 @@ async function exercise({source,options}){
    };
    const a=new RTCPeerConnection({iceServers:[]}),b=new RTCPeerConnection({iceServers:[]});
    const native=getTrack(1080),nativeSender=a.addTrack(native);
+   // WebKit's Linux VP9 encoder has produced zero encoded frames in the
+   // loopback. Negotiate H.264 when both endpoints actually advertise it.
+   if(options.webkit){const tx=a.getTransceivers().find(t=>t.sender===nativeSender);const caps=RTCRtpSender.getCapabilities?.('video')?.codecs||[];const h264=caps.filter(c=>/^video\/H264$/i.test(c.mimeType));if(h264.length&&tx?.setCodecPreferences)tx.setCodecPreferences([...h264,...caps.filter(c=>!/^video\/H264$/i.test(c.mimeType))]);}
    const receiver=document.createElement('video');receiver.autoplay=true;receiver.muted=true;receiver.playsInline=true;
    document.body.append(receiver);
    const aCandidates=[],bCandidates=[];
@@ -143,7 +147,7 @@ try{
    evaluate=args=>page.evaluate(exercise,args);
  }else{
    const engine=config==='firefox'?firefox:config==='webkit'?webkit:chromium;
-   const options={headless:true};
+   const options={headless:config!=='webkit'};
    if(['chrome','msedge'].includes(config))options.channel=config;
    if(config==='brave')options.executablePath=process.env.BRAVE_BINARY||'/usr/bin/brave-browser';
    const browser=await engine.launch(options);close=()=>browser.close();
@@ -156,7 +160,7 @@ try{
    {name:'1080p to standby and back',target:360,bps:300_000,standby:true},
    {name:'Exact-sized 720p canvas fallback',target:720,bps:4_000_000,exactFallback:true}
  ]){
-   const sample=await evaluate({source,options:{...options,paintClockOnly:config==='firefox'}});
+   const sample=await evaluate({source,capturePolicy,options:{...options,webkit:config==='webkit'||config==='safari'}});
    console.log(config,options.name,JSON.stringify(sample));
    if(options.exactFallback)assert.equal(sample.captureWidth*sample.captureHeight,921600,'fallback should not paint a 1080p source');
    assert.equal(sample.decodedHeight,options.target);

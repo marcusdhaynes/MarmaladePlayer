@@ -6,6 +6,9 @@ on:
       - tests/video-sender-quality*
       - .github/workflows/video-stream-quality.yml
   workflow_dispatch:
+concurrency:
+  group: ${{ github.workflow }}-${{ github.event.pull_request.number || github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 permissions:
   contents: read
 jobs:
@@ -55,7 +58,12 @@ jobs:
         run: |
           npm install --no-save --no-package-lock playwright@1.56.1 selenium-webdriver@4.38.0
           sudo safaridriver --enable
-      - run: node tests/video-sender-quality.browser.mjs
+      - run: |
+          if [ "$MARMALADE_BROWSER" = webkit ]; then
+            xvfb-run -a node tests/video-sender-quality.browser.mjs
+          else
+            node tests/video-sender-quality.browser.mjs
+          fi
         env:
           MARMALADE_BROWSER: ${{ matrix.browser }}
   minternet:
