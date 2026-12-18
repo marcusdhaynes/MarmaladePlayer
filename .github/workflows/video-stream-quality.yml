@@ -4,6 +4,7 @@ on:
     paths:
       - index.html
       - tests/video-sender-quality*
+      - tests/video-codec-quality.test.mjs
       - .github/workflows/video-stream-quality.yml
   workflow_dispatch:
 permissions:
@@ -17,7 +18,7 @@ jobs:
       - uses: actions/setup-node@v4
         with:
           node-version: '24'
-      - run: node --test tests/video-sender-quality.test.mjs
+      - run: node --test tests/video-sender-quality.test.mjs tests/video-codec-quality.test.mjs
       - run: npm install --no-save --no-package-lock playwright@1.56.1
       - run: npx playwright install --with-deps chromium --only-shell
       - run: node tests/video-sender-quality.browser.mjs
