@@ -149,19 +149,36 @@
      close:()=>{closed=true;return queue(async()=>{entries.clear();bytes=0;key=null;await env.caches.delete(name).catch(()=>{});});}
    };
  }
- // Shared FIFO chunk admission: each busy guest queues at most one chunk.
+ // Shared chunk admission with round-robin turns across viewers.
  // A congested connection waits outside this scheduler, so other guests continue.
  // Charge short chunks as a full part to bound tiny-request abuse too.
  function createTransferScheduler({rate=32*BLOCK,burst=256*1024,maxPending=64,now=Date.now,sleep=delay}={}){
    let tokens=burst,last=now(),running=false;
    const queue=[];
+   let turn=0;
+   const lastServed=new Map();
    async function drain(){
      if(running)return;
      running=true;
      try{
        while(queue.length){
-         const job=queue[0];
-         if(!job.allowed()){queue.shift();job.resolve(false);continue;}
+         // Rotate between viewers, not individual SCTP lanes. A distant viewer
+         // with 24 lanes must not take 24 turns before a one-lane viewer.
+         let index=0,oldest=Infinity;
+         const pending=new Set();
+         for(let i=0;i<queue.length;i++){
+           const guest=queue[i].guest;
+           if(pending.has(guest))continue;
+           pending.add(guest);
+           const served=lastServed.get(guest)??0;
+           if(served<oldest){index=i;oldest=served;}
+         }
+         // Keep only pending viewers and the immediately preceding turn. A
+         // departing viewer cannot leave unbounded scheduling state behind.
+         for(const [guest,served] of lastServed)
+           if(served!==turn&&!pending.has(guest))lastServed.delete(guest);
+         const job=queue[index];
+         if(!job.allowed()){queue.splice(index,1);job.resolve(false);continue;}
          const time=now(),elapsed=Math.max(0,time-last);
          last=Math.max(last,time);
          const currentRate=typeof rate==='function'?rate():rate;
@@ -173,21 +190,21 @@
            await sleep(Math.min(250,Math.max(1,Math.ceil((job.cost-tokens)*1000/safeRate))));
            continue;
          }
-         queue.shift();tokens-=job.cost;
+         queue.splice(index,1);tokens-=job.cost;lastServed.set(job.guest,++turn);
          try{job.send();job.resolve(true);}catch(e){job.reject(e);}
        }
      }catch(e){for(const job of queue.splice(0))job.reject(e);}
      finally{running=false;}
    }
-   return (bytes,allowed,send)=>{
+   return (bytes,allowed,send,guest=null)=>{
      const cost=Math.max(PART,bytes);
      if(!Number.isSafeInteger(bytes)||bytes<=0||bytes>PART||cost>burst||queue.length>=maxPending)
        return Promise.reject(Error('Host transfer budget unavailable'));
-     return new Promise((resolve,reject)=>{queue.push({cost,allowed,send,resolve,reject});void drain();});
+     return new Promise((resolve,reject)=>{queue.push({cost,allowed,send,guest,resolve,reject});void drain();});
    };
  }
  // Adapt the amount queued per guest, not their chosen video resolution.
- // The shared FIFO scheduler remains the hard aggregate admission bound.
+ // The shared scheduler remains the hard aggregate admission bound.
  function createTransferWindow({min=128*1024,max=512*1024,initial=256*1024}={}){
    let limit=initial,healthy=0;
    return {
@@ -259,20 +276,11 @@
    for(const c of hostChannels)if(c.open)fetching.add(hostLaneInfo.get(c)?.entry);
    const entries=[...(state?.connections?.values()||[])].filter(e=>e.conn?.open&&e.call&&!e.localMirror&&!fetching.has(e));
    let rate=livePriorityBudget(entries.map(e=>e.liveTransferHealth),entries.length>0);
-   // A guest whose link is slower than the movie watches the live bridge.
-   // While the movie plays, its file only gets what the live picture leaves
-   // (10% probe above the measured link so a faster link is discovered);
-   // while paused the file runs at full speed.
-   const playing=bridge()?.media?.paused===false;
-   // A phone on its buffered copy is exempt: its live picture is a 300 kbps
-   // standby and the copy is already sized to its link. Capped at 1.1x its
-   // own measured rate, the copy never measured more than about 1.3 Mbps on a
-   // 3 Mbps link (weak link test), so its bitrate fell to the floor.
-   if(playing)for(const e of state?.connections?.values()||[]){
-     if(!fetching.has(e)||e.phoneOnCopy||!e.slowLink||!e.fileLink||Date.now()-e.fileLink.at>10000)continue;
-     const leftover=Math.max(256000,e.fileLink.linkBps*1.1-(e.liveTargetBps||e.fileLink.liveBps||0));
-     rate=Math.min(rate,Math.round(leftover/8));
-   }
+   // Do not cap every viewer's transfer by the slowest viewer's measured
+   // leftover. The live-only viewers above retain aggregate protection;
+   // each bulk connection still obeys transport backpressure and fair pacing.
+   // During initial buffering the host reduces that viewer's competing RTP
+   // budget, allowing useful movie bytes to overtake the playhead.
    if(state)state.originalFileRateLimit=rate;
    return rate;
  }
@@ -369,7 +377,8 @@
        part=null;
        const offset=pos;
        pos+=count;
-       if(!await scheduleHostPart(payload.length,authorized,()=>reply({type:'part',id:m.id,offset,bytes:payload})))return false;
+       const stillWanted=()=>authorized()&&abortId!==m.id;
+       if(!await scheduleHostPart(payload.length,stillWanted,()=>reply({type:'part',id:m.id,offset,bytes:payload}),entry))return false;
      }
      reply({type:'done',id:m.id});
      return true;
@@ -390,7 +399,11 @@
        // fetched several at a time, in order: queue them, never treat one as a seek.
        if(phone){if(queue.length>=12){if(++invalid>=8)conn.close();return;}queue.push(m);lastId=m.id;return;}
        const far=Math.abs(m.offset-(queue[0]?.offset??m.offset))>BLOCK;
-       if(far){abortId=serving;queue.length=0;queue.push(m);lastId=m.id;return;}
+       if(far){
+         abortId=serving;
+         for(const pending of queue.splice(0))reply({type:'failed',id:pending.id});
+         queue.push(m);lastId=m.id;return;
+       }
        if(queue.length>=2){if(++invalid>=8)conn.close();return;}
        queue.push(m);lastId=m.id;return;
      }
@@ -402,7 +415,13 @@
          const message=next;
          lastId=Math.max(lastId,message.id);
          try{
-           if(!await serve(message)){failQueued();return;}
+           if(!await serve(message)){
+             if(abortId===message.id&&authorized()){
+               // A replacement seek is already queued. Reject only the old
+               // read and continue serving the newest request immediately.
+               reply({type:'failed',id:message.id});
+             }else{failQueued();return;}
+           }
          }catch(e){
            // A stalled transport is recoverable; a file read error is not.
            // Close only the bulk channel so the guest can retry the decoder read.

@@ -11,17 +11,31 @@ import {extname, join, normalize, sep} from 'node:path';
 import {fileURLToPath} from 'node:url';
 import {chromium} from 'playwright';
 import {PeerServer} from 'peer';
+import {CLOCK_FILTER, installPictureClock, pictureProgress, readPictureClockCells} from './picture-clock.mjs';
 
 const root = fileURLToPath(new URL('..', import.meta.url));
 const WEB_PORT = 39071;
 const PEER_PORT = 39072;
 const PAUSE_MS = Number(process.env.MARMALADE_PAUSE_MS || 120000);
 const MOVIE_SECONDS = 720;
+// Opt-in diagnostic, identical on baseline and candidate; not a release pass.
+const MARKED = process.env.MARMALADE_PICTURE_CLOCK === '1';
+assert.ok(!MARKED || !process.env.MARMALADE_REAL_MOVIE, 'picture clock requires the marked synthetic movie');
 const dir = mkdtempSync(join(tmpdir(), 'marmalade-far-'));
 const movie = process.env.MARMALADE_REAL_MOVIE || join(dir, 'movie.webm');
 const shots = process.env.MARMALADE_SHOTS || '/opt/cursor/artifacts';
 
-if (!process.env.MARMALADE_REAL_MOVIE) {
+if (MARKED) {
+  execFileSync('ffmpeg', ['-hide_banner', '-loglevel', 'error', '-filter_complex_threads', '1',
+    '-f', 'lavfi', '-i', 'testsrc2=size=1920x1080:rate=24',
+    '-f', 'lavfi', '-i', 'color=size=512x32:rate=24',
+    '-f', 'lavfi', '-i', 'sine=frequency=330:sample_rate=48000',
+    '-filter_complex', CLOCK_FILTER, '-map', '2:a',
+    '-t', String(MOVIE_SECONDS), '-c:v', 'libvpx-vp9', '-threads', '4',
+    '-row-mt', '1', '-deadline', 'realtime', '-cpu-used', '8', '-b:v', '8M',
+    '-g', '48', '-pix_fmt', 'yuv420p', '-c:a', 'libopus', '-b:a', '96k', '-y', movie],
+    {timeout: 600000});
+} else if (!process.env.MARMALADE_REAL_MOVIE) {
   const master = join(dir, 'master.webm');
   execFileSync('ffmpeg', ['-hide_banner', '-loglevel', 'error',
     '-f', 'lavfi', '-i', 'testsrc2=size=1920x1080:rate=24',
@@ -112,6 +126,7 @@ async function openPair(browser, forceRelay) {
   };
   await host.addInitScript(init, forceRelay);
   await guest.addInitScript(init, forceRelay);
+  if (MARKED) await guest.addInitScript(installPictureClock, readPictureClockCells.toString());
   host.on('pageerror', error => console.log('HOST', error.message));
   guest.on('pageerror', error => console.log('GUEST', error.message));
   host.on('console', msg => { if (msg.type() === 'error') console.log('HOST console', msg.text()); });
@@ -196,6 +211,37 @@ async function untilSharp(page, timeout, target = null) {
   return Date.now() - start;
 }
 
+async function observeMarkedSeek(guest, target, windowMs) {
+  const start = Date.now();
+  let previous, firstMovingMs = null, moving1080Ms = null, fileRefillMs = null;
+  let last = null;
+  while (Date.now() - start < windowMs) {
+    last = await guest.evaluate(() => {
+      const s = window.MarmaladeAddonBridge.state;
+      const originalFile = s.source === 'buffered-guest' && !s.bufferShowingLive && !s.sharpening;
+      const live = !originalFile && (s.source === 'remote' || !!s.bufferShowingLive);
+      const player = s.bufferShowingLive && s.liveCover && !s.liveCover.hidden
+        ? s.liveCover : document.querySelector('#player');
+      const buffer = window.MarmaladeRollingBuffer;
+      return {path:originalFile?'file':live?'live':'none', height:player?.videoHeight || 0,
+        time:window.readMarmaladeTestPictureClock(player),
+        ready:!!buffer?.getStatus?.().ready, ahead:buffer?.aheadOfHost?.() || 0};
+    });
+    const ms = Date.now() - start;
+    if (last.path !== 'none' && pictureProgress(previous, last, target, ms / 1000, 360)) {
+      firstMovingMs ??= ms;
+      if (last.height >= 1080) moving1080Ms ??= ms;
+      if (last.path === 'file' && last.ready && last.ahead >= 1) fileRefillMs ??= ms;
+    }
+    // Keep the last distinct observation: a repeated frame is never progress.
+    if (!previous || previous.time !== last.time || previous.path !== last.path ||
+        previous.height !== last.height) previous = last;
+    if (firstMovingMs !== null && moving1080Ms !== null && fileRefillMs !== null) break;
+    await guest.waitForTimeout(100);
+  }
+  return {target,firstMovingMs,moving1080Ms,fileRefillMs,last};
+}
+
 async function seekHost(host, time) {
   await host.evaluate(t => window.MarmaladeAddonBridge.seekToTime(t), time);
 }
@@ -266,7 +312,13 @@ try {
   const hostTime = await room.host.evaluate(() => document.querySelector('#player').currentTime);
   const rewindTo = Math.max(0, hostTime - 10);
   await seekHost(room.host, rewindTo);
-  metrics.rewind10Ms = await untilSharp(room.guest, 8000, rewindTo);
+  if (MARKED) {
+    metrics.markedRewind = await observeMarkedSeek(room.guest, rewindTo, 8000);
+    console.log('MARKED REWIND', JSON.stringify(metrics.markedRewind));
+    assert.ok(metrics.markedRewind.moving1080Ms !== null && metrics.markedRewind.moving1080Ms <= 5000,
+      '10s rewind must show advancing 1080p at the correct picture time within 5s');
+    metrics.rewind10Ms = metrics.markedRewind.moving1080Ms;
+  } else metrics.rewind10Ms = await untilSharp(room.guest, 8000, rewindTo);
 
   const forwardFrom = await room.host.evaluate(() => document.querySelector('#player').currentTime);
   await seekHost(room.host, forwardFrom + 30);
