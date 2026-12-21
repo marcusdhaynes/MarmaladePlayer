@@ -1,0 +1,91 @@
+name: SUR containers matrix
+
+on:
+  push:
+    branches: [sur-containers]
+    paths:
+      - "sur/**"
+      - ".github/workflows/sur-matrix.yml"
+  pull_request:
+    branches: [sur-containers]
+    paths:
+      - "sur/**"
+      - ".github/workflows/sur-matrix.yml"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: sur-matrix-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  matrix:
+    name: ${{ matrix.label }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - label: "SUR image (sur)"
+            dockerfile: sur/Dockerfile.sur
+            image: sur:latest
+            smoke: sur --help
+          - label: "SUR web image (sur-web)"
+            dockerfile: sur/Dockerfile.sur-web
+            image: sur-web:latest
+            smoke: sur-web --help
+    steps:
+      - name: Check out repository
+        uses: actions/checkout@v4
+
+      - name: Set up Docker Buildx
+        uses: docker/setup-buildx-action@v3
+
+      - name: Build image
+        uses: docker/build-push-action@v6
+        with:
+          context: .
+          file: ${{ matrix.dockerfile }}
+          tags: ${{ matrix.image }}
+          load: true
+          push: false
+
+      - name: Smoke-test image
+        shell: bash
+        run: |
+          set -euo pipefail
+          docker run --rm "${{ matrix.image }}" ${{ matrix.smoke }}
+
+  native-android:
+    name: Native Android APKs (debug)
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - name: Check out repository
+        uses: actions/checkout@v4
+
+      - name: Set up JDK 17
+        uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: "17"
+
+      - name: Set up Android SDK
+        uses: android-actions/setup-android@v3
+
+      - name: Create debug keystore (CI only)
+        shell: bash
+        run: |
+          set -euo pipefail
+          mkdir -p "$HOME/.android"
+          keytool -genkeypair -v -keystore "$HOME/.android/debug.keystore" -storepass android -keypass android -alias androiddebugkey -keyalg RSA -keysize 2048 -validity 10000 -dname "CN=Android Debug,O=Android,C=US"
+
+      - name: Build native Android APKs (debug)
+        shell: bash
+        run: |
+          set -euo pipefail
+          chmod +x ./gradlew
+          ./gradlew :app:assembleDebug :automotive:assembleDebug --stacktrace
