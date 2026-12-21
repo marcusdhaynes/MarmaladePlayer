@@ -1,0 +1,58 @@
+<?xml version="1.0" encoding="utf-8"?>
+<manifest xmlns:android="http://schemas.android.com/apk/res/android">
+ <uses-permission android:name="android.permission.INTERNET"/>
+ <uses-permission android:name="android.permission.ACCESS_NETWORK_STATE"/>
+ <uses-permission android:name="android.permission.CAMERA"/>
+ <uses-permission android:name="android.permission.RECORD_AUDIO"/>
+ <uses-permission android:name="android.permission.MODIFY_AUDIO_SETTINGS"/>
+ <uses-permission android:name="android.permission.WAKE_LOCK"/>
+ <uses-permission android:name="android.permission.SYSTEM_ALERT_WINDOW"/>
+ <uses-permission android:name="android.permission.FOREGROUND_SERVICE"/>
+ <uses-permission android:name="android.permission.FOREGROUND_SERVICE_MEDIA_PLAYBACK"/>
+ <uses-permission android:name="android.permission.POST_NOTIFICATIONS"/>
+ <!-- Deliberately NO REQUEST_INSTALL_PACKAGES: SUR updates the signed bundle
+      in-container; the container APK itself is not self-updated. -->
+ <uses-feature android:name="android.software.leanback" android:required="false"/>
+ <uses-feature android:name="android.hardware.touchscreen" android:required="false"/>
+ <uses-feature android:name="android.hardware.camera" android:required="false"/>
+ <uses-feature android:name="android.hardware.microphone" android:required="false"/>
+ <application android:label="Marmaladeum" android:usesCleartextTraffic="false"
+   android:hardwareAccelerated="true">
+  <activity android:name=".MainActivity" android:exported="true"
+    android:launchMode="singleTask"
+    android:supportsPictureInPicture="true"
+    android:resizeableActivity="true"
+    android:configChanges="orientation|screenSize|keyboardHidden|screenLayout|smallestScreenSize|density">
+   <intent-filter>
+    <action android:name="android.intent.action.MAIN"/>
+    <category android:name="android.intent.category.LAUNCHER"/>
+    <category android:name="android.intent.category.LEANBACK_LAUNCHER"/>
+   </intent-filter>
+   <!-- Native invitation deep link, same as the Capacitor shell. -->
+   <intent-filter>
+    <action android:name="android.intent.action.VIEW"/>
+    <category android:name="android.intent.category.DEFAULT"/>
+    <category android:name="android.intent.category.BROWSABLE"/>
+    <data android:scheme="marmaladeplayer" android:host="join"/>
+   </intent-filter>
+   <!-- HTTPS app links. autoVerify only verifies once assetlinks.json
+        naming app.marmaladeplayer.mobile + the permanent signing cert is
+        hosted on each domain; until then Android shows the Open With
+        chooser, which still routes ?room=CODE into the app. -->
+   <intent-filter android:autoVerify="true">
+    <action android:name="android.intent.action.VIEW"/>
+    <category android:name="android.intent.category.DEFAULT"/>
+    <category android:name="android.intent.category.BROWSABLE"/>
+    <data android:scheme="https" android:host="marmaladeum.com" android:pathPrefix="/"/>
+   </intent-filter>
+   <intent-filter android:autoVerify="true">
+    <action android:name="android.intent.action.VIEW"/>
+    <category android:name="android.intent.category.DEFAULT"/>
+    <category android:name="android.intent.category.BROWSABLE"/>
+    <data android:scheme="https" android:host="marcusdhaynes.github.io" android:pathPrefix="/Marmaladeum/"/>
+   </intent-filter>
+  </activity>
+  <service android:name=".PlaybackService" android:exported="false"
+    android:foregroundServiceType="mediaPlayback"/>
+ </application>
+</manifest>

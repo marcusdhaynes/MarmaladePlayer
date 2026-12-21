@@ -1,0 +1,405 @@
+package com.somniel.sur.marmaladeum;
+// Marmaladeum SUR container. Identity app.marmaladeplayer.mobile (same as the
+// Capacitor app, so a keystore-signed build upgrades it in place).
+// Bridges (sur/bridge/sur-bridge.js is the JS half): system PiP (auto-enter
+// on user-leave while playing, video aspect, play/pause RemoteAction),
+// interactive floating overlay, deep links marmaladeplayer://join/CODE +
+// https app links -> ?room=CODE, MediaSession + foreground media-playback
+// notification, share/orientation/immersive/HTML5 fullscreen, multi file
+// chooser, camera/mic on web request, playback-state save before reload.
+// NOT bridged: persistent local-library folders (extension/Minternet native
+// add-on, MEDIA_LIBRARY.md) — file-picker fallback only. Do not claim more.
+import android.app.*;
+import android.content.*;
+import android.content.pm.*;
+import android.content.res.Configuration;
+import android.graphics.drawable.Icon;
+import android.media.MediaMetadata;
+import android.media.session.*;
+import android.net.Uri;
+import android.os.*;
+import android.provider.Settings;
+import android.util.Rational;
+import android.view.*;
+import android.webkit.*;
+import android.widget.FrameLayout;
+import org.json.JSONObject;
+import java.io.*;
+import java.util.*;
+import java.util.regex.*;
+
+public class MainActivity extends Activity {
+  static final String ACTION_MEDIA = "com.somniel.sur.marmaladeum.MEDIA";
+  private static final Pattern ROOM =
+      Pattern.compile("^(?:[A-Z2-9]{8}|[A-Z2-9]{12})$", Pattern.CASE_INSENSITIVE);
+  private WebView web; private SurUpdater sur; private MediaSession session;
+  private final Handler h = new Handler(Looper.getMainLooper());
+  private ValueCallback<Uri[]> picker; private PermissionRequest pendingPermission;
+  private String pendingRoom = ""; private boolean pageReady, playing;
+  private int videoW = 16, videoH = 9;
+  private View customView; private WebChromeClient.CustomViewCallback customCallback;
+  private WindowManager floatingManager; private FrameLayout floatingFrame;
+  private WindowManager.LayoutParams floatingParams;
+  private ViewGroup originalParent; private ViewGroup.LayoutParams originalLayout;
+  private int originalIndex;
+
+  private final BroadcastReceiver mediaReceiver = new BroadcastReceiver() {
+    @Override public void onReceive(Context c, Intent i) {
+      String cmd = i.getStringExtra("cmd");
+      if ("toggle".equals(cmd))
+        js("window.__surMediaCommand&&window.__surMediaCommand('" + (playing ? "pause" : "play") + "')");
+      else if (cmd != null) js("window.__surMediaCommand&&window.__surMediaCommand('" + cmd + "')");
+    }
+  };
+
+  @Override protected void onCreate(Bundle b) {
+    super.onCreate(b);
+    sur = new SurUpdater(this); sur.onBoot();
+    NotificationManager nm = getSystemService(NotificationManager.class);
+    if (nm != null) nm.createNotificationChannel(new NotificationChannel(
+        PlaybackService.CHANNEL, "Playback", NotificationManager.IMPORTANCE_LOW));
+    if (Build.VERSION.SDK_INT >= 33 && checkSelfPermission(
+        "android.permission.POST_NOTIFICATIONS") != PackageManager.PERMISSION_GRANTED)
+      requestPermissions(new String[]{"android.permission.POST_NOTIFICATIONS"}, 9);
+    session = new MediaSession(this, "Marmaladeum");
+    session.setCallback(new MediaSession.Callback() {
+      @Override public void onPlay() { js("window.__surMediaCommand&&window.__surMediaCommand('play')"); }
+      @Override public void onPause() { js("window.__surMediaCommand&&window.__surMediaCommand('pause')"); }
+      @Override public void onSeekTo(long pos) {
+        js("window.__surMediaCommand&&window.__surMediaCommand('seekto'," + (pos / 1000.0) + ")");
+      }
+    });
+    session.setActive(true);
+    registerReceiver(mediaReceiver, new IntentFilter(ACTION_MEDIA),
+        Build.VERSION.SDK_INT >= 33 ? Context.RECEIVER_NOT_EXPORTED : 0);
+
+    web = new WebView(this); setContentView(web);
+    WebSettings s = web.getSettings();
+    s.setJavaScriptEnabled(true); s.setDomStorageEnabled(true);
+    s.setAllowFileAccess(false); s.setAllowContentAccess(false);
+    s.setMediaPlaybackRequiresUserGesture(false);
+    s.setMixedContentMode(WebSettings.MIXED_CONTENT_NEVER_ALLOW);
+    web.addJavascriptInterface(new Bridge(), "SurNative");
+    web.setWebChromeClient(new WebChromeClient() {
+      @Override public boolean onShowFileChooser(WebView v, ValueCallback<Uri[]> cb, FileChooserParams p) {
+        if (picker != null) picker.onReceiveValue(null);
+        picker = cb;
+        try {
+          Intent intent = p.createIntent();
+          intent.putExtra(Intent.EXTRA_ALLOW_MULTIPLE, true);
+          startActivityForResult(intent, 42); return true;
+        } catch (Exception e) { picker = null; return false; }
+      }
+      @Override public void onPermissionRequest(final PermissionRequest r) {
+        runOnUiThread(() -> {
+          List<String> need = new ArrayList<>();
+          for (String res : r.getResources()) {
+            if (PermissionRequest.RESOURCE_VIDEO_CAPTURE.equals(res)) need.add("android.permission.CAMERA");
+            if (PermissionRequest.RESOURCE_AUDIO_CAPTURE.equals(res)) need.add("android.permission.RECORD_AUDIO");
+          }
+          if (need.isEmpty()) { r.deny(); return; }
+          pendingPermission = r;
+          requestPermissions(need.toArray(new String[0]), 7);
+        });
+      }
+      @Override public void onShowCustomView(View view, CustomViewCallback cb) {
+        if (customView != null) { cb.onCustomViewHidden(); return; }
+        customView = view; customCallback = cb;
+        ((FrameLayout) getWindow().getDecorView()).addView(view, new FrameLayout.LayoutParams(-1, -1));
+        setImmersive(true);
+      }
+      @Override public void onHideCustomView() {
+        if (customView == null) return;
+        ((FrameLayout) getWindow().getDecorView()).removeView(customView);
+        customView = null;
+        if (customCallback != null) customCallback.onCustomViewHidden();
+        customCallback = null; setImmersive(false);
+      }
+    });
+    web.setWebViewClient(new WebViewClient() {
+      @Override public WebResourceResponse shouldInterceptRequest(WebView v, WebResourceRequest r) {
+        if (!"marmaladeum.sur".equals(r.getUrl().getHost())) return null;
+        String path = r.getUrl().getPath();
+        if (path == null || path.equals("/")) path = "/index.html";
+        if (path.endsWith("/sw.js"))
+          return resp("text/javascript", new ByteArrayInputStream(new byte[0]));
+        File slot = sur.activeSlot();
+        try {
+          if (slot != null) {
+            File f = new File(slot, path.substring(1));
+            if (f.getCanonicalPath().startsWith(slot.getCanonicalPath() + File.separator) && f.isFile())
+              return resp(mime(path), new FileInputStream(f));
+          }
+          return resp(mime(path), getAssets().open("www" + path));
+        } catch (Exception e) {
+          return new WebResourceResponse("text/plain", null, 404, "Not Found",
+              Collections.emptyMap(), new ByteArrayInputStream(new byte[0]));
+        }
+      }
+      @Override public void onPageFinished(WebView v, String u) {
+        pageReady = true;
+        if (!pendingRoom.isEmpty()) {
+          js("window.__surRouteDeepLink&&window.__surRouteDeepLink('marmaladeplayer://join/"
+              + pendingRoom + "')");
+          pendingRoom = "";
+        }
+        if (sur.provisional()) scheduleHealth();
+      }
+    });
+    String room = roomFromIntent(getIntent());
+    boolean tv = (getResources().getConfiguration().uiMode & Configuration.UI_MODE_TYPE_MASK)
+        == Configuration.UI_MODE_TYPE_TELEVISION;
+    web.loadUrl("https://marmaladeum.sur/index.html"
+        + (room.isEmpty() ? (tv ? "?sur-tv=1" : "") : "?room=" + room));
+    sur.checkAsync();
+  }
+
+  static String roomFromIntent(Intent intent) {
+    if (intent == null || intent.getData() == null) return "";
+    Uri data = intent.getData();
+    String code = data.getQueryParameter("room");
+    if ("marmaladeplayer".equals(data.getScheme()) && "join".equals(data.getHost())) {
+      String path = data.getPath();
+      if (path != null && path.length() > 1) code = path.substring(1);
+    }
+    return code != null && ROOM.matcher(code).matches() ? code.toUpperCase() : "";
+  }
+  @Override protected void onNewIntent(Intent intent) {
+    super.onNewIntent(intent); setIntent(intent); restoreFloating();
+    String room = roomFromIntent(intent);
+    if (room.isEmpty()) return;
+    if (pageReady)
+      js("window.__surRouteDeepLink&&window.__surRouteDeepLink('marmaladeplayer://join/" + room + "')");
+    else pendingRoom = room;
+  }
+
+  private Rational pipAspect() {
+    float ratio = (float) Math.max(1, videoW) / Math.max(1, videoH);
+    if (ratio > 2.39f) return new Rational(239, 100);
+    if (ratio < 1f / 2.39f) return new Rational(100, 239);
+    return new Rational(Math.max(1, videoW), Math.max(1, videoH));
+  }
+  private PictureInPictureParams pipParams() {
+    PictureInPictureParams.Builder b = new PictureInPictureParams.Builder().setAspectRatio(pipAspect());
+    if (Build.VERSION.SDK_INT >= 31) b.setAutoEnterEnabled(playing);
+    PendingIntent pi = PendingIntent.getBroadcast(this, 1,
+        new Intent(ACTION_MEDIA).setPackage(getPackageName()).putExtra("cmd", "toggle"),
+        PendingIntent.FLAG_UPDATE_CURRENT | PendingIntent.FLAG_IMMUTABLE);
+    b.setActions(Collections.singletonList(new RemoteAction(
+        Icon.createWithResource(this, playing ? android.R.drawable.ic_media_pause
+                                              : android.R.drawable.ic_media_play),
+        playing ? "Pause" : "Play", playing ? "Pause" : "Play", pi)));
+    return b.build();
+  }
+  void enterPip() {
+    try { enterPictureInPictureMode(pipParams()); } catch (Exception ignored) {}
+  }
+  @Override public void onUserLeaveHint() {
+    super.onUserLeaveHint();
+    if (playing && floatingFrame == null) enterPip();
+  }
+  @Override public void onPictureInPictureModeChanged(boolean inPip, Configuration cfg) {
+    super.onPictureInPictureModeChanged(inPip, cfg);
+    js("window.dispatchEvent(new CustomEvent('marmalade:native-pip',{detail:{active:" + inPip + "}}))");
+    if (inPip) { try { setPictureInPictureParams(pipParams()); } catch (Exception ignored) {} }
+  }
+
+  void enterFloating() {
+    if (floatingFrame != null) return;
+    if (!Settings.canDrawOverlays(this)) {
+      startActivity(new Intent(Settings.ACTION_MANAGE_OVERLAY_PERMISSION,
+          Uri.parse("package:" + getPackageName())));
+      return;
+    }
+    if (!(web.getParent() instanceof ViewGroup)) return;
+    originalParent = (ViewGroup) web.getParent();
+    originalIndex = originalParent.indexOfChild(web);
+    originalLayout = web.getLayoutParams();
+    originalParent.removeView(web);
+    floatingFrame = new FloatingFrame(this);
+    floatingFrame.addView(web, new FrameLayout.LayoutParams(-1, -1));
+    float density = getResources().getDisplayMetrics().density;
+    int width = Math.round(320 * density);
+    int height = Math.max(1, Math.round(width * (float) videoH / Math.max(1, videoW)));
+    floatingParams = new WindowManager.LayoutParams(width, height,
+        WindowManager.LayoutParams.TYPE_APPLICATION_OVERLAY,
+        WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE, android.graphics.PixelFormat.TRANSLUCENT);
+    floatingParams.gravity = Gravity.TOP | Gravity.START;
+    floatingParams.x = Math.round(16 * density);
+    floatingParams.y = Math.round(48 * density);
+    floatingManager = (WindowManager) getSystemService(WINDOW_SERVICE);
+    floatingManager.addView(floatingFrame, floatingParams);
+    js("window.dispatchEvent(new CustomEvent('marmalade:native-floating',{detail:{active:true}}))");
+  }
+  boolean restoreFloating() {
+    if (floatingFrame == null) return false;
+    try { floatingFrame.removeView(web); } catch (Exception ignored) {}
+    try { floatingManager.removeViewImmediate(floatingFrame); } catch (Exception ignored) {}
+    floatingFrame = null; floatingParams = null; floatingManager = null;
+    if (originalParent != null)
+      originalParent.addView(web, Math.min(originalIndex, originalParent.getChildCount()), originalLayout);
+    originalParent = null; originalLayout = null;
+    js("window.dispatchEvent(new CustomEvent('marmalade:native-floating',{detail:{active:false}}))");
+    return true;
+  }
+  private class FloatingFrame extends FrameLayout {
+    private float downX, downY; private int startX, startY, startW; private boolean drag, resize;
+    FloatingFrame(Context c) { super(c); }
+    @Override public boolean onInterceptTouchEvent(MotionEvent e) {
+      if (e.getActionMasked() == MotionEvent.ACTION_DOWN && floatingParams != null) {
+        float density = getResources().getDisplayMetrics().density;
+        downX = e.getRawX(); downY = e.getRawY();
+        startX = floatingParams.x; startY = floatingParams.y; startW = floatingParams.width;
+        drag = e.getY() < 28 * density && e.getX() < getWidth() - 32 * density;
+        resize = e.getY() > getHeight() - 35 * density && e.getX() > getWidth() - 35 * density;
+        if (drag || resize) return true;
+      }
+      return super.onInterceptTouchEvent(e);
+    }
+    @Override public boolean onTouchEvent(MotionEvent e) {
+      if ((!drag && !resize) || floatingParams == null) return super.onTouchEvent(e);
+      if (e.getActionMasked() == MotionEvent.ACTION_MOVE) {
+        int dx = Math.round(e.getRawX() - downX), dy = Math.round(e.getRawY() - downY);
+        if (resize) {
+          floatingParams.width = Math.max(1, startW + dx);
+          floatingParams.height = Math.max(1,
+              Math.round(floatingParams.width * (float) videoH / Math.max(1, videoW)));
+        } else {
+          floatingParams.x = Math.max(0, startX + dx);
+          floatingParams.y = Math.max(0, startY + dy);
+        }
+        try { floatingManager.updateViewLayout(this, floatingParams); } catch (Exception ignored) {}
+      } else if (e.getActionMasked() == MotionEvent.ACTION_UP
+          || e.getActionMasked() == MotionEvent.ACTION_CANCEL) drag = resize = false;
+      return true;
+    }
+  }
+
+  void setImmersive(boolean on) {
+    WindowInsetsController c = getWindow().getInsetsController();
+    if (c == null) return;
+    if (on) {
+      c.hide(WindowInsets.Type.systemBars());
+      c.setSystemBarsBehavior(WindowInsetsController.BEHAVIOR_SHOW_TRANSIENT_BARS_BY_SWIPE);
+    } else c.show(WindowInsets.Type.systemBars());
+  }
+
+  public class Bridge {
+    @JavascriptInterface public void enterPip(int w, int hgt) {
+      videoW = Math.max(1, w); videoH = Math.max(1, hgt);
+      runOnUiThread(MainActivity.this::enterPip);
+    }
+    @JavascriptInterface public void enterFloating() { runOnUiThread(MainActivity.this::enterFloating); }
+    @JavascriptInterface public void returnToApp() {
+      runOnUiThread(() -> {
+        if (!restoreFloating())
+          startActivity(new Intent(MainActivity.this, MainActivity.class)
+              .addFlags(Intent.FLAG_ACTIVITY_REORDER_TO_FRONT));
+      });
+    }
+    @JavascriptInterface public void shareInvite(String url) {
+      runOnUiThread(() -> startActivity(Intent.createChooser(
+          new Intent(Intent.ACTION_SEND).setType("text/plain")
+              .putExtra(Intent.EXTRA_TEXT, url).putExtra(Intent.EXTRA_SUBJECT, "Marmaladeum"),
+          "Share room invitation")));
+    }
+    @JavascriptInterface public void setOrientation(String mode) {
+      runOnUiThread(() -> setRequestedOrientation(
+          mode != null && mode.startsWith("landscape") ? ActivityInfo.SCREEN_ORIENTATION_SENSOR_LANDSCAPE
+          : mode != null && mode.startsWith("portrait") ? ActivityInfo.SCREEN_ORIENTATION_SENSOR_PORTRAIT
+          : ActivityInfo.SCREEN_ORIENTATION_UNSPECIFIED));
+    }
+    @JavascriptInterface public void enterFullscreen() { runOnUiThread(() -> setImmersive(true)); }
+    @JavascriptInterface public void exitFullscreen() { runOnUiThread(() -> setImmersive(false)); }
+    @JavascriptInterface public void reportPlayback(String json) {
+      try {
+        JSONObject o = new JSONObject(json);
+        playing = o.optBoolean("playing");
+        if (o.optInt("width") > 0) { videoW = o.optInt("width"); videoH = Math.max(1, o.optInt("height")); }
+        long positionMs = (long) (o.optDouble("position") * 1000);
+        long durationMs = (long) (o.optDouble("duration") * 1000);
+        float rate = (float) o.optDouble("rate", 1);
+        session.setMetadata(new MediaMetadata.Builder()
+            .putString(MediaMetadata.METADATA_KEY_TITLE, o.optString("title", "Marmaladeum"))
+            .putString(MediaMetadata.METADATA_KEY_ARTIST, "Marmaladeum")
+            .putLong(MediaMetadata.METADATA_KEY_DURATION, durationMs).build());
+        session.setPlaybackState(new PlaybackState.Builder()
+            .setActions(PlaybackState.ACTION_PLAY | PlaybackState.ACTION_PAUSE
+                | PlaybackState.ACTION_PLAY_PAUSE | PlaybackState.ACTION_SEEK_TO)
+            .setState(playing ? PlaybackState.STATE_PLAYING : PlaybackState.STATE_PAUSED,
+                positionMs, playing ? rate : 0).build());
+        runOnUiThread(() -> {
+          if (playing) getWindow().addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON);
+          else getWindow().clearFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON);
+          Intent svc = new Intent(MainActivity.this, PlaybackService.class)
+              .putExtra("title", o.optString("title", "Marmaladeum"))
+              .putExtra("playing", playing)
+              .putExtra("token", session.getSessionToken());
+          if (playing) startForegroundService(svc); else stopService(svc);
+          if (isInPictureInPictureMode()) {
+            try { setPictureInPictureParams(pipParams()); } catch (Exception ignored) {}
+          }
+        });
+      } catch (Exception ignored) {}
+    }
+  }
+
+  void js(String code) { if (web != null) runOnUiThread(() -> web.evaluateJavascript(code, null)); }
+
+  @Override public void onRequestPermissionsResult(int q, String[] perms, int[] results) {
+    super.onRequestPermissionsResult(q, perms, results);
+    if (q == 7 && pendingPermission != null) {
+      boolean granted = results.length > 0;
+      for (int r : results) granted &= r == PackageManager.PERMISSION_GRANTED;
+      if (granted) pendingPermission.grant(pendingPermission.getResources());
+      else pendingPermission.deny();
+      pendingPermission = null;
+    }
+  }
+  @Override protected void onActivityResult(int q, int c, Intent d) {
+    super.onActivityResult(q, c, d);
+    if (q == 42 && picker != null) {
+      picker.onReceiveValue(WebChromeClient.FileChooserParams.parseResult(c, d));
+      picker = null;
+    }
+  }
+  void scheduleHealth() {
+    h.postDelayed(() -> web.evaluateJavascript(
+        "(document.readyState!=='loading'&&!!document.body&&document.body.children.length>0)",
+        ok -> {
+          if ("true".equals(ok)) sur.healthOk();
+          else {
+            js("window.__surSavePlaybackState&&window.__surSavePlaybackState()");
+            sur.rollback();
+            h.postDelayed(() -> web.reload(), 150);
+          }
+        }), Math.min(sur.healthTimeoutMs(), 8000));
+  }
+  @Override protected void onResume() { super.onResume(); if (sur != null) sur.checkAsync(); }
+  @Override protected void onDestroy() {
+    try { unregisterReceiver(mediaReceiver); } catch (Exception ignored) {}
+    restoreFloating();
+    stopService(new Intent(this, PlaybackService.class));
+    if (session != null) { session.setActive(false); session.release(); }
+    super.onDestroy();
+  }
+  static WebResourceResponse resp(String m, InputStream in) {
+    return new WebResourceResponse(m, "utf-8", in);
+  }
+  static String mime(String p) {
+    String x = p.toLowerCase();
+    if (x.endsWith(".html")) return "text/html";
+    if (x.endsWith(".js") || x.endsWith(".mjs")) return "text/javascript";
+    if (x.endsWith(".css")) return "text/css";
+    if (x.endsWith(".json") || x.endsWith(".webmanifest")) return "application/json";
+    if (x.endsWith(".wasm")) return "application/wasm";
+    if (x.endsWith(".svg")) return "image/svg+xml";
+    if (x.endsWith(".png")) return "image/png";
+    if (x.endsWith(".jpg") || x.endsWith(".jpeg")) return "image/jpeg";
+    if (x.endsWith(".webp")) return "image/webp";
+    if (x.endsWith(".ico")) return "image/x-icon";
+    if (x.endsWith(".woff2")) return "font/woff2";
+    if (x.endsWith(".txt")) return "text/plain";
+    return "application/octet-stream";
+  }
+}

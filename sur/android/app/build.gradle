@@ -1,0 +1,25 @@
+plugins { id 'com.android.application' }
+
+def surVersionCode = (project.findProperty('surVersionCode') ?: '1').toString().toInteger()
+def bundledReleaseId = (project.findProperty('bundledReleaseId') ?: '').toString()
+def bundledBuild = (project.findProperty('bundledBuild') ?: '0').toString()
+
+android {
+    namespace 'com.somniel.sur.marmaladeum'
+    compileSdk 35
+    defaultConfig {
+        applicationId 'app.marmaladeplayer.mobile'
+        minSdk 26
+        targetSdk 35
+        versionCode surVersionCode
+        versionName '1.0.0'
+        buildConfigField 'String', 'BUNDLED_RELEASE_ID', '"' + bundledReleaseId + '"'
+        buildConfigField 'int', 'BUNDLED_BUILD', bundledBuild
+    }
+    buildTypes { release { minifyEnabled false } }
+    buildFeatures { buildConfig true }
+    compileOptions {
+        sourceCompatibility JavaVersion.VERSION_17
+        targetCompatibility JavaVersion.VERSION_17
+    }
+}
