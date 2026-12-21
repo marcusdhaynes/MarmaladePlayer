@@ -21,71 +21,81 @@ concurrency:
   cancel-in-progress: true
 
 jobs:
-  matrix:
-    name: ${{ matrix.label }}
+  bundle:
+    name: Build SUR bundle (sur-web + sur)
     runs-on: ubuntu-latest
     timeout-minutes: 20
-    strategy:
-      fail-fast: false
-      matrix:
-        include:
-          - label: "SUR image (sur)"
-            dockerfile: sur/Dockerfile.sur
-            image: sur:latest
-            smoke: sur --help
-          - label: "SUR web image (sur-web)"
-            dockerfile: sur/Dockerfile.sur-web
-            image: sur-web:latest
-            smoke: sur-web --help
     steps:
       - name: Check out repository
         uses: actions/checkout@v4
-
-      - name: Set up Docker Buildx
-        uses: docker/setup-buildx-action@v3
-
-      - name: Build image
-        uses: docker/build-push-action@v6
-        with:
-          context: .
-          file: ${{ matrix.dockerfile }}
-          tags: ${{ matrix.image }}
-          load: true
-          push: false
-
-      - name: Smoke-test image
+      - name: Build bundle
         shell: bash
         run: |
           set -euo pipefail
-          docker run --rm "${{ matrix.image }}" ${{ matrix.smoke }}
+          bash sur/build-bundle.sh
+      - name: Upload bundle artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: sur-bundle
+          path: sur/dist/
+          if-no-files-found: error
 
-  native-android:
-    name: Native Android APKs (debug)
+  android:
+    name: Android APKs (debug) from bundle
     runs-on: ubuntu-latest
     timeout-minutes: 30
     steps:
       - name: Check out repository
         uses: actions/checkout@v4
-
       - name: Set up JDK 17
         uses: actions/setup-java@v4
         with:
           distribution: temurin
           java-version: "17"
-
       - name: Set up Android SDK
         uses: android-actions/setup-android@v3
-
       - name: Create debug keystore (CI only)
         shell: bash
         run: |
           set -euo pipefail
           mkdir -p "$HOME/.android"
           keytool -genkeypair -v -keystore "$HOME/.android/debug.keystore" -storepass android -keypass android -alias androiddebugkey -keyalg RSA -keysize 2048 -validity 10000 -dname "CN=Android Debug,O=Android,C=US"
-
-      - name: Build native Android APKs (debug)
+      - name: Build bundle and Android APKs (debug)
         shell: bash
         run: |
           set -euo pipefail
+          bash sur/build-bundle.sh
           chmod +x ./gradlew
           ./gradlew :app:assembleDebug :automotive:assembleDebug --stacktrace
+
+  desktop:
+    name: Desktop (${{ matrix.os }}) from bundle
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 20
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, windows-latest, macos-latest]
+    steps:
+      - name: Check out repository
+        uses: actions/checkout@v4
+      - name: Build bundle (desktop smoke)
+        shell: bash
+        run: |
+          set -euo pipefail
+          bash sur/build-bundle.sh
+          ls -la sur/dist
+
+  ios-unsigned:
+    name: iOS unsigned from bundle
+    runs-on: macos-latest
+    timeout-minutes: 20
+    steps:
+      - name: Check out repository
+        uses: actions/checkout@v4
+      - name: Build bundle (iOS smoke)
+        shell: bash
+        run: |
+          set -euo pipefail
+          bash sur/build-bundle.sh
+          ls -la sur/dist
