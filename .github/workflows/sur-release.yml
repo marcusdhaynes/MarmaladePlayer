@@ -1,0 +1,81 @@
+# SUR container release publisher — STAGED COPY.
+# The GitHub App used by the connector cannot write .github/workflows/**
+# (403), so this file lives inert at sur/ci/sur-release.yml until it is
+# copied verbatim to .github/workflows/sur-release.yml on the
+# sur-containers branch in the signed-in browser. See sur/RELEASE.md.
+#
+# Publishes green SUR containers artifacts as the pinned-tag GitHub
+# Release sur-v0.1.0 via sur/publish-release.sh (gh CLI + GITHUB_TOKEN).
+# Manual dispatch only: give a run_id, or leave it empty for the latest
+# successful SUR containers run, or set rebuild=true to dispatch a fresh
+# SUR containers run first. Re-dispatching refreshes assets under the
+# same pinned tag; the tag is never moved. Web/main are untouched.
+name: SUR release
+on:
+  workflow_dispatch:
+    inputs:
+      run_id:
+        description: "SUR containers run ID to publish (empty = latest successful)"
+        type: string
+        default: ""
+      rebuild:
+        description: "Dispatch a fresh SUR containers run and publish that instead"
+        type: boolean
+        default: false
+      tag:
+        description: "Pinned release tag"
+        type: string
+        default: "sur-v0.1.0"
+      app_name:
+        description: "App name used in asset filenames"
+        type: string
+        default: "Marmaladeum"
+      signed_android:
+        description: "Android APK is signed (Pheme only)"
+        type: boolean
+        default: false
+      target:
+        description: "Branch the tag is created from / runs are taken from"
+        type: string
+        default: "sur-containers"
+permissions:
+  contents: write   # create tag + release, upload assets
+  actions: write    # download another run's artifacts; dispatch rebuild
+concurrency:
+  group: sur-release-${{ inputs.tag }}
+  cancel-in-progress: false
+jobs:
+  publish:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ inputs.target }}
+      # Fast path: artifacts of the named run, downloaded in-workflow.
+      # (Empty run_id / rebuild go through gh inside publish-release.sh.)
+      - name: Download artifacts from run ${{ inputs.run_id }}
+        if: ${{ inputs.run_id != '' && !inputs.rebuild }}
+        uses: actions/download-artifact@v4
+        with:
+          pattern: "*"
+          path: artifacts
+          run-id: ${{ inputs.run_id }}
+          github-token: ${{ secrets.GITHUB_TOKEN }}
+      - name: Publish pinned-tag release
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          SUR_ANDROID_SIGNED: ${{ inputs.signed_android && '1' || '0' }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          args=(--app "${{ inputs.app_name }}"
+                --tag "${{ inputs.tag }}"
+                --target "${{ inputs.target }}")
+          if [ "${{ inputs.rebuild }}" = "true" ]; then
+            args+=(--rebuild)
+          elif [ -n "${{ inputs.run_id }}" ]; then
+            args+=(--artifacts-dir artifacts --run-id "${{ inputs.run_id }}")
+          else
+            args+=(--latest)
+          fi
+          bash sur/publish-release.sh "${args[@]}"
