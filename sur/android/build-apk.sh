@@ -2,50 +2,18 @@
 set -uo pipefail
 exec > >(tee /tmp/sur-android.log) 2>&1
 set -ex
-sur_annotate(){ python3 - "$1" <<'PYEOF'
-import pathlib, sys
-t = pathlib.Path(sys.argv[1]).read_text(errors='ignore')
-lines = t.splitlines(); out = []
-for i, ln in enumerate(lines):
-    if ': error:' in ln or ln.startswith('error:'):
-        out.extend(lines[i:i+3])
-i = t.find('* What went wrong:')
-seg = t[i:i+900] if i >= 0 else t[-900:]
-msg = ('\n'.join(out[:60]) + '\n' + seg)[:3800]
-print('::error::' + msg.replace('%', '%25').replace(chr(13), '').replace(chr(10), '%0A'))
-PYEOF
-}
-on_exit(){ c=$?; sleep 1; if [ $c -ne 0 ]; then sur_annotate /tmp/sur-android.log; fi; }
+on_exit(){ c=$?; sleep 1; if [ $c -ne 0 ]; then python3 -c "import pathlib; t=pathlib.Path('/tmp/sur-android.log').read_text(errors='ignore'); i=t.find('* What went wrong:'); seg=t[i:i+1800] if i>=0 else t[-1800:]; print('::error::'+seg.replace('%','%25').replace(chr(13),'').replace(chr(10),'%0A'))"; fi; }
 trap on_exit EXIT
 cd "$(dirname "$0")/../.."
 [ -n "${JAVA_HOME_17_X64:-}" ] && export JAVA_HOME="$JAVA_HOME_17_X64" && export PATH="$JAVA_HOME/bin:$PATH"
 java -version
 mkdir -p sur/dist/bundle && tar -xzf sur/dist/sur-bundle.tar.gz -C sur/dist/bundle
 mkdir -p sur/android/app/src/main/assets/www && cp -R sur/dist/bundle/interface/. sur/android/app/src/main/assets/www/
-export ANDROID_HOME="${ANDROID_HOME:-$HOME/Android/Sdk}"
-# Self-provision the SDK (Pheme pattern): never depend on a workflow
-# setup-android step. If the runner SDK is missing sdkmanager or is not
-# writable, fall back to a private SDK under $HOME and download the
-# command-line tools ourselves.
-if [ ! -x "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" ] || [ ! -w "$ANDROID_HOME" ]; then
-  if [ ! -x "$HOME/Android/Sdk/cmdline-tools/latest/bin/sdkmanager" ]; then
-    echo "sdkmanager missing/unwritable under $ANDROID_HOME; self-provisioning SDK in $HOME/Android/Sdk"
-    mkdir -p "$HOME/Android/Sdk/cmdline-tools"
-    curl -fsSL -o /tmp/cmdline-tools.zip https://dl.google.com/android/repository/commandlinetools-linux-11076708_latest.zip
-    rm -rf /tmp/cmdline-tools-extract && mkdir -p /tmp/cmdline-tools-extract
-    unzip -q /tmp/cmdline-tools.zip -d /tmp/cmdline-tools-extract
-    rm -rf "$HOME/Android/Sdk/cmdline-tools/latest"
-    mv /tmp/cmdline-tools-extract/cmdline-tools "$HOME/Android/Sdk/cmdline-tools/latest"
-  fi
-  export ANDROID_HOME="$HOME/Android/Sdk"
+export ANDROID_HOME="${ANDROID_HOME:-$HOME/Android/Sdk}" ANDROID_SDK_ROOT="${ANDROID_SDK_ROOT:-$ANDROID_HOME}"
+if [ ! -d "$ANDROID_HOME/platforms/android-35" ]; then
+  yes | "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" --licenses >/dev/null || true
+  "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" "platform-tools" "platforms;android-35" "build-tools;35.0.0"
 fi
-export ANDROID_SDK_ROOT="$ANDROID_HOME"
-if [ ! -d "$ANDROID_HOME/platforms/android-35" ] || [ ! -d "$ANDROID_HOME/build-tools/35.0.0" ]; then
-  yes | "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" --sdk_root="$ANDROID_HOME" --licenses >/dev/null || true
-  "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" --sdk_root="$ANDROID_HOME" "platform-tools" "platforms;android-35" "build-tools;35.0.0"
-fi
-test -x "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager"
-test -d "$ANDROID_HOME/platforms/android-35"
 if [ ! -x /tmp/gradle-8.9/bin/gradle ]; then
   curl -fsSL -o /tmp/gradle.zip https://services.gradle.org/distributions/gradle-8.9-bin.zip
   unzip -q /tmp/gradle.zip -d /tmp
@@ -56,24 +24,7 @@ ls "$ANDROID_HOME/platforms" || true
 printf "sdk.dir=%s\n" "$ANDROID_HOME" > sur/android/local.properties
 RID=$(python3 -c "import json;print(json.load(open('sur/dist/bundle/bundled-release.json'))['releaseId'])")
 BLD=$(python3 -c "import json;print(json.load(open('sur/dist/bundle/bundled-release.json'))['buildNumber'])")
-# Retry transient dependency-resolution failures (Maven Central flakes:
-# "Could not resolve org.jetbrains.kotlin:kotlin-stdlib-jdk8:1.9.20" during
-# configuration). Real compile errors are NOT retried: they fail fast with
-# the : error: annotation below.
-GRADLE_OK=0
-for attempt in 1 2 3; do
-  if gradle -p sur/android assembleRelease --no-daemon -PsurVersionCode="$(git rev-list --count HEAD)" -PbundledReleaseId="$RID" -PbundledBuild="$BLD" > /tmp/gradle.log 2>&1; then
-    GRADLE_OK=1; break
-  fi
-  if [ "$attempt" -lt 3 ] && grep -Eq 'Could not resolve|Could not GET|Could not download|Could not HEAD|Read timed out|Connection reset|Connection timed out|502 Bad Gateway|503 Service|504 Gateway' /tmp/gradle.log; then
-    echo "gradle attempt $attempt hit a transient resolve/download failure; retrying in $((attempt*20))s"
-    grep -E 'Could not (resolve|GET|download|HEAD)' /tmp/gradle.log | head -5 || true
-    sleep $((attempt*20))
-    continue
-  fi
-  break
-done
-[ "$GRADLE_OK" = 1 ] || { cat /tmp/gradle.log; sur_annotate /tmp/gradle.log; exit 1; }
+gradle -p sur/android assembleRelease --no-daemon -PsurVersionCode="$((200000 + $(git rev-list --count HEAD)))" -PbundledReleaseId="$RID" -PbundledBuild="$BLD" > /tmp/gradle.log 2>&1 || { cat /tmp/gradle.log; python3 -c "import pathlib; t=pathlib.Path('/tmp/gradle.log').read_text(errors='ignore'); i=t.find('* What went wrong:'); seg=t[i:i+1800] if i>=0 else t[-1800:]; print('::error::'+seg.replace('%','%25').replace(chr(13),'').replace(chr(10),'%0A'))"; exit 1; }
 cat /tmp/gradle.log
 ls -l sur/android/app/build/outputs/apk/release/
 # --- Artifact verification: green CI must mean the app is IN the APK. ---
@@ -100,22 +51,53 @@ if [ -n "${AAPT:-}" ] && [ -x "$AAPT" ]; then
   grep -q "marmaladeplayer" <<<"$XMLTREE" || { echo "VERIFY FAILED: deep-link scheme not in manifest"; exit 1; }
   echo "VERIFY OK: supportsPictureInPicture + marmaladeplayer:// deep link in APK manifest"
 fi
-# Preserve the permanent distribution identity: when the workflow provides
-# the existing Marmaladeum keystore (same secrets/encrypted keystore as
-# .github/workflows/android-apk.yml), sign so this upgrades the installed
-# Capacitor app in place. Without secrets the artifact stays unsigned and
-# must not be shipped as an update.
-if [ -n "${MARMALADE_KEYSTORE:-}" ] && [ -f "${MARMALADE_KEYSTORE:-}" ] && [ -n "${MARMALADE_STORE_PASSWORD:-}" ] && [ -n "${MARMALADE_KEY_ALIAS:-}" ]; then
-  TOOLS=$(ls -d "$ANDROID_HOME"/build-tools/* | sort -V | tail -1)
-  "$TOOLS/zipalign" -f -p 4 "$APK" /tmp/sur-aligned.apk
-  "$TOOLS/apksigner" sign --ks "$MARMALADE_KEYSTORE" --ks-key-alias "$MARMALADE_KEY_ALIAS" \
-    --ks-pass "pass:$MARMALADE_STORE_PASSWORD" --key-pass "pass:${MARMALADE_KEY_PASSWORD:-$MARMALADE_STORE_PASSWORD}" \
-    --out /tmp/sur-signed.apk /tmp/sur-aligned.apk
-  "$TOOLS/apksigner" verify --print-certs /tmp/sur-signed.apk | head -4
-  cp /tmp/sur-signed.apk "$APK"
-  echo "SIGNED with permanent Marmaladeum keystore (identity preserved)"
-else
-  echo "UNSIGNED CI container (no keystore secrets in env); do not ship as an in-place update"
+
+# --- Mandatory permanent-keystore signing: an unsigned APK does not install
+# at all on Android (fresh install included), so CI FAILS if signing secrets
+# are absent instead of publishing an uninstallable artifact. The workflow
+# decodes the app's existing permanent keystore (same secrets/encrypted
+# keystore as the app's existing Android release workflow) into
+# $SUR_KEYSTORE and passes SUR_STORE_PASSWORD/SUR_KEY_PASSWORD/SUR_KEY_ALIAS
+# (+ SUR_CERT_SHA256 from the repo variable). Never rotate this key.
+: "${SUR_KEYSTORE:?FAIL: SUR_KEYSTORE unset - workflow must decode the permanent keystore}"
+: "${SUR_STORE_PASSWORD:?FAIL: SUR_STORE_PASSWORD unset}"
+: "${SUR_KEY_ALIAS:?FAIL: SUR_KEY_ALIAS unset}"
+test -s "$SUR_KEYSTORE" || { echo "FAIL: keystore file missing/empty: $SUR_KEYSTORE"; exit 1; }
+TOOLS=$(ls -d "$ANDROID_HOME"/build-tools/* | sort -V | tail -1)
+test -x "$TOOLS/apksigner" && test -x "$TOOLS/zipalign" && test -x "$TOOLS/aapt" \
+  || { echo "FAIL: apksigner/zipalign/aapt not in $TOOLS"; exit 1; }
+"$TOOLS/zipalign" -f -p 4 "$APK" /tmp/sur-aligned.apk
+# v1+v2+v3 explicitly: v2/v3 are what modern Android verifies; v1 keeps
+# minSdk 26-era tooling honest. No v4 (no .idsig sidecar for direct install).
+"$TOOLS/apksigner" sign --ks "$SUR_KEYSTORE" --ks-key-alias "$SUR_KEY_ALIAS" \
+  --ks-pass "pass:$SUR_STORE_PASSWORD" --key-pass "pass:${SUR_KEY_PASSWORD:-$SUR_STORE_PASSWORD}" \
+  --v1-signing-enabled true --v2-signing-enabled true --v3-signing-enabled true \
+  --v4-signing-enabled false \
+  --out /tmp/sur-signed.apk /tmp/sur-aligned.apk
+VERIFY_OUT=$("$TOOLS/apksigner" verify --verbose --print-certs /tmp/sur-signed.apk)
+echo "$VERIFY_OUT"
+grep -q "Verified using v2 scheme (APK Signature Scheme v2): true" <<<"$VERIFY_OUT" \
+  || { echo "FAIL: APK Signature Scheme v2 not verified"; exit 1; }
+grep -q "Verified using v3 scheme (APK Signature Scheme v3): true" <<<"$VERIFY_OUT" \
+  || { echo "FAIL: APK Signature Scheme v3 not verified"; exit 1; }
+if [ -n "${SUR_CERT_SHA256:-}" ]; then
+  grep -qi "certificate SHA-256 digest: $SUR_CERT_SHA256" <<<"$VERIFY_OUT" \
+    || { echo "FAIL: signer cert SHA-256 != expected permanent cert"; exit 1; }
+  echo "Signer cert matches permanent keystore cert"
+fi
+SIGNED_APK="$(dirname "$APK")/app-release.apk"
+cp /tmp/sur-signed.apk "$SIGNED_APK"
+[ "$APK" != "$SIGNED_APK" ] && rm -f "$APK"
+APK="$SIGNED_APK"
+BADGING=$("$TOOLS/aapt" dump badging "$APK")
+echo "$BADGING" | sed -n '1,8p'
+grep -q "^package: name='app.marmaladeplayer.mobile'" <<<"$BADGING" || { echo "FAIL: wrong package"; exit 1; }
+grep -q "^sdkVersion:'26'" <<<"$BADGING" || { echo "FAIL: minSdk is not 26"; exit 1; }
+grep -q "^targetSdkVersion:'35'" <<<"$BADGING" || { echo "FAIL: targetSdk is not 35"; exit 1; }
+# No ABI splits: this APK must be universal. Native libs, if any ever appear,
+# must cover arm64-v8a; today there are none (pure Java/Kotlin + web assets).
+if grep -q "^native-code:" <<<"$BADGING"; then
+  grep -q "arm64-v8a" <<<"$BADGING" || { echo "FAIL: native-code without arm64-v8a"; exit 1; }
 fi
 ls -l "$APK"
-echo "VERIFY OK: $APK identity app.marmaladeplayer.mobile"
+echo "SIGNED installable APK (v1+v2+v3 verified): $APK identity app.marmaladeplayer.mobile"

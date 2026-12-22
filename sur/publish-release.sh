@@ -216,6 +216,21 @@ for entry in "${entries[@]}"; do
 done
 [ "${#ASSETS[@]}" -gt 0 ] || { echo "error: nothing to publish" >&2; exit 1; }
 
+
+# --- installability gates: never publish an uninstallable asset again ---
+for dest in "${ASSETS[@]}"; do
+  case "$(basename "$dest")" in
+    *-android-unsigned.apk|*-android.apk.zip)
+      echo "error: refusing to publish unsigned/zipped Android asset: $dest" >&2; exit 1;;
+    *-windows*.zip)
+      echo "error: refusing to publish zipped Windows asset (must be single .exe): $dest" >&2; exit 1;;
+    *-windows*.exe)
+      sz=$(stat -c%s "$dest" 2>/dev/null || stat -f%z "$dest")
+      [ "$sz" -gt 1000000 ] || { echo "error: Windows .exe too small ($sz bytes): $dest" >&2; exit 1; }
+      head -c2 "$dest" | grep -q '^MZ' || { echo "error: Windows asset is not a PE: $dest" >&2; exit 1; };;
+  esac
+done
+
 # --- checksums + notes --------------------------------------------------------
 (cd "$OUT_DIR" && sha256sum -- "${ASSETS[@]##*/}" > SHA256SUMS && sha256sum -c SHA256SUMS)
 
@@ -243,7 +258,7 @@ NOTES="$TMP/release-notes.md"
   if [ "$SIGNED_ANDROID" = "1" ]; then
     echo "- Android APK: **signed**."
   else
-    echo "- Android APK: **unsigned** — may refuse to install or upgrade until"
+    echo "- Android APK: **unsigned** — WILL NOT INSTALL; do not publish"
     echo "  signed with the app's permanent keystore."
   fi
   echo "- Windows/macOS/Linux/iOS assets: **unsigned** (no Authenticode, no"

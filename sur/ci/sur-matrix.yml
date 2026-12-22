@@ -1,12 +1,28 @@
 name: SUR containers
 # Staged under sur/ci/ because the GitHub App cannot push .github/workflows
-# (403). Parent/browser: copy to .github/workflows/sur-matrix.yml on
-# sur-containers to run. Web/main untouched; sur/** only.
+# (403). Parent/browser: copy verbatim to .github/workflows/sur-matrix.yml on
+# sur-containers. Web/main untouched; sur/** only.
+# Android is signed with the app's existing permanent keystore and CI fails
+# if it cannot sign (unsigned APKs do not install, fresh or upgrade).
+# Windows artifact is a single portable .exe with the factory bundle embedded.
 on:
   push:
     branches: [sur-containers]
     paths: ['sur/**', '.github/workflows/sur-matrix.yml']
   workflow_dispatch:
+    inputs:
+      version:
+        description: "Release version (accepted for SUR release dispatch compatibility)"
+        type: string
+        default: "0.1.0"
+      app_name:
+        description: "App display name (dispatch compatibility)"
+        type: string
+        default: "Marmaladeum"
+      signed_android:
+        description: "Android signing is mandatory; kept for dispatch compatibility"
+        type: boolean
+        default: true
 permissions:
   contents: read
 jobs:
@@ -22,6 +38,7 @@ jobs:
         with:
           name: sur-bundle
           path: sur/dist/sur-bundle.tar.gz
+          if-no-files-found: error
   android:
     needs: bundle
     runs-on: ubuntu-24.04
@@ -30,31 +47,27 @@ jobs:
         with: {fetch-depth: 0}
       - uses: actions/download-artifact@v4
         with: {name: sur-bundle, path: sur/dist}
-      # Same permanent keystore mechanism as android-apk.yml (encrypted
-      # keystore in repo + secrets), so the SUR APK upgrades the installed
-      # app.marmaladeplayer.mobile in place. Skipped cleanly if secrets are
-      # absent; build-apk.sh then leaves the artifact unsigned and says so.
-      - name: Decode permanent Marmaladeum keystore (if secrets present)
+      - name: Decode permanent Android keystore (required - unsigned APKs do not install)
         env:
-          MARMALADE_STORE_PASSWORD: ${{ secrets.MARMALADE_ANDROID_STORE_PASSWORD }}
+          SUR_STORE_PASSWORD: ${{ secrets.MARMALADE_ANDROID_STORE_PASSWORD }}
         run: |
-          if [ -n "$MARMALADE_STORE_PASSWORD" ] && [ -f .github/signing/marmaladeum-release.p12.enc.b64 ]; then
-            base64 --decode .github/signing/marmaladeum-release.p12.enc.b64 > "$RUNNER_TEMP/keystore.enc"
-            openssl enc -d -aes-256-cbc -pbkdf2 -iter 600000 -pass "pass:$MARMALADE_STORE_PASSWORD" -in "$RUNNER_TEMP/keystore.enc" -out "$RUNNER_TEMP/marmalade-release.jks"
-            echo "MARMALADE_KEYSTORE=$RUNNER_TEMP/marmalade-release.jks" >> "$GITHUB_ENV"
-            echo "keystore decoded"
-          else
-            echo "no keystore secrets; unsigned container"
-          fi
+          set -euo pipefail
+          test -n "$SUR_STORE_PASSWORD" || { echo "::error::secret MARMALADE_ANDROID_STORE_PASSWORD missing"; exit 1; }
+          test -f .github/signing/marmaladeum-release.p12.enc.b64 || { echo "::error::encrypted keystore .github/signing/marmaladeum-release.p12.enc.b64 not on this branch"; exit 1; }
+          base64 --decode .github/signing/marmaladeum-release.p12.enc.b64 | openssl enc -d -aes-256-cbc -pbkdf2 -iter 600000 -pass env:SUR_STORE_PASSWORD > "$RUNNER_TEMP/sur-release.p12"
+          test -s "$RUNNER_TEMP/sur-release.p12"
+          echo "SUR_KEYSTORE=$RUNNER_TEMP/sur-release.p12" >> "$GITHUB_ENV"
       - run: bash sur/android/build-apk.sh
         env:
-          MARMALADE_STORE_PASSWORD: ${{ secrets.MARMALADE_ANDROID_STORE_PASSWORD }}
-          MARMALADE_KEY_PASSWORD: ${{ secrets.MARMALADE_ANDROID_KEY_PASSWORD }}
-          MARMALADE_KEY_ALIAS: ${{ secrets.MARMALADE_ANDROID_KEY_ALIAS }}
+          SUR_STORE_PASSWORD: ${{ secrets.MARMALADE_ANDROID_STORE_PASSWORD }}
+          SUR_KEY_PASSWORD: ${{ secrets.MARMALADE_ANDROID_KEY_PASSWORD }}
+          SUR_KEY_ALIAS: ${{ secrets.MARMALADE_ANDROID_KEY_ALIAS }}
+          SUR_CERT_SHA256: ${{ vars.MARMALADE_ANDROID_CERT_SHA256 }}
       - uses: actions/upload-artifact@v4
         with:
           name: sur-android-apk
-          path: sur/android/app/build/outputs/apk/release/*.apk
+          path: sur/android/app/build/outputs/apk/release/app-release.apk
+          if-no-files-found: error
   desktop:
     needs: bundle
     strategy:
@@ -75,6 +88,8 @@ jobs:
         with:
           name: ${{ matrix.artifact }}
           path: sur/desktop/dist/*
+          if-no-files-found: error
+
   ios-unsigned:
     needs: bundle
     runs-on: macos-latest
@@ -87,3 +102,4 @@ jobs:
         with:
           name: sur-ios-unsigned
           path: sur/ios/build/*.ipa
+          if-no-files-found: error

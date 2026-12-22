@@ -29,7 +29,7 @@ Actions tab → **SUR release** → Run workflow (branch `sur-containers`):
 - `rebuild`: true dispatches a fresh SUR containers run, waits for it,
   and publishes that instead (ignores `run_id`).
 - Defaults are correct for this app: tag `sur-v0.1.0`,
-  app `Marmaladeum`, signed_android `false`,
+  app `Marmaladeum`, signed_android `true`,
   target `sur-containers`.
 
 First publish creates tag `sur-v0.1.0` at `sur-containers` and a
@@ -39,10 +39,13 @@ moves. Bump the `tag` input only for a deliberate new container version.
 
 ## Signing labels
 
-Platform binaries are **unsigned** (filename `-unsigned`, notes say so):
-no Authenticode, no Apple notarization, iOS IPA unsigned/not directly
-installable, Android unsigned unless this app's `signed_android` default
-is true (Pheme only). The universal bundle's SUR manifest is signed only
+Android APK is **signed** with the app's existing permanent keystore
+(v1+v2+v3, apksigner-verified in CI; CI fails rather than publish an
+unsigned APK, which Android refuses to install at all). Windows is a
+single portable `.exe` with the factory bundle embedded, **unsigned**
+(no Authenticode; SmartScreen may warn). macOS/Linux single-file
+portables are likewise unsigned; iOS IPA is unsigned/not directly
+installable. The universal bundle's SUR manifest is signed only
 if the signing secret was provisioned in the source run; containers
 verify the pinned key and refuse unsigned/wrongly signed updates.
 Verify downloads with `sha256sum -c SHA256SUMS`.

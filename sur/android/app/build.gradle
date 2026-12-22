@@ -12,7 +12,7 @@ android {
         minSdk 26
         targetSdk 35
         versionCode surVersionCode
-        versionName '1.0.0'
+        versionName (project.findProperty('surVersionName') ?: 'sur-v0.1.0').toString()
         buildConfigField 'String', 'BUNDLED_RELEASE_ID', '"' + bundledReleaseId + '"'
         buildConfigField 'int', 'BUNDLED_BUILD', bundledBuild
     }

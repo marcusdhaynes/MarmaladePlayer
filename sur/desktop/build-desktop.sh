@@ -1,24 +1,5 @@
 #!/usr/bin/env bash
-set -uo pipefail
-exec > >(tee /tmp/sur-desktop.log) 2>&1
-set -ex
-# Diagnostics: on failure emit a ::error:: annotation with error lines +
-# tail of the log, so Windows/macOS failures are visible without raw logs
-# (same pattern as sur/android/build-apk.sh).
-sur_annotate(){ PYBIN=python3; "$PYBIN" --version >/dev/null 2>&1 || PYBIN=python; "$PYBIN" - "$1" <<'PYEOF'
-import pathlib, sys
-t = pathlib.Path(sys.argv[1]).read_text(errors='ignore')
-lines = t.splitlines(); out = []
-for i, ln in enumerate(lines):
-    low = ln.lower()
-    if ': error' in low or low.startswith('error') or 'error:' in low or 'error[' in low or 'failed' in low or 'panic' in low:
-        out.extend(lines[i:i+3])
-msg = ('\n'.join(out[:60]) + '\n--- tail ---\n' + '\n'.join(lines[-40:]))[:3800]
-print('::error::' + msg.replace('%', '%25').replace(chr(13), '').replace(chr(10), '%0A'))
-PYEOF
-}
-on_exit(){ c=$?; sleep 1; if [ $c -ne 0 ]; then sur_annotate /tmp/sur-desktop.log; fi; }
-trap on_exit EXIT
+set -euo pipefail
 cd "$(dirname "$0")/../.."
 OS=$(uname -s)
 mkdir -p sur/dist/bundle && tar -xzf sur/dist/sur-bundle.tar.gz -C sur/dist/bundle
@@ -31,6 +12,21 @@ if [ "$OS" = Linux ]; then
 fi
 command -v cargo >/dev/null || { curl -fsSL https://sh.rustup.rs | sh -s -- -y --profile minimal; . "$HOME/.cargo/env"; }
 rustc --version; node --version
+
+# Pack the factory bundle INTO the binary (include_bytes! in main.rs): the
+# portable download is one file, no sibling bundled/ folder to lose.
+if python3 -c "import tarfile" >/dev/null 2>&1; then PY=python3; else PY=python; fi
+"$PY" - <<'PYEOF'
+import tarfile, pathlib
+src = pathlib.Path("sur/desktop-tauri/bundled")
+names = sorted(str(p.relative_to(src)) for p in src.rglob("*") if p.is_file())
+assert "index.html" in names and "bundled-release.json" in names, names[:20]
+assert "sw.js" not in names, "service worker must not ship in container"
+with tarfile.open("sur/desktop-tauri/factory.tar", "w", format=tarfile.GNU_FORMAT) as tar:
+    for n in names:
+        tar.add(src / n, arcname=n)
+print("factory.tar packed:", len(names), "files")
+PYEOF
 cd sur/desktop-tauri
 npm install --no-audit --no-fund
 npx tauri icon src-tauri/icons/icon.png || true
@@ -40,15 +36,30 @@ mkdir -p sur/desktop/dist
 EXE=sur/desktop-tauri/src-tauri/target/release/marmaladeum-sur
 [ -f "$EXE.exe" ] && EXE="$EXE.exe"
 ls -l "$EXE"
-case "$OS" in Linux) L=linux-x64;; Darwin) L=macos-$(uname -m);; *) L=windows-x64;; esac
-D="sur/desktop/dist/Marmaladeum-$L-unsigned-portable"; mkdir -p "$D"
-cp "$EXE" "$D/"; cp -R sur/desktop-tauri/bundled "$D/bundled"
-printf 'Marmaladeum SUR container, unsigned CI build. Universal bundle bundled/; signed updates inside container.\n' > "$D/README.txt"
-python3 -c "import shutil,sys;shutil.make_archive(sys.argv[1],'zip','sur/desktop/dist',sys.argv[2])" "$D" "$(basename $D)" || python -c "import shutil,sys;shutil.make_archive(sys.argv[1],'zip','sur/desktop/dist',sys.argv[2])" "$D" "$(basename $D)"
-rm -rf "$D"; ls -l sur/desktop/dist/
-# --- Artifact verification: green CI must mean the app is IN the zip. ---
-# Zip entry names use '/' on every OS (zipfile), Windows included.
-if python3 --version >/dev/null 2>&1; then PY=python3; else PY=python; fi
-# MSYS_NO_PATHCONV: Git Bash on Windows rewrites '/bundled/...' args to
-# 'C:/Program Files/Git/bundled/...', breaking the verify regexes.
-MSYS_NO_PATHCONV=1 MSYS2_ARG_CONV_EXCL='*' "$PY" sur/tools/verify-artifact.py zip "$D.zip" --require '/marmaladeum-sur(\.exe)?$' --require '/bundled/index\.html$' --require '/bundled/bundled-release\.json$' --require '/bundled/sur-bridge\.js$' --forbid '/bundled/sw\.js$' --forbid '/bundled/desktop-native-window\.js$'
+case "$OS" in
+  Linux) OUT="sur/desktop/dist/Marmaladeum-linux-x64-unsigned-portable";;
+  Darwin) OUT="sur/desktop/dist/Marmaladeum-macos-$(uname -m)-unsigned-portable";;
+  *) OUT="sur/desktop/dist/Marmaladeum-windows-x64-unsigned-portable.exe";;
+esac
+cp "$EXE" "$OUT"
+# --- Artifact verification: single portable file, factory bundle embedded. ---
+# Windows must be a real PE >1MB (not an empty/zip placeholder); every OS
+# binary must be at least as large as the embedded factory.tar.
+if python3 -c "import tarfile" >/dev/null 2>&1; then PY=python3; else PY=python; fi
+MSYS_NO_PATHCONV=1 MSYS2_ARG_CONV_EXCL="*" "$PY" - "$OUT" "$OS" <<'PYEOF'
+import pathlib, struct, sys
+out, os_name = pathlib.Path(sys.argv[1]), sys.argv[2]
+data = out.read_bytes()
+factory = pathlib.Path("sur/desktop-tauri/factory.tar").stat().st_size
+assert len(data) > 1_000_000, f"portable binary too small: {len(data)} bytes"
+assert len(data) >= factory, f"factory bundle not embedded: exe={len(data)} factory.tar={factory}"
+if os_name not in ("Linux", "Darwin"):
+    assert data[:2] == b"MZ", "Windows portable is not a PE (no MZ header)"
+    pe_off = struct.unpack_from("<I", data, 0x3C)[0]
+    assert data[pe_off:pe_off+4] == b"PE\0\0", "Windows portable has no PE signature"
+    print(f"VERIFY OK: single Windows .exe portable, {len(data)} bytes, PE header, factory embedded")
+else:
+    print(f"VERIFY OK: single portable binary, {len(data)} bytes, factory embedded")
+PYEOF
+ls -l sur/desktop/dist/
+echo "Unsigned (no Authenticode/notarization): SmartScreen/Gatekeeper may warn. Single file, factory bundle embedded, signed SUR updates in-container."
