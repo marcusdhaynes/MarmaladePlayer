@@ -275,7 +275,7 @@ public class MainActivity extends Activity {
     }
   }
 
-  void setImmersive(boolean on) {
+  public void setImmersive(boolean on) {
     WindowInsetsController c = getWindow().getInsetsController();
     if (c == null) return;
     if (on) {
