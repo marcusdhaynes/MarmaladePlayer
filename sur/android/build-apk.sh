@@ -2,7 +2,20 @@
 set -uo pipefail
 exec > >(tee /tmp/sur-android.log) 2>&1
 set -ex
-on_exit(){ c=$?; sleep 1; if [ $c -ne 0 ]; then python3 -c "import pathlib; t=pathlib.Path('/tmp/sur-android.log').read_text(errors='ignore'); i=t.find('* What went wrong:'); seg=t[i:i+1800] if i>=0 else t[-1800:]; print('::error::'+seg.replace('%','%25').replace(chr(13),'').replace(chr(10),'%0A'))"; fi; }
+sur_annotate(){ python3 - "$1" <<'PYEOF'
+import pathlib, sys
+t = pathlib.Path(sys.argv[1]).read_text(errors='ignore')
+lines = t.splitlines(); out = []
+for i, ln in enumerate(lines):
+    if ': error:' in ln or ln.startswith('error:'):
+        out.extend(lines[i:i+3])
+i = t.find('* What went wrong:')
+seg = t[i:i+900] if i >= 0 else t[-900:]
+msg = ('\n'.join(out[:60]) + '\n' + seg)[:3800]
+print('::error::' + msg.replace('%', '%25').replace(chr(13), '').replace(chr(10), '%0A'))
+PYEOF
+}
+on_exit(){ c=$?; sleep 1; if [ $c -ne 0 ]; then sur_annotate /tmp/sur-android.log; fi; }
 trap on_exit EXIT
 cd "$(dirname "$0")/../.."
 [ -n "${JAVA_HOME_17_X64:-}" ] && export JAVA_HOME="$JAVA_HOME_17_X64" && export PATH="$JAVA_HOME/bin:$PATH"
@@ -43,7 +56,7 @@ ls "$ANDROID_HOME/platforms" || true
 printf "sdk.dir=%s\n" "$ANDROID_HOME" > sur/android/local.properties
 RID=$(python3 -c "import json;print(json.load(open('sur/dist/bundle/bundled-release.json'))['releaseId'])")
 BLD=$(python3 -c "import json;print(json.load(open('sur/dist/bundle/bundled-release.json'))['buildNumber'])")
-gradle -p sur/android assembleRelease --no-daemon -PsurVersionCode="$(git rev-list --count HEAD)" -PbundledReleaseId="$RID" -PbundledBuild="$BLD" > /tmp/gradle.log 2>&1 || { cat /tmp/gradle.log; python3 -c "import pathlib; t=pathlib.Path('/tmp/gradle.log').read_text(errors='ignore'); i=t.find('* What went wrong:'); seg=t[i:i+1800] if i>=0 else t[-1800:]; print('::error::'+seg.replace('%','%25').replace(chr(13),'').replace(chr(10),'%0A'))"; exit 1; }
+gradle -p sur/android assembleRelease --no-daemon -PsurVersionCode="$(git rev-list --count HEAD)" -PbundledReleaseId="$RID" -PbundledBuild="$BLD" > /tmp/gradle.log 2>&1 || { cat /tmp/gradle.log; sur_annotate /tmp/gradle.log; exit 1; }
 cat /tmp/gradle.log
 ls -l sur/android/app/build/outputs/apk/release/
 # --- Artifact verification: green CI must mean the app is IN the APK. ---
