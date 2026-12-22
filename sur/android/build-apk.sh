@@ -9,11 +9,30 @@ cd "$(dirname "$0")/../.."
 java -version
 mkdir -p sur/dist/bundle && tar -xzf sur/dist/sur-bundle.tar.gz -C sur/dist/bundle
 mkdir -p sur/android/app/src/main/assets/www && cp -R sur/dist/bundle/interface/. sur/android/app/src/main/assets/www/
-export ANDROID_HOME="${ANDROID_HOME:-$HOME/Android/Sdk}" ANDROID_SDK_ROOT="${ANDROID_SDK_ROOT:-$ANDROID_HOME}"
-if [ ! -d "$ANDROID_HOME/platforms/android-35" ]; then
-  yes | "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" --licenses >/dev/null || true
-  "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" "platform-tools" "platforms;android-35" "build-tools;35.0.0"
+export ANDROID_HOME="${ANDROID_HOME:-$HOME/Android/Sdk}"
+# Self-provision the SDK (Pheme pattern): never depend on a workflow
+# setup-android step. If the runner SDK is missing sdkmanager or is not
+# writable, fall back to a private SDK under $HOME and download the
+# command-line tools ourselves.
+if [ ! -x "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" ] || [ ! -w "$ANDROID_HOME" ]; then
+  if [ ! -x "$HOME/Android/Sdk/cmdline-tools/latest/bin/sdkmanager" ]; then
+    echo "sdkmanager missing/unwritable under $ANDROID_HOME; self-provisioning SDK in $HOME/Android/Sdk"
+    mkdir -p "$HOME/Android/Sdk/cmdline-tools"
+    curl -fsSL -o /tmp/cmdline-tools.zip https://dl.google.com/android/repository/commandlinetools-linux-11076708_latest.zip
+    rm -rf /tmp/cmdline-tools-extract && mkdir -p /tmp/cmdline-tools-extract
+    unzip -q /tmp/cmdline-tools.zip -d /tmp/cmdline-tools-extract
+    rm -rf "$HOME/Android/Sdk/cmdline-tools/latest"
+    mv /tmp/cmdline-tools-extract/cmdline-tools "$HOME/Android/Sdk/cmdline-tools/latest"
+  fi
+  export ANDROID_HOME="$HOME/Android/Sdk"
 fi
+export ANDROID_SDK_ROOT="$ANDROID_HOME"
+if [ ! -d "$ANDROID_HOME/platforms/android-35" ] || [ ! -d "$ANDROID_HOME/build-tools/35.0.0" ]; then
+  yes | "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" --sdk_root="$ANDROID_HOME" --licenses >/dev/null || true
+  "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" --sdk_root="$ANDROID_HOME" "platform-tools" "platforms;android-35" "build-tools;35.0.0"
+fi
+test -x "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager"
+test -d "$ANDROID_HOME/platforms/android-35"
 if [ ! -x /tmp/gradle-8.9/bin/gradle ]; then
   curl -fsSL -o /tmp/gradle.zip https://services.gradle.org/distributions/gradle-8.9-bin.zip
   unzip -q /tmp/gradle.zip -d /tmp
