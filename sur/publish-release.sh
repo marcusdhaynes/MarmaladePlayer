@@ -122,13 +122,21 @@ if [ "$MODE" = "rebuild" ]; then
   done
   [ -n "$RUN_ID" ] || { echo "error: dispatched run never appeared" >&2; exit 1; }
   echo "waiting for run $RUN_ID"
-  gh run watch "$RUN_ID" --repo "$REPO" --exit-status --interval 20
+  # SUR-REPUBLISH-FIX: no --exit-status: optional macOS/iOS jobs may
+  # fail without blocking; required artifacts are gated below.
+  gh run watch "$RUN_ID" --repo "$REPO" --interval 20 || true
   MODE="run"
 fi
 if [ "$MODE" = "latest" ]; then
   RUN_ID="$(gh run list --repo "$REPO" --workflow "$WORKFLOW" --branch "$TARGET" \
     --status success --limit 1 --json databaseId --jq '.[0].databaseId // empty')"
-  [ -n "$RUN_ID" ] || { echo "error: no successful $WORKFLOW run on $TARGET" >&2; exit 1; }
+  if [ -z "$RUN_ID" ]; then
+    # SUR-REPUBLISH-FIX: optional macOS/iOS failure => no "successful" run;
+    # take latest completed run, required-artifact gate below decides.
+    RUN_ID="$(gh run list --repo "$REPO" --workflow "$WORKFLOW" --branch "$TARGET" \
+      --status completed --limit 1 --json databaseId --jq '.[0].databaseId // empty')"
+  fi
+  [ -n "$RUN_ID" ] || { echo "error: no completed $WORKFLOW run on $TARGET" >&2; exit 1; }
   echo "latest successful run: $RUN_ID"
   MODE="run"
 fi
@@ -216,6 +224,23 @@ for entry in "${entries[@]}"; do
 done
 [ "${#ASSETS[@]}" -gt 0 ] || { echo "error: nothing to publish" >&2; exit 1; }
 
+
+# --- required-assets gate (SUR-REPUBLISH-FIX): macOS/iOS are optional and
+# their absence/failure never blocks publish; signed Android APK, single
+# Windows .exe and the universal bundle are required. ---
+have_android=0; have_windows=0; have_bundle=0
+for dest in "${ASSETS[@]}"; do
+  case "$(basename "$dest")" in
+    *-android.apk) have_android=1 ;;
+    *-windows*.exe) have_windows=1 ;;
+    *-bundle.tar.gz|*-bundle.zip) have_bundle=1 ;;
+  esac
+done
+[ "$SIGNED_ANDROID" = "1" ] || { echo "error: signed_android required (unsigned APKs do not install)" >&2; exit 1; }
+[ "$have_android" = "1" ] || { echo "error: required signed Android APK asset missing; refusing to publish" >&2; exit 1; }
+[ "$have_windows" = "1" ] || { echo "error: required single Windows .exe asset missing; refusing to publish" >&2; exit 1; }
+[ "$have_bundle" = "1" ] || { echo "error: required universal bundle asset missing; refusing to publish" >&2; exit 1; }
+echo "required assets present (signed android + windows exe + bundle); macOS/iOS optional"
 
 # --- installability gates: never publish an uninstallable asset again ---
 for dest in "${ASSETS[@]}"; do
