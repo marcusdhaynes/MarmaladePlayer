@@ -1,5 +1,24 @@
 #!/usr/bin/env bash
-set -euo pipefail
+set -uo pipefail
+exec > >(tee /tmp/sur-desktop.log) 2>&1
+set -ex
+# Diagnostics: on failure emit a ::error:: annotation with error lines +
+# tail of the log, so Windows/macOS failures are visible without raw logs
+# (same pattern as sur/android/build-apk.sh).
+sur_annotate(){ PYBIN=python3; "$PYBIN" --version >/dev/null 2>&1 || PYBIN=python; "$PYBIN" - "$1" <<'PYEOF'
+import pathlib, sys
+t = pathlib.Path(sys.argv[1]).read_text(errors='ignore')
+lines = t.splitlines(); out = []
+for i, ln in enumerate(lines):
+    low = ln.lower()
+    if ': error' in low or low.startswith('error') or 'error:' in low or 'error[' in low or 'failed' in low or 'panic' in low:
+        out.extend(lines[i:i+3])
+msg = ('\n'.join(out[:60]) + '\n--- tail ---\n' + '\n'.join(lines[-40:]))[:3800]
+print('::error::' + msg.replace('%', '%25').replace(chr(13), '').replace(chr(10), '%0A'))
+PYEOF
+}
+on_exit(){ c=$?; sleep 1; if [ $c -ne 0 ]; then sur_annotate /tmp/sur-desktop.log; fi; }
+trap on_exit EXIT
 cd "$(dirname "$0")/../.."
 OS=$(uname -s)
 mkdir -p sur/dist/bundle && tar -xzf sur/dist/sur-bundle.tar.gz -C sur/dist/bundle

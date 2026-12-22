@@ -56,7 +56,24 @@ ls "$ANDROID_HOME/platforms" || true
 printf "sdk.dir=%s\n" "$ANDROID_HOME" > sur/android/local.properties
 RID=$(python3 -c "import json;print(json.load(open('sur/dist/bundle/bundled-release.json'))['releaseId'])")
 BLD=$(python3 -c "import json;print(json.load(open('sur/dist/bundle/bundled-release.json'))['buildNumber'])")
-gradle -p sur/android assembleRelease --no-daemon -PsurVersionCode="$(git rev-list --count HEAD)" -PbundledReleaseId="$RID" -PbundledBuild="$BLD" > /tmp/gradle.log 2>&1 || { cat /tmp/gradle.log; sur_annotate /tmp/gradle.log; exit 1; }
+# Retry transient dependency-resolution failures (Maven Central flakes:
+# "Could not resolve org.jetbrains.kotlin:kotlin-stdlib-jdk8:1.9.20" during
+# configuration). Real compile errors are NOT retried: they fail fast with
+# the : error: annotation below.
+GRADLE_OK=0
+for attempt in 1 2 3; do
+  if gradle -p sur/android assembleRelease --no-daemon -PsurVersionCode="$(git rev-list --count HEAD)" -PbundledReleaseId="$RID" -PbundledBuild="$BLD" > /tmp/gradle.log 2>&1; then
+    GRADLE_OK=1; break
+  fi
+  if [ "$attempt" -lt 3 ] && grep -Eq 'Could not resolve|Could not GET|Could not download|Could not HEAD|Read timed out|Connection reset|Connection timed out|502 Bad Gateway|503 Service|504 Gateway' /tmp/gradle.log; then
+    echo "gradle attempt $attempt hit a transient resolve/download failure; retrying in $((attempt*20))s"
+    grep -E 'Could not (resolve|GET|download|HEAD)' /tmp/gradle.log | head -5 || true
+    sleep $((attempt*20))
+    continue
+  fi
+  break
+done
+[ "$GRADLE_OK" = 1 ] || { cat /tmp/gradle.log; sur_annotate /tmp/gradle.log; exit 1; }
 cat /tmp/gradle.log
 ls -l sur/android/app/build/outputs/apk/release/
 # --- Artifact verification: green CI must mean the app is IN the APK. ---
