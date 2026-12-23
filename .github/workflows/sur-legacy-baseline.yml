@@ -1,0 +1,61 @@
+name: SUR exact legacy launch control
+# Diagnostic only: no Gradle, signing, user account, or publication.
+on:
+  push:
+    branches: [sur-marmalade-origin-guard]
+    paths: ['.github/workflows/sur-legacy-baseline.yml']
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  legacy-control:
+    if: github.ref == 'refs/heads/sur-marmalade-origin-guard'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    strategy:
+      fail-fast: false
+      matrix:
+        api: [34,36]
+    steps:
+      - name: Download exact legacy APK and verify digest
+        run: |
+          curl --fail --location --retry 2 -o "$RUNNER_TEMP/qa-legacy.apk" https://github.com/marcusdhaynes/MarmaladePlayer/releases/download/marmaladeum-android-9cf23482a9/Marmaladeum-Android-9cf23482a9.apk
+          echo "5c642670bf86b2609ed9c746d0e007d06526e0183d676eb806bcf3f7dad32b66  $RUNNER_TEMP/qa-legacy.apk" | sha256sum -c -
+      - name: Enable KVM
+        run: |
+          echo 'KERNEL=="kvm", GROUP="kvm", MODE="0666", OPTIONS+="static_node=kvm"' | sudo tee /etc/udev/rules.d/99-kvm4all.rules
+          sudo udevadm control --reload-rules
+          sudo udevadm trigger --name-match=kvm
+      - name: Exact legacy baseline without instrumentation
+        uses: reactivecircus/android-emulator-runner@v2
+        with:
+          api-level: ${{ matrix.api }}
+          target: google_apis
+          arch: x86_64
+          profile: pixel_2
+          emulator-options: -no-window -gpu swiftshader_indirect -noaudio -no-boot-anim -no-snapshot -memory 2048 -feature -Vulkan
+          disable-animations: true
+          script: |
+            bash -euo pipefail -c '
+              P=app.marmaladeplayer.mobile
+              diag(){ rc=$?; echo "legacy-control exit=$rc"; free -m || true; adb devices -l || true; timeout 10 adb logcat -d -t 400 || true; }
+              trap diag EXIT
+              adb wait-for-device
+              adb shell cmd connectivity airplane-mode enable
+              adb shell svc wifi disable
+              adb shell svc data disable
+              adb install --no-incremental "$RUNNER_TEMP/qa-legacy.apk"
+              legacy_dump=$(adb shell dumpsys package "$P")
+              if grep -q android.permission.POST_NOTIFICATIONS <<<"$legacy_dump"; then adb shell pm grant "$P" android.permission.POST_NOTIFICATIONS; fi
+              component=$(adb shell cmd package resolve-activity --brief -a android.intent.action.MAIN -c android.intent.category.LAUNCHER "$P" | tail -1 | tr -d "\r")
+              [[ "$component" == "$P/"* ]]
+              echo "Starting exact legacy activity $component (no instrumentation)"
+              timeout 45 adb shell am start -W -n "$component"
+              for i in $(seq 1 12); do
+                sleep 5
+                echo "control heartbeat $i"
+                test "$(adb get-state)" = device
+                test -n "$(adb shell pidof "$P")"
+              done
+              echo "PASS exact legacy activity survived offline for 60 seconds"
+            '
