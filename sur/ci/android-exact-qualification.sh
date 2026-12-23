@@ -61,17 +61,26 @@ run_case(){
   ! grep -Eq 'FAILURES!!!|INSTRUMENTATION_FAILED|shortMsg=|Process crashed' "$log"
 }
 orig="$(first_install)"; test -n "$orig"
-phase="platform-legacy-seed"
-echo "Beginning platform-only legacy seed"
-adb shell am force-stop "$P"
-timeout 180 adb shell am instrument -w -r "$LEGACY_TEST/com.somniel.sur.legacyqa.LegacySeedInstrumentation" | tee "$RUNNER_TEMP/qual-platform-legacy.txt"
-grep -q 'SUR_QA_LEGACY_SEEDED' "$RUNNER_TEMP/qual-platform-legacy.txt"
-grep -q 'INSTRUMENTATION_CODE: -1' "$RUNNER_TEMP/qual-platform-legacy.txt"
-! grep -Eq 'SUR_QA_LEGACY_FAILED|INSTRUMENTATION_FAILED|shortMsg=|Process crashed' "$RUNNER_TEMP/qual-platform-legacy.txt"
+run_platform_case(){
+  local marker="$1" expected="$2"
+  phase="platform-$marker"
+  echo "Beginning platform-only $marker"
+  adb shell am force-stop "$P"
+  timeout 180 adb shell am instrument -w -r -e phase "$marker" "$LEGACY_TEST/com.somniel.sur.legacyqa.LegacySeedInstrumentation" | tee "$RUNNER_TEMP/qual-platform-$marker.txt"
+  grep -Fq "$expected" "$RUNNER_TEMP/qual-platform-$marker.txt"
+  grep -q 'INSTRUMENTATION_CODE: -1' "$RUNNER_TEMP/qual-platform-$marker.txt"
+  ! grep -Eq 'SUR_QA_LEGACY_FAILED|INSTRUMENTATION_FAILED|shortMsg=|Process crashed' "$RUNNER_TEMP/qual-platform-$marker.txt"
+}
+run_platform_case seed 'SUR_QA_LEGACY_SEEDED'
+# Establish persisted data in a fresh legacy process before any upgrade.
+run_platform_case legacy-verify 'SUR_QA_STORAGE_VERIFIED legacy-verify'
 phase="upgrade"
-adb uninstall "$LEGACY_TEST"
 adb install --no-incremental -r "$SUR_QA_CANDIDATE"
 test "$orig" = "$(first_install)"
+# Reuse the same signed platform instrumentation across both app versions.
+grant android.permission.POST_NOTIFICATIONS
+run_platform_case candidate-verify 'SUR_QA_STORAGE_VERIFIED candidate-verify'
+adb uninstall "$LEGACY_TEST"
 adb install --no-incremental "$SUR_QA_TEST"
 grant android.permission.POST_NOTIFICATIONS
 grant android.permission.CAMERA
