@@ -1,8 +1,9 @@
 #!/usr/bin/env bash
 set -euo pipefail
-: "${SUR_QA_CANDIDATE:?}" "${SUR_QA_LEGACY:?}" "${SUR_QA_TEST:?}"
+: "${SUR_QA_CANDIDATE:?}" "${SUR_QA_LEGACY:?}" "${SUR_QA_TEST:?}" "${SUR_QA_LEGACY_TEST:?}"
 P=app.marmaladeplayer.mobile
 TEST="$P.test"
+LEGACY_TEST="$P.legacyqa"
 RUNNER="$TEST/androidx.test.runner.AndroidJUnitRunner"
 TOOLS=$(ls -d "$ANDROID_HOME"/build-tools/* | sort -V | tail -1)
 EXPECTED=39534dd8bb81dbc5e8cbd445250ab817b65751ea87bea418172a750e0461ef54
@@ -11,6 +12,7 @@ code(){ "$TOOLS/aapt" dump badging "$1" | sed -n "s/^package: name='$P' versionC
 test "$(cert "$SUR_QA_LEGACY")" = "$EXPECTED"
 test "$(cert "$SUR_QA_CANDIDATE")" = "$EXPECTED"
 test "$(cert "$SUR_QA_TEST")" = "$EXPECTED"
+test "$(cert "$SUR_QA_LEGACY_TEST")" = "$EXPECTED"
 test -n "$(code "$SUR_QA_LEGACY")" && test -n "$(code "$SUR_QA_CANDIDATE")"
 test "$(code "$SUR_QA_CANDIDATE")" -gt "$(code "$SUR_QA_LEGACY")"
 "$TOOLS/zipalign" -c -p 4 "$SUR_QA_CANDIDATE"
@@ -26,9 +28,10 @@ adb shell settings put global window_animation_scale 0
 adb shell settings put global transition_animation_scale 0
 adb shell settings put global animator_duration_scale 0
 adb uninstall "$TEST" >/dev/null 2>&1 || true
+adb uninstall "$LEGACY_TEST" >/dev/null 2>&1 || true
 adb uninstall "$P" >/dev/null 2>&1 || true
 adb install "$SUR_QA_LEGACY"
-adb install "$SUR_QA_TEST"
+adb install -t "$SUR_QA_LEGACY_TEST"
 first_install(){ adb shell dumpsys package "$P" | sed -n 's/^[ ]*firstInstallTime=//p' | head -1 | tr -d '\r'; }
 grant(){ adb shell pm grant "$P" "$1"; }
 # The legacy might not declare notifications. Grant only when declared.
@@ -43,9 +46,15 @@ run_case(){
   ! grep -Eq 'FAILURES!!!|INSTRUMENTATION_FAILED|shortMsg=|Process crashed' "$log"
 }
 orig="$(first_install)"; test -n "$orig"
-run_case 'ExactUpgradeQualification#seedExactLegacy'
+adb shell am force-stop "$P"
+timeout 180 adb shell am instrument -w -r "$LEGACY_TEST/com.somniel.sur.legacyqa.LegacySeedInstrumentation" | tee "$RUNNER_TEMP/qual-platform-legacy.txt"
+grep -q 'SUR_QA_LEGACY_SEEDED' "$RUNNER_TEMP/qual-platform-legacy.txt"
+grep -q 'INSTRUMENTATION_CODE: -1' "$RUNNER_TEMP/qual-platform-legacy.txt"
+! grep -Eq 'SUR_QA_LEGACY_FAILED|INSTRUMENTATION_FAILED|shortMsg=|Process crashed' "$RUNNER_TEMP/qual-platform-legacy.txt"
+adb uninstall "$LEGACY_TEST"
 adb install -r "$SUR_QA_CANDIDATE"
 test "$orig" = "$(first_install)"
+adb install "$SUR_QA_TEST"
 grant android.permission.POST_NOTIFICATIONS
 grant android.permission.CAMERA
 grant android.permission.RECORD_AUDIO

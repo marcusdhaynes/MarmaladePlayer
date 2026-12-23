@@ -21,8 +21,11 @@ jobs:
         with: {distribution: temurin, java-version: '17'}
       - name: Source and bridge checks
         run: node --test sur/tests/android-origin-guard.test.mjs
-      - name: Build factory bundle
-        run: bash sur/build-bundle.sh
+      - name: Rebuild pinned factory bundle from prior production candidate source
+        run: |
+          set -euo pipefail
+          git checkout --detach 7b400f52ca76002141e93690cf96b7984174cef3
+          GITHUB_RUN_NUMBER=1 bash sur/build-bundle.sh
       - name: Decode permanent signer without publishing
         env:
           SUR_STORE_PASSWORD: ${{ secrets.MARMALADE_ANDROID_STORE_PASSWORD }}
@@ -42,9 +45,11 @@ jobs:
           set -euo pipefail
           bash sur/android/build-apk.sh
           cp sur/android/app/build/outputs/apk/release/app-release.apk "$RUNNER_TEMP/qa-candidate.apk"
+          CANDIDATE_CODE="$((200000 + $(git rev-list --count HEAD)))"
+          git checkout --detach "$GITHUB_SHA"
           RID=$(python3 -c "import json;print(json.load(open('sur/dist/bundle/bundled-release.json'))['releaseId'])")
           BLD=$(python3 -c "import json;print(json.load(open('sur/dist/bundle/bundled-release.json'))['buildNumber'])")
-          /tmp/gradle-8.9/bin/gradle -p sur/android assembleReleaseAndroidTest --no-daemon -PsurVersionCode="$((200000 + $(git rev-list --count HEAD)))" -PbundledReleaseId="$RID" -PbundledBuild="$BLD"
+          /tmp/gradle-8.9/bin/gradle -p sur/android assembleReleaseAndroidTest --no-daemon -PsurVersionCode="$CANDIDATE_CODE" -PbundledReleaseId="$RID" -PbundledBuild="$BLD"
           TEST=$(find sur/android/app/build/outputs/apk/androidTest/release -name '*.apk' -type f | head -1)
           test -n "$TEST"
           TOOLS=$(ls -d "$ANDROID_HOME"/build-tools/* | sort -V | tail -1)
@@ -53,6 +58,17 @@ jobs:
           "$TOOLS/apksigner" verify "$RUNNER_TEMP/qa-test.apk"
           echo "SUR_QA_CANDIDATE=$RUNNER_TEMP/qa-candidate.apk" >> "$GITHUB_ENV"
           echo "SUR_QA_TEST=$RUNNER_TEMP/qa-test.apk" >> "$GITHUB_ENV"
+          # The legacy APK predates AndroidX WebKit and lacks its Kotlin
+          # transitive runtime; a platform-only instrumentation app is
+          # independent of both targets' Gradle classpath/deduplication.
+          printf "sdk.dir=%s\n" "$ANDROID_HOME" > sur/qa-legacy/local.properties
+          /tmp/gradle-8.9/bin/gradle -p sur/qa-legacy :app:assembleRelease --no-daemon
+          LEGACY_TEST=sur/qa-legacy/app/build/outputs/apk/release/app-release-unsigned.apk
+          test -s "$LEGACY_TEST"
+          "$TOOLS/zipalign" -f -p 4 "$LEGACY_TEST" "$RUNNER_TEMP/qa-legacy-test-aligned.apk"
+          "$TOOLS/apksigner" sign --ks "$SUR_KEYSTORE" --ks-key-alias "$SUR_KEY_ALIAS" --ks-pass "pass:$SUR_STORE_PASSWORD" --key-pass "pass:${SUR_KEY_PASSWORD:-$SUR_STORE_PASSWORD}" --out "$RUNNER_TEMP/qa-legacy-test.apk" "$RUNNER_TEMP/qa-legacy-test-aligned.apk"
+          "$TOOLS/apksigner" verify "$RUNNER_TEMP/qa-legacy-test.apk"
+          echo "SUR_QA_LEGACY_TEST=$RUNNER_TEMP/qa-legacy-test.apk" >> "$GITHUB_ENV"
       - name: Download and verify exact legacy release
         run: |
           set -euo pipefail
@@ -93,4 +109,4 @@ jobs:
           if-no-files-found: error
       - name: Remove private instrumentation APK and decoded key
         if: always()
-        run: rm -f "$RUNNER_TEMP/qa-release.p12" "$RUNNER_TEMP/qa-test.apk" "$RUNNER_TEMP/qa-test-aligned.apk"
+        run: rm -f "$RUNNER_TEMP/qa-release.p12" "$RUNNER_TEMP/qa-test.apk" "$RUNNER_TEMP/qa-test-aligned.apk" "$RUNNER_TEMP/qa-legacy-test.apk" "$RUNNER_TEMP/qa-legacy-test-aligned.apk"
