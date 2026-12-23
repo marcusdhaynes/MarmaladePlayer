@@ -42,14 +42,10 @@ adb shell settings put global animator_duration_scale 0
 adb uninstall "$TEST" >/dev/null 2>&1 || true
 adb uninstall "$LEGACY_TEST" >/dev/null 2>&1 || true
 adb uninstall "$P" >/dev/null 2>&1 || true
-phase="install-legacy"
-adb install --no-incremental "$SUR_QA_LEGACY"
-adb install --no-incremental -t "$SUR_QA_LEGACY_TEST"
+group="${1:-all}"
+echo "Qualification group: $group"
 first_install(){ adb shell dumpsys package "$P" | sed -n 's/^[ ]*firstInstallTime=//p' | head -1 | tr -d '\r'; }
 grant(){ adb shell pm grant "$P" "$1"; }
-# The legacy might not declare notifications. Grant only when declared.
-legacy_dump=$(adb shell dumpsys package "$P")
-if grep -q android.permission.POST_NOTIFICATIONS <<<"$legacy_dump"; then grant android.permission.POST_NOTIFICATIONS; fi
 run_case(){
   local case="$1"
   phase="$case"
@@ -60,7 +56,6 @@ run_case(){
   grep -Eq 'OK \([1-9][0-9]* tests?\)' "$log"
   ! grep -Eq 'FAILURES!!!|INSTRUMENTATION_FAILED|shortMsg=|Process crashed' "$log"
 }
-orig="$(first_install)"; test -n "$orig"
 run_platform_case(){
   local marker="$1" expected="$2"
   phase="platform-$marker"
@@ -71,6 +66,15 @@ run_platform_case(){
   grep -q 'INSTRUMENTATION_CODE: -1' "$RUNNER_TEMP/qual-platform-$marker.txt"
   ! grep -Eq 'SUR_QA_LEGACY_FAILED|INSTRUMENTATION_FAILED|shortMsg=|Process crashed' "$RUNNER_TEMP/qual-platform-$marker.txt"
 }
+
+upgrade_lane(){
+phase="install-legacy"
+adb install --no-incremental "$SUR_QA_LEGACY"
+adb install --no-incremental -t "$SUR_QA_LEGACY_TEST"
+# The legacy might not declare notifications. Grant only when declared.
+legacy_dump=$(adb shell dumpsys package "$P")
+if grep -q android.permission.POST_NOTIFICATIONS <<<"$legacy_dump"; then grant android.permission.POST_NOTIFICATIONS; fi
+  orig="$(first_install)"; test -n "$orig"
 run_platform_case seed 'SUR_QA_LEGACY_SEEDED'
 # Establish persisted data in a fresh legacy process before any upgrade.
 run_platform_case legacy-verify 'SUR_QA_STORAGE_VERIFIED legacy-verify'
@@ -87,20 +91,38 @@ grant android.permission.CAMERA
 grant android.permission.RECORD_AUDIO
 run_case 'ExactUpgradeQualification#verifyExactCandidateUpgrade'
 run_case 'ExactUpgradeQualification#verifiesNativePermissionAllowlist'
-run_case 'ExactUpgradeQualification#verifiesNativePictureInPictureAndDeepLink'
-run_case 'ContentUpdateQualification'
+  echo "PASS exact legacy persistence, signed upgrade, storage readback and permission allowlist"
+}
+fresh_install(){
+  phase="fresh-install"
+  adb uninstall "$TEST" >/dev/null 2>&1 || true
+  adb uninstall "$P" >/dev/null 2>&1 || true
+  adb install --no-incremental "$SUR_QA_CANDIDATE"
+  adb install --no-incremental "$SUR_QA_TEST"
+  grant android.permission.POST_NOTIFICATIONS
+  grant android.permission.CAMERA
+  grant android.permission.RECORD_AUDIO
+}
+pip_lane(){ fresh_install; run_case 'ExactUpgradeQualification#verifiesNativePictureInPicture'; }
+link_lane(){ fresh_install; run_case 'ExactUpgradeQualification#verifiesNativeDeepLink'; }
+content_lane(){ fresh_install; run_case 'ContentUpdateQualification'; }
+media_lane(){
+  fresh_install
+  run_case 'ExactUpgradeQualification#verifyFreshCandidateBoot'
 # Real SAF / WebView file selection from a tiny generated, harmless local movie.
 ffmpeg -loglevel error -y -f lavfi -i color=c=blue:s=160x90:d=1 -c:v libx264 -pix_fmt yuv420p "$RUNNER_TEMP/SUR-QA-local-movie.mp4"
 adb shell mkdir -p /sdcard/Download
 adb push "$RUNNER_TEMP/SUR-QA-local-movie.mp4" /sdcard/Download/SUR-QA-local-movie.mp4
 adb shell am broadcast -a android.intent.action.MEDIA_SCANNER_SCAN_FILE -d file:///sdcard/Download/SUR-QA-local-movie.mp4
 run_case 'ExactUpgradeQualification#permittedSyntheticMediaPicker'
-# Fresh candidate and offline boot too; the upgrade proof above remains recorded.
-phase="fresh-install"
-adb uninstall "$TEST"
-adb uninstall "$P"
-adb install --no-incremental "$SUR_QA_CANDIDATE"
-adb install --no-incremental "$SUR_QA_TEST"
-grant android.permission.POST_NOTIFICATIONS
-run_case 'ExactUpgradeQualification#verifyFreshCandidateBoot'
-echo "PASS exact signed legacy upgrade, storage retention, local synthetic file, PiP, deep link, permission gate, synthetic signed content/rollback and fresh offline boot"
+}
+case "$group" in
+  upgrade) upgrade_lane ;;
+  pip) pip_lane ;;
+  link) link_lane ;;
+  content) content_lane ;;
+  media) media_lane ;;
+  all) upgrade_lane; pip_lane; link_lane; content_lane; media_lane ;;
+  *) echo "Unknown qualification group: $group"; exit 2 ;;
+esac
+echo "PASS complete qualification group $group"

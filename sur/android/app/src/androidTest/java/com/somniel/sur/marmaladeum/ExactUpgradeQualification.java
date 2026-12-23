@@ -98,13 +98,16 @@ public class ExactUpgradeQualification {
     assertTrue(unknown.denied);assertFalse(unknown.allowed);
     assertTrue("Already OS-authorized camera and microphone should be granted",allowed.allowed);
   }
-  @Test public void verifiesNativePictureInPictureAndDeepLink() throws Exception {
+  @Test public void verifiesNativePictureInPicture() throws Exception {
     open();
     assertTrue(ctx.getPackageManager().hasSystemFeature(android.content.pm.PackageManager.FEATURE_PICTURE_IN_PICTURE));
     eval("window.SurNative.enterPip(16,9)");
     long until=SystemClock.elapsedRealtime()+8000;
     while(!activity.isInPictureInPictureMode()&&SystemClock.elapsedRealtime()<until)Thread.sleep(200);
     assertTrue("Native PiP must actually enter",activity.isInPictureInPictureMode());
+  }
+  @Test public void verifiesNativeDeepLink() throws Exception {
+    open();
     Intent deep=new Intent(Intent.ACTION_VIEW,android.net.Uri.parse("marmaladeplayer://join/QA234567"));
     deep.setPackage(ctx.getPackageName());deep.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
     inst.runOnMainSync(()->ctx.startActivity(deep));
