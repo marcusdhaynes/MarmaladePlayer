@@ -110,6 +110,8 @@ media_lane(){
   fresh_install
   run_case 'ExactUpgradeQualification#verifyFreshCandidateBoot'
 # Real SAF / WebView file selection from a tiny generated, harmless local movie.
+phase=synthetic-media-fixture
+command -v ffmpeg >/dev/null
 ffmpeg -loglevel error -y -f lavfi -i color=c=blue:s=160x90:d=1 -c:v libx264 -pix_fmt yuv420p "$RUNNER_TEMP/SUR-QA-local-movie.mp4"
 adb shell mkdir -p /sdcard/Download
 adb push "$RUNNER_TEMP/SUR-QA-local-movie.mp4" /sdcard/Download/SUR-QA-local-movie.mp4

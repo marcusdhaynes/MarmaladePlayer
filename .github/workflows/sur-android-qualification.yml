@@ -5,6 +5,11 @@ on:
     branches: [sur-marmalade-origin-guard]
     paths: ['sur/**', '.github/workflows/sur-android-qualification.yml']
   workflow_dispatch:
+    inputs:
+      full:
+        description: 'Run all mandatory lanes and retain a candidate only if every gate passes'
+        type: boolean
+        default: true
 permissions:
   contents: read
 jobs:
@@ -12,6 +17,8 @@ jobs:
     if: github.ref == 'refs/heads/sur-marmalade-origin-guard'
     runs-on: ubuntu-24.04
     timeout-minutes: 85
+    env:
+      FULL_QUALIFICATION: ${{ github.event_name == 'workflow_dispatch' && inputs.full }}
     steps:
       - uses: actions/checkout@v4
         with: {fetch-depth: 0}
@@ -31,6 +38,14 @@ jobs:
         run: |
           mkdir -p "$HOME/.gradle/init.d"
           cp sur/ci/maven-central.init.gradle "$HOME/.gradle/init.d/marmalade-qa-maven.init.gradle"
+      - name: Ensure official Ubuntu media fixture tooling
+        run: |
+          if ! command -v ffmpeg >/dev/null; then
+            sudo apt-get update
+            sudo apt-get install -y --no-install-recommends ffmpeg
+          fi
+          ffmpeg -version | head -1
+          ffmpeg -hide_banner -encoders 2>/dev/null | grep 'libx264 '
       - name: Rebuild pinned factory bundle from prior production candidate source
         run: |
           set -euo pipefail
@@ -116,8 +131,22 @@ jobs:
           sudo udevadm trigger --name-match=kvm
       - name: Pin exact candidate digest before device lanes
         run: sha256sum "$SUR_QA_CANDIDATE" | tee "$RUNNER_TEMP/qa-candidate.sha256"
+      - name: Android 14 bounded legacy qualification (AOSP, 4GiB guest)
+        id: api34_all
+        continue-on-error: true
+        uses: reactivecircus/android-emulator-runner@v2
+        with:
+          api-level: 34
+          target: default
+          arch: x86_64
+          profile: pixel_2
+          force-avd-creation: true
+          emulator-options: -no-window -gpu swiftshader_indirect -noaudio -no-boot-anim -no-snapshot -memory 4096 -feature -Vulkan
+          disable-animations: true
+          script: bash sur/ci/android-exact-qualification.sh ${{ env.FULL_QUALIFICATION == 'true' && 'all' || 'upgrade' }}
       - name: Android 16 exact upgrade and permissions
         id: api36_upgrade
+        if: env.FULL_QUALIFICATION == 'true'
         continue-on-error: true
         uses: reactivecircus/android-emulator-runner@v2
         with:
@@ -131,6 +160,7 @@ jobs:
           script: bash sur/ci/android-exact-qualification.sh upgrade
       - name: Android 16 native PiP
         id: api36_pip
+        if: env.FULL_QUALIFICATION == 'true'
         continue-on-error: true
         uses: reactivecircus/android-emulator-runner@v2
         with:
@@ -144,6 +174,7 @@ jobs:
           script: bash sur/ci/android-exact-qualification.sh pip
       - name: Android 16 native deep link
         id: api36_link
+        if: env.FULL_QUALIFICATION == 'true'
         continue-on-error: true
         uses: reactivecircus/android-emulator-runner@v2
         with:
@@ -157,6 +188,7 @@ jobs:
           script: bash sur/ci/android-exact-qualification.sh link
       - name: Android 16 signed content fixture
         id: api36_content
+        if: env.FULL_QUALIFICATION == 'true'
         continue-on-error: true
         uses: reactivecircus/android-emulator-runner@v2
         with:
@@ -181,21 +213,8 @@ jobs:
           emulator-options: -no-window -gpu swiftshader_indirect -noaudio -no-boot-anim -no-snapshot -memory 2048 -feature -Vulkan
           disable-animations: true
           script: bash sur/ci/android-exact-qualification.sh media
-      - name: Android 14 mandatory full qualification (AOSP control)
-        id: api34_all
-        continue-on-error: true
-        uses: reactivecircus/android-emulator-runner@v2
-        with:
-          api-level: 34
-          target: default
-          arch: x86_64
-          profile: pixel_2
-          force-avd-creation: true
-          emulator-options: -no-window -gpu swiftshader_indirect -noaudio -no-boot-anim -no-snapshot -memory 2048 -feature -Vulkan
-          disable-animations: true
-          script: bash sur/ci/android-exact-qualification.sh all
       - name: Mandatory qualification and identical candidate gate
-        if: always() && !cancelled()
+        if: always() && !cancelled() && env.FULL_QUALIFICATION == 'true'
         env:
           API36_UPGRADE: ${{ steps.api36_upgrade.outcome }}
           API36_PIP: ${{ steps.api36_pip.outcome }}
@@ -212,7 +231,18 @@ jobs:
           done
           test "$bad" = 0
           sha256sum -c "$RUNNER_TEMP/qa-candidate.sha256"
+      - name: Bounded diagnostic retry gate (not release qualification)
+        if: always() && !cancelled() && env.FULL_QUALIFICATION != 'true'
+        env:
+          API34_UPGRADE: ${{ steps.api34_all.outcome }}
+          API36_MEDIA: ${{ steps.api36_media.outcome }}
+        run: |
+          set -euo pipefail
+          echo "API34_UPGRADE=$API34_UPGRADE API36_MEDIA=$API36_MEDIA"
+          sha256sum -c "$RUNNER_TEMP/qa-candidate.sha256"
+          test "$API34_UPGRADE" = success && test "$API36_MEDIA" = success
       - uses: actions/upload-artifact@v4
+        if: env.FULL_QUALIFICATION == 'true'
         with:
           name: qualified-marmaladeum-android-candidate
           path: |
