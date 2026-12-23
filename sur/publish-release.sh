@@ -175,11 +175,14 @@ label_of() {
 }
 
 ext_of() { # preserve double extensions like .tar.gz
-  case "$1" in
+  # Directory names (including mktemp paths) may contain a period.
+  # Determine the extension from the basename only.
+  local name="${1##*/}"
+  case "$name" in
     *.tar.gz) printf '.tar.gz' ;;
     *.tar.xz) printf '.tar.xz' ;;
     *.tar.bz2) printf '.tar.bz2' ;;
-    *.*) printf '.%s' "${1##*.}" ;;
+    *.*) printf '.%s' "${name##*.}" ;;
     *) printf '' ;;
   esac
 }
