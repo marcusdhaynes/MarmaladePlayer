@@ -19,6 +19,18 @@ test "$(code "$SUR_QA_CANDIDATE")" -gt "$(code "$SUR_QA_LEGACY")"
 "$TOOLS/apksigner" verify --verbose "$SUR_QA_CANDIDATE" | tee "$RUNNER_TEMP/qa-signature.txt"
 grep -q 'Verified using v2 scheme .* true' "$RUNNER_TEMP/qa-signature.txt"
 grep -q 'Verified using v3 scheme .* true' "$RUNNER_TEMP/qa-signature.txt"
+phase="boot"
+diagnostics(){
+  rc=$?
+  if [ "$rc" -ne 0 ]; then
+    echo "::error::Qualification failed at phase=$phase exit=$rc"
+    free -m || true
+    adb devices -l || true
+    timeout 10 adb shell getprop sys.boot_completed || true
+    timeout 10 adb logcat -d -t 300 || true
+  fi
+}
+trap diagnostics EXIT
 adb wait-for-device
 # Only the disposable CI emulator is touched; no personal or existing device.
 adb shell cmd connectivity airplane-mode enable
@@ -30,8 +42,9 @@ adb shell settings put global animator_duration_scale 0
 adb uninstall "$TEST" >/dev/null 2>&1 || true
 adb uninstall "$LEGACY_TEST" >/dev/null 2>&1 || true
 adb uninstall "$P" >/dev/null 2>&1 || true
-adb install "$SUR_QA_LEGACY"
-adb install -t "$SUR_QA_LEGACY_TEST"
+phase="install-legacy"
+adb install --no-incremental "$SUR_QA_LEGACY"
+adb install --no-incremental -t "$SUR_QA_LEGACY_TEST"
 first_install(){ adb shell dumpsys package "$P" | sed -n 's/^[ ]*firstInstallTime=//p' | head -1 | tr -d '\r'; }
 grant(){ adb shell pm grant "$P" "$1"; }
 # The legacy might not declare notifications. Grant only when declared.
@@ -39,6 +52,8 @@ legacy_dump=$(adb shell dumpsys package "$P")
 if grep -q android.permission.POST_NOTIFICATIONS <<<"$legacy_dump"; then grant android.permission.POST_NOTIFICATIONS; fi
 run_case(){
   local case="$1"
+  phase="$case"
+  echo "Beginning $phase"
   local log="$RUNNER_TEMP/qual-${case##*.}.txt"
   adb shell am force-stop "$P"
   timeout 180 adb shell am instrument -w -r -e class "com.somniel.sur.marmaladeum.$case" "$RUNNER" | tee "$log"
@@ -46,15 +61,18 @@ run_case(){
   ! grep -Eq 'FAILURES!!!|INSTRUMENTATION_FAILED|shortMsg=|Process crashed' "$log"
 }
 orig="$(first_install)"; test -n "$orig"
+phase="platform-legacy-seed"
+echo "Beginning platform-only legacy seed"
 adb shell am force-stop "$P"
 timeout 180 adb shell am instrument -w -r "$LEGACY_TEST/com.somniel.sur.legacyqa.LegacySeedInstrumentation" | tee "$RUNNER_TEMP/qual-platform-legacy.txt"
 grep -q 'SUR_QA_LEGACY_SEEDED' "$RUNNER_TEMP/qual-platform-legacy.txt"
 grep -q 'INSTRUMENTATION_CODE: -1' "$RUNNER_TEMP/qual-platform-legacy.txt"
 ! grep -Eq 'SUR_QA_LEGACY_FAILED|INSTRUMENTATION_FAILED|shortMsg=|Process crashed' "$RUNNER_TEMP/qual-platform-legacy.txt"
+phase="upgrade"
 adb uninstall "$LEGACY_TEST"
-adb install -r "$SUR_QA_CANDIDATE"
+adb install --no-incremental -r "$SUR_QA_CANDIDATE"
 test "$orig" = "$(first_install)"
-adb install "$SUR_QA_TEST"
+adb install --no-incremental "$SUR_QA_TEST"
 grant android.permission.POST_NOTIFICATIONS
 grant android.permission.CAMERA
 grant android.permission.RECORD_AUDIO
@@ -69,10 +87,11 @@ adb push "$RUNNER_TEMP/SUR-QA-local-movie.mp4" /sdcard/Download/SUR-QA-local-mov
 adb shell am broadcast -a android.intent.action.MEDIA_SCANNER_SCAN_FILE -d file:///sdcard/Download/SUR-QA-local-movie.mp4
 run_case 'ExactUpgradeQualification#permittedSyntheticMediaPicker'
 # Fresh candidate and offline boot too; the upgrade proof above remains recorded.
+phase="fresh-install"
 adb uninstall "$TEST"
 adb uninstall "$P"
-adb install "$SUR_QA_CANDIDATE"
-adb install "$SUR_QA_TEST"
+adb install --no-incremental "$SUR_QA_CANDIDATE"
+adb install --no-incremental "$SUR_QA_TEST"
 grant android.permission.POST_NOTIFICATIONS
 run_case 'ExactUpgradeQualification#verifyFreshCandidateBoot'
 echo "PASS exact signed legacy upgrade, storage retention, local synthetic file, PiP, deep link, permission gate, synthetic signed content/rollback and fresh offline boot"
