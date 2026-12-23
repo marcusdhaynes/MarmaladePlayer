@@ -1,0 +1,28 @@
+// CI-only official Maven Central mirror routing.
+// https://docs.cloud.google.com/docs/buildpacks/java#mirror_repositories_in_gradle
+import org.gradle.api.artifacts.repositories.MavenArtifactRepository
+def endpoint = System.getenv('MARMALADE_QA_MAVEN_CENTRAL')
+def allowed = [
+  'https://repo.maven.apache.org/maven2/',
+  'https://maven-central.storage-download.googleapis.com/maven2/',
+  'https://maven-central-eu.storage-download.googleapis.com/maven2/'
+]
+if (endpoint && !allowed.contains(endpoint)) throw new GradleException('Unapproved Maven Central endpoint')
+if (endpoint) {
+  def redirectCentral = { repositories ->
+    repositories.withType(MavenArtifactRepository).configureEach { repo ->
+      def original = repo.url
+      if (original != null && original.scheme == 'https' &&
+          original.host in ['repo.maven.apache.org', 'repo1.maven.org'] &&
+          original.path.replaceAll('/+$', '') == '/maven2') repo.url = java.net.URI.create(endpoint)
+    }
+  }
+  gradle.beforeSettings { settings ->
+    redirectCentral(settings.pluginManagement.repositories)
+    redirectCentral(settings.dependencyResolutionManagement.repositories)
+  }
+  gradle.beforeProject { project ->
+    redirectCentral(project.buildscript.repositories)
+    redirectCentral(project.repositories)
+  }
+}

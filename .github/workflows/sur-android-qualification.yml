@@ -21,6 +21,16 @@ jobs:
         with: {distribution: temurin, java-version: '17'}
       - name: Source and bridge checks
         run: node --test sur/tests/android-origin-guard.test.mjs
+      - name: Restore Gradle public dependency cache
+        id: gradle-deps
+        uses: actions/cache/restore@v4
+        with:
+          path: ~/.gradle/caches/modules-2
+          key: marmalade-sur-qa-deps-v1-${{ runner.os }}-${{ hashFiles('sur/android/app/build.gradle','sur/android/build.gradle','sur/qa-legacy/app/build.gradle','sur/qa-legacy/settings.gradle') }}
+      - name: Route only Maven Central to official Google mirror during CI
+        run: |
+          mkdir -p "$HOME/.gradle/init.d"
+          cp sur/ci/maven-central.init.gradle "$HOME/.gradle/init.d/marmalade-qa-maven.init.gradle"
       - name: Rebuild pinned factory bundle from prior production candidate source
         run: |
           set -euo pipefail
@@ -41,15 +51,28 @@ jobs:
           SUR_KEY_PASSWORD: ${{ secrets.MARMALADE_ANDROID_KEY_PASSWORD }}
           SUR_KEY_ALIAS: ${{ secrets.MARMALADE_ANDROID_KEY_ALIAS }}
           SUR_CERT_SHA256: 39534dd8bb81dbc5e8cbd445250ab817b65751ea87bea418172a750e0461ef54
+          MARMALADE_QA_MAVEN_CENTRAL: https://maven-central.storage-download.googleapis.com/maven2/
         run: |
           set -euo pipefail
-          bash sur/android/build-apk.sh
+          retry_gradle_resolution(){
+            local attempt
+            for attempt in 1 2; do
+              if "$@" > "$RUNNER_TEMP/qa-gradle-resolve.log" 2>&1; then
+                cat "$RUNNER_TEMP/qa-gradle-resolve.log"; return 0
+              fi
+              cat "$RUNNER_TEMP/qa-gradle-resolve.log"
+              if [ "$attempt" = 2 ] || ! grep -Eiq 'Received status code (429|502|503|504)|Read timed out|Connection reset|Connect timed out' "$RUNNER_TEMP/qa-gradle-resolve.log"; then return 1; fi
+              export MARMALADE_QA_MAVEN_CENTRAL=https://maven-central-eu.storage-download.googleapis.com/maven2/
+              sleep 30
+            done
+          }
+          retry_gradle_resolution bash sur/android/build-apk.sh
           cp sur/android/app/build/outputs/apk/release/app-release.apk "$RUNNER_TEMP/qa-candidate.apk"
           CANDIDATE_CODE="$((200000 + $(git rev-list --count HEAD)))"
           git checkout --detach "$GITHUB_SHA"
           RID=$(python3 -c "import json;print(json.load(open('sur/dist/bundle/bundled-release.json'))['releaseId'])")
           BLD=$(python3 -c "import json;print(json.load(open('sur/dist/bundle/bundled-release.json'))['buildNumber'])")
-          /tmp/gradle-8.9/bin/gradle -p sur/android assembleReleaseAndroidTest --no-daemon -PsurVersionCode="$CANDIDATE_CODE" -PbundledReleaseId="$RID" -PbundledBuild="$BLD"
+          retry_gradle_resolution /tmp/gradle-8.9/bin/gradle -p sur/android assembleReleaseAndroidTest --no-daemon -PsurVersionCode="$CANDIDATE_CODE" -PbundledReleaseId="$RID" -PbundledBuild="$BLD"
           TEST=$(find sur/android/app/build/outputs/apk/androidTest/release -name '*.apk' -type f | head -1)
           test -n "$TEST"
           TOOLS=$(ls -d "$ANDROID_HOME"/build-tools/* | sort -V | tail -1)
@@ -62,13 +85,19 @@ jobs:
           # transitive runtime; a platform-only instrumentation app is
           # independent of both targets' Gradle classpath/deduplication.
           printf "sdk.dir=%s\n" "$ANDROID_HOME" > sur/qa-legacy/local.properties
-          /tmp/gradle-8.9/bin/gradle -p sur/qa-legacy :app:assembleRelease --no-daemon
+          retry_gradle_resolution /tmp/gradle-8.9/bin/gradle -p sur/qa-legacy :app:assembleRelease --no-daemon
           LEGACY_TEST=sur/qa-legacy/app/build/outputs/apk/release/app-release-unsigned.apk
           test -s "$LEGACY_TEST"
           "$TOOLS/zipalign" -f -p 4 "$LEGACY_TEST" "$RUNNER_TEMP/qa-legacy-test-aligned.apk"
           "$TOOLS/apksigner" sign --ks "$SUR_KEYSTORE" --ks-key-alias "$SUR_KEY_ALIAS" --ks-pass "pass:$SUR_STORE_PASSWORD" --key-pass "pass:${SUR_KEY_PASSWORD:-$SUR_STORE_PASSWORD}" --out "$RUNNER_TEMP/qa-legacy-test.apk" "$RUNNER_TEMP/qa-legacy-test-aligned.apk"
           "$TOOLS/apksigner" verify "$RUNNER_TEMP/qa-legacy-test.apk"
           echo "SUR_QA_LEGACY_TEST=$RUNNER_TEMP/qa-legacy-test.apk" >> "$GITHUB_ENV"
+      - name: Save public Gradle dependencies before device tests
+        if: steps.gradle-deps.outputs.cache-hit != 'true'
+        uses: actions/cache/save@v4
+        with:
+          path: ~/.gradle/caches/modules-2
+          key: ${{ steps.gradle-deps.outputs.cache-primary-key }}
       - name: Download and verify exact legacy release
         run: |
           set -euo pipefail
