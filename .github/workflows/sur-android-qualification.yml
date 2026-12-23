@@ -28,6 +28,28 @@ jobs:
         with: {distribution: temurin, java-version: '17'}
       - name: Source and bridge checks
         run: node --test sur/tests/android-origin-guard.test.mjs
+      - name: Read-only live SUR response budget observation
+        run: |
+          set +e
+          url=https://marcusdhaynes.github.io/MarmaladePlayer/sur/stable.json
+          first=$(curl --http1.1 --proto '=https' --location --max-redirs 2 --connect-timeout 8 --max-time 20 --max-filesize 262144 --compressed -sS -D "$RUNNER_TEMP/sur-head.txt" -o "$RUNNER_TEMP/sur-body.json" -w '%{http_code} %{size_request} %{size_header} %{size_download}' "$url")
+          echo "SUR_PUBLIC_INITIAL status/request-bytes/header-bytes/download-bytes: $first"
+          etag=$(tr -d '\r' < "$RUNNER_TEMP/sur-head.txt" | awk 'tolower($1)=="etag:" {sub(/^[^:]+:[[:space:]]*/, "");print}' | tail -1)
+          if [[ "$first" != 200\ * || -z "$etag" ]]; then
+            echo "SUR_PUBLIC_CONDITIONAL unavailable: no HTTP 200 ETag from existing feed"
+            exit 0
+          fi
+          next=$(curl --http1.1 --proto '=https' --location --max-redirs 2 --connect-timeout 8 --max-time 20 --max-filesize 262144 --compressed -sS -H "If-None-Match: $etag" -o /dev/null -w '%{http_code} %{size_request} %{size_header} %{size_download}' "$url")
+          echo "SUR_PUBLIC_CONDITIONAL status/request-bytes/header-bytes/download-bytes: $next"
+          read -r status request headers body <<< "$next"
+          if [[ "$status" == 304 && "$request" =~ ^[0-9]+$ && "$headers" =~ ^[0-9]+$ && "$body" =~ ^[0-9]+$ ]]; then
+            total=$((request + headers + body))
+            echo "SUR_PUBLIC_CONDITIONAL http1.1 application-layer bytes (excludes TLS/TCP): $total"
+            [[ "$total" -le 1200 ]] && echo "SUR_PUBLIC_CONDITIONAL <=1200 observed" || echo "SUR_PUBLIC_CONDITIONAL >1200 observed"
+          else
+            echo "SUR_PUBLIC_CONDITIONAL no verified 304 budget"
+          fi
+          exit 0
       - name: Restore Gradle public dependency cache
         id: gradle-deps
         uses: actions/cache/restore@v4

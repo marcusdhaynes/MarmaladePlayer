@@ -105,7 +105,7 @@ fresh_install(){
 }
 pip_lane(){ fresh_install; run_case 'ExactUpgradeQualification#verifiesNativePictureInPicture'; }
 link_lane(){ fresh_install; run_case 'ExactUpgradeQualification#verifiesNativeDeepLink'; }
-content_lane(){ fresh_install; run_case 'ContentUpdateQualification'; }
+content_lane(){ fresh_install; run_case 'ContentUpdateQualification'; run_case 'ExactUpgradeQualification#verifyUpdaterIdleGuard'; }
 media_lane(){
   fresh_install
   run_case 'ExactUpgradeQualification#verifyFreshCandidateBoot'

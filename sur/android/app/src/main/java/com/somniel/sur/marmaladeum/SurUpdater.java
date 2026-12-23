@@ -18,6 +18,7 @@ import java.security.*;
 import java.security.spec.X509EncodedKeySpec;
 import java.text.SimpleDateFormat;
 import java.util.*;
+import java.util.concurrent.atomic.AtomicBoolean;
 
 public final class SurUpdater {
   static final String MANIFEST_URL = "https://marcusdhaynes.github.io/MarmaladePlayer/sur/stable.json"; // parent: live-confirm
@@ -27,6 +28,10 @@ public final class SurUpdater {
   private final Context ctx; private final SharedPreferences p; private final File root;
   private final String manifestUrl; private final PublicKey signingKey; private final HttpSource http; private final DownloadPolicy policy;
   private static final Object ATTEMPT_LOCK=new Object();
+  private final Object lifecycleLock=new Object();
+  private volatile boolean eligible=true; private volatile long epoch;
+  private HttpURLConnection activeConnection;
+  private final AtomicBoolean workerRunning=new AtomicBoolean();
   private volatile String selectedId = ""; private volatile boolean selectedProvisional;
   interface HttpSource { HttpURLConnection open(String address) throws IOException; }
   interface DownloadPolicy { String blocked(long totalMissingBytes); }
@@ -53,6 +58,7 @@ public final class SurUpdater {
   }
   public SurUpdater(Context c) {
     this(c,"sur",MANIFEST_URL,productionKey(),address -> (HttpURLConnection)new URL(address).openConnection(),delta -> networkGate(c,delta));
+    eligible=false; // Activity must prove a visible, idle trusted page first.
   }
   // Package-private isolated qualification seam. No intent, preference or
   // JavaScript API changes the production URL, signer, or storage namespace.
@@ -92,12 +98,57 @@ public final class SurUpdater {
     selectedId=p.getString("current",""); selectedProvisional=false;
   }
 
-  public void checkAsync(){ new Thread(()->{ try{check();}catch(Exception e){fail();} },"sur").start(); }
+  public boolean isEligibleForCheck(){return eligible;}
+  public void setEligible(boolean allow) {
+    HttpURLConnection cancel=null;
+    synchronized(lifecycleLock){
+      if(eligible==allow)return;
+      eligible=allow;epoch++;
+      if(!allow)cancel=activeConnection;
+    }
+    if(cancel!=null){
+      final HttpURLConnection connection=cancel;
+      new Thread(()->{try{connection.disconnect();}catch(RuntimeException ignored){}},"sur-cancel").start();
+    }
+  }
+  private boolean allowed(long attempt){return eligible && epoch==attempt;}
+  private void requireEligible(long attempt) throws InterruptedIOException {
+    if(!allowed(attempt))throw new InterruptedIOException("SUR foreground idle window ended");
+  }
+  private HttpURLConnection open(String url,long attempt) throws IOException {
+    requireEligible(attempt);
+    HttpURLConnection c=http.open(url);
+    synchronized(lifecycleLock){
+      if(allowed(attempt)){activeConnection=c;return c;}
+    }
+    c.disconnect();throw new InterruptedIOException("SUR foreground idle window ended");
+  }
+  private void close(HttpURLConnection c){
+    synchronized(lifecycleLock){if(activeConnection==c)activeConnection=null;}
+    c.disconnect();
+  }
+  public void checkAsync(){
+    if(!eligible||!workerRunning.compareAndSet(false,true))return;
+    final long started=epoch;
+    new Thread(()->{
+      try{check();}catch(Exception e){if(allowed(started))fail();}
+      finally{workerRunning.set(false);
+        if(eligible && epoch!=started)checkAsync();
+      }
+    },"sur").start();
+  }
   void fail(){ int n=p.getInt("failures",0)+1;
     p.edit().putInt("failures",n).putLong("backoffUntil",
       System.currentTimeMillis()+Math.min(THROTTLE,60_000L<<(Math.min(n-1,10)))).apply(); }
 
   public synchronized String check() throws Exception {
+    long attempt=epoch;
+    if(!allowed(attempt))return "deferred-active";
+    try{return checkAllowed(attempt);}
+    catch(IOException e){if(!allowed(attempt))return "deferred-active";throw e;}
+  }
+  private String checkAllowed(long attempt) throws Exception {
+    requireEligible(attempt);
     if(p.contains("provisional")) return "pending-boot";
     long now=System.currentTimeMillis();
     synchronized(ATTEMPT_LOCK){
@@ -107,18 +158,20 @@ public final class SurUpdater {
       // and deferred releases; this lock also covers Activity recreation.
       if(!p.edit().putLong("lastCheck",now).commit()) return "throttle-write-failed";
     }
-    HttpURLConnection c=http.open(manifestUrl);
+    HttpURLConnection c=open(manifestUrl,attempt);
     byte[] raw; String responseEtag;
     try {
       c.setConnectTimeout(10000); c.setReadTimeout(15000);
       String etag=p.getString("etag",null); if(etag!=null) c.setRequestProperty("If-None-Match",etag);
       // deliberately NO Accept-Encoding header
+      requireEligible(attempt);
       int status=c.getResponseCode();
       if(status==304){ p.edit().putInt("failures",0).apply(); return "304"; }
       if(status!=200){ fail(); return "http"; }
       responseEtag=c.getHeaderField("ETag");
       try(InputStream in=c.getInputStream()){ raw=readAll(in,256*1024); }
-    } finally {c.disconnect();}
+    } finally {close(c);}
+    requireEligible(attempt);
     JSONObject m=new JSONObject(new String(raw,StandardCharsets.UTF_8));
     if(!verify(m,signingKey) || !valid(m)){ fail(); return "untrusted"; }
     String gate=gates(m,now); if(gate!=null) return "gated:"+gate;
@@ -126,7 +179,7 @@ public final class SurUpdater {
     if(id.equals(p.getString("current",""))){ store(responseEtag,now); return "current"; }
     if(p.getStringSet("quarantine",Collections.emptySet()).contains(id)) return "quarantined";
     JSONArray files=m.getJSONArray("files"); long delta=0; List<JSONObject> missing=new ArrayList<>();
-    for(int i=0;i<files.length();i++){ JSONObject f=files.getJSONObject(i);
+    for(int i=0;i<files.length();i++){ requireEligible(attempt); JSONObject f=files.getJSONObject(i);
       File object=new File(new File(root,"objects"),f.getString("sha256"));
       if(!object.isFile() || object.length()!=f.getLong("sizeBytes") || !sha256File(object).equals(f.getString("sha256"))){
         missing.add(f);delta+=f.getLong("sizeBytes");
@@ -137,21 +190,24 @@ public final class SurUpdater {
     // Recheck before each object and each chunk; an unplug/metered transition
     // stops this transfer, and only complete verified objects survive.
     for(JSONObject f:missing){
+      requireEligible(attempt);
       blocked=policy.blocked(delta); if(blocked!=null)return blocked;
-      HttpURLConnection b=http.open(m.getString("blobBaseUrl")+f.getString("sha256"));
+      HttpURLConnection b=open(m.getString("blobBaseUrl")+f.getString("sha256"),attempt);
       File object=new File(new File(root,"objects"),f.getString("sha256"));
       File temp=new File(object.getParentFile(),object.getName()+".partial");
       boolean completed=false;
       try {
         b.setConnectTimeout(10000); b.setReadTimeout(30000);
+        requireEligible(attempt);
         if(b.getResponseCode()!=200){ fail(); return "blob-http"; }
         long size=f.getLong("sizeBytes"), count=0;
         MessageDigest digest=MessageDigest.getInstance("SHA-256");
         try(InputStream in=b.getInputStream();OutputStream out=new FileOutputStream(temp)){
           byte[] buffer=new byte[64*1024];
           while(true){
+            requireEligible(attempt);
             blocked=policy.blocked(delta); if(blocked!=null)return blocked;
-            int n=in.read(buffer); if(n<0)break; if(n==0)continue;
+            int n=in.read(buffer); requireEligible(attempt); if(n<0)break; if(n==0)continue;
             count+=n;if(count>size){fail();return "corrupt";}
             out.write(buffer,0,n);digest.update(buffer,0,n);
           }
@@ -161,15 +217,17 @@ public final class SurUpdater {
         if(count!=size || !hex.toString().equals(f.getString("sha256"))){fail();return "corrupt";}
         Files.move(temp.toPath(),object.toPath(),StandardCopyOption.REPLACE_EXISTING,StandardCopyOption.ATOMIC_MOVE);
         completed=true;
-      } finally {b.disconnect();if(!completed)Files.deleteIfExists(temp.toPath());}
+      } finally {close(b);if(!completed)Files.deleteIfExists(temp.toPath());}
     }
+    requireEligible(attempt);
     File slot=slot(id); slot.mkdirs();
-    for(int i=0;i<files.length();i++){ JSONObject f=files.getJSONObject(i);
+    for(int i=0;i<files.length();i++){ requireEligible(attempt); JSONObject f=files.getJSONObject(i);
       File dst=new File(slot,f.getString("path"));
       if(!dst.getCanonicalPath().startsWith(slot.getCanonicalPath()+File.separator)){ fail(); return "escape"; }
       dst.getParentFile().mkdirs();
       Files.copy(new File(new File(root,"objects"),f.getString("sha256")).toPath(),dst.toPath(),
         StandardCopyOption.REPLACE_EXISTING); }
+    requireEligible(attempt);
     Files.write(new File(slot,".complete").toPath(),new byte[0]); // complete LAST
     p.edit().putString("provisional",id).putInt("pendingBuild",m.getInt("buildNumber"))
       .putLong("healthTimeoutMs",m.getJSONObject("health").getLong("timeoutMs"))

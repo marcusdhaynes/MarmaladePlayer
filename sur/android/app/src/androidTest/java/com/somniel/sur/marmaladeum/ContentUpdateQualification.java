@@ -160,4 +160,33 @@ public class ContentUpdateQualification {
     File obj=new File(new File(ctx.getFilesDir(),n),"objects");assertEquals(0,obj.listFiles().length);
     assertEquals("throttled",u.check());
   }
+  @Test public void hiddenOrMediaBusyUpdaterDoesNotStartNetworkAndCancelsInFlightObject() throws Exception {
+    Context ctx=InstrumentationRegistry.getInstrumentation().getTargetContext();
+    KeyPair key=fixtureKey();String n="sur-qualification-"+UUID.randomUUID();
+    byte[] body=new byte[3<<20];release(key,"busy-fixture",BuildConfig.BUNDLED_BUILD+1,body,false,false);
+    final int[] calls={0};final SurUpdater[] live={null};
+    SurUpdater.HttpSource busy=address->{
+      calls[0]++;
+      if(MANIFEST.equals(address))return source.open(address);
+      try{return new Fixture(address,responses.get(address)){
+        @Override public InputStream getInputStream(){
+          final InputStream original=super.getInputStream();
+          return new FilterInputStream(original){
+            @Override public int read(byte[] b,int off,int len)throws IOException {
+              int result=super.read(b,off,len);
+              live[0].setEligible(false); // deterministic simulated foreground/media transition
+              return result;
+            }
+          };
+        }
+      };}catch(Exception e){throw new IOException(e);}
+    };
+    SurUpdater u=new SurUpdater(ctx,n,MANIFEST,key.getPublic(),busy);live[0]=u;u.onBoot();
+    u.setEligible(false);assertEquals("deferred-active",u.check());assertEquals(0,calls[0]);
+    assertFalse(ctx.getSharedPreferences(n,0).contains("lastCheck"));
+    u.setEligible(true);assertEquals("deferred-active",u.check());assertEquals(2,calls[0]);
+    assertFalse(ctx.getSharedPreferences(n,0).contains("provisional"));assertNull(u.activeSlot());
+    File obj=new File(new File(ctx.getFilesDir(),n),"objects");assertEquals(0,obj.listFiles().length);
+    u.setEligible(true);assertEquals("throttled",u.check());assertEquals(2,calls[0]);
+  }
 }

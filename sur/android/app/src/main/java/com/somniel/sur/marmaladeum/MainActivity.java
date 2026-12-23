@@ -49,7 +49,7 @@ public class MainActivity extends Activity {
   private int pendingPermissionCode, nextPermissionCode = 1200;
   private int pickerCode, nextPickerCode = 2200;
   private boolean pickerFolder;
-  private String pendingRoom = ""; private boolean pageReady, playing;
+  private String pendingRoom = ""; private boolean pageReady, playing, foreground, pageIdle, pendingHealthRollback;
   private int videoW = 16, videoH = 9;
   private View customView; private WebChromeClient.CustomViewCallback customCallback;
   private WindowManager floatingManager; private FrameLayout floatingFrame;
@@ -172,7 +172,7 @@ public class MainActivity extends Activity {
         return true;
       }
       @Override public void onPageStarted(WebView v, String u, android.graphics.Bitmap icon) {
-        pageReady = false;
+        pageReady = false; pageIdle = false; refreshUpdateGate();
         denyPendingPermission();
         cancelPicker();
         if (!trustedOrigin(Uri.parse(u))) v.stopLoading();
@@ -210,6 +210,7 @@ public class MainActivity extends Activity {
               + pendingRoom + "')");
           pendingRoom = "";
         }
+        js("window.__surReportUpdateIdle&&window.__surReportUpdateIdle()");
         if (sur.provisional()) scheduleHealth();
       }
     });
@@ -218,7 +219,6 @@ public class MainActivity extends Activity {
         == Configuration.UI_MODE_TYPE_TELEVISION;
     web.loadUrl(APP_ORIGIN + "/index.html"
         + (room.isEmpty() ? (tv ? "?sur-tv=1" : "") : "?room=" + room));
-    sur.checkAsync();
   }
 
   static String roomFromIntent(Intent intent) {
@@ -235,9 +235,11 @@ public class MainActivity extends Activity {
     super.onNewIntent(intent); setIntent(intent); restoreFloating();
     String room = roomFromIntent(intent);
     if (room.isEmpty()) return;
+    pageIdle=false;refreshUpdateGate();
     if (pageReady)
       js("window.__surRouteDeepLink&&window.__surRouteDeepLink('marmaladeplayer://join/" + room + "')");
     else pendingRoom = room;
+    js("window.__surReportUpdateIdle&&window.__surReportUpdateIdle()");
   }
 
   private Rational pipAspect() {
@@ -267,6 +269,7 @@ public class MainActivity extends Activity {
   }
   @Override public void onPictureInPictureModeChanged(boolean inPip, Configuration cfg) {
     super.onPictureInPictureModeChanged(inPip, cfg);
+    refreshUpdateGate();
     js("window.dispatchEvent(new CustomEvent('marmalade:native-pip',{detail:{active:" + inPip + "}}))");
     if (inPip) { try { setPictureInPictureParams(pipParams()); } catch (Exception ignored) {} }
   }
@@ -372,6 +375,7 @@ public class MainActivity extends Activity {
               case "enterFullscreen": bridge.enterFullscreen(); break;
               case "exitFullscreen": bridge.exitFullscreen(); break;
               case "reportPlayback": bridge.reportPlayback(a.getString(1)); break;
+              case "reportUpdateIdle": pageIdle=a.getBoolean(1);refreshUpdateGate();break;
               default: break;
             }
           } catch (Exception ignored) {}
@@ -383,7 +387,15 @@ public class MainActivity extends Activity {
         + "const b={};for(const n of ['enterPip','enterFloating','returnToApp','shareInvite',"
         + "'setOrientation','enterFullscreen','exitFullscreen','reportPlayback'])"
         + "b[n]=(...a)=>t.postMessage(JSON.stringify([n,...a]));"
-        + "Object.defineProperty(window,'SurNative',{value:Object.freeze(b),configurable:false});})()",
+        + "Object.defineProperty(window,'SurNative',{value:Object.freeze(b),configurable:false});"
+        + "if(typeof document==='undefined')return;"
+        + "const report=()=>{try{const idle=document.visibilityState==='visible'&&!new URL(location.href).searchParams.get('room')"
+        + "&&![...document.querySelectorAll('video,audio')].some(v=>!v.paused&&!v.ended);"
+        + "t.postMessage(JSON.stringify(['reportUpdateIdle',idle]));}catch(_){}};"
+        + "Object.defineProperty(window,'__surReportUpdateIdle',{value:report});"
+        + "for(const event of ['DOMContentLoaded','visibilitychange','play','playing','pause','ended','emptied'])"
+        + "document.addEventListener(event,report,true);"
+        + "window.addEventListener('popstate',report);window.addEventListener('hashchange',report);report();})()",
         onlyApp);
   }
   private class Bridge {
@@ -417,6 +429,7 @@ public class MainActivity extends Activity {
       try {
         JSONObject o = new JSONObject(json);
         playing = o.optBoolean("playing");
+        refreshUpdateGate();
         if (o.optInt("width") > 0) { videoW = o.optInt("width"); videoH = Math.max(1, o.optInt("height")); }
         long positionMs = (long) (o.optDouble("position") * 1000);
         long durationMs = (long) (o.optDouble("duration") * 1000);
@@ -492,16 +505,36 @@ public class MainActivity extends Activity {
     h.postDelayed(() -> web.evaluateJavascript(
         "(document.readyState==='complete'&&location.origin==='https://localhost'&&!!document.getElementById('player')&&typeof window.__surRouteDeepLink==='function'&&!!window.MarmaladeNativePictureInPicture)",
         ok -> {
-          if ("true".equals(ok)) sur.healthOk();
-          else {
+          if ("true".equals(ok)) {pendingHealthRollback=false;sur.healthOk();}
+          else if (updateIdle()) {
             js("window.__surSavePlaybackState&&window.__surSavePlaybackState()");
-            sur.rollback();
-            h.postDelayed(() -> web.reload(), 150);
-          }
+            h.postDelayed(() -> {
+              if(updateIdle()){sur.rollback();web.reload();}
+              else pendingHealthRollback=true;
+            },150);
+          } else pendingHealthRollback=true;
         }), Math.min(sur.healthTimeoutMs(), 8000));
   }
-  @Override protected void onResume() { super.onResume(); if (sur != null) sur.checkAsync(); }
+  private boolean updateIdle() {
+    return foreground && pageReady && pageIdle && !playing && floatingFrame==null
+        && !isInPictureInPictureMode() && trustedPage();
+  }
+  private void refreshUpdateGate(){
+    if(sur==null)return;
+    boolean before=sur.isEligibleForCheck(), now=updateIdle();
+    sur.setEligible(now);
+    if(now && !before){
+      if(pendingHealthRollback){pendingHealthRollback=false;scheduleHealth();}
+      else sur.checkAsync();
+    }
+  }
+  @Override protected void onResume() {
+    super.onResume();foreground=true;pageIdle=false;refreshUpdateGate();
+    js("window.__surReportUpdateIdle&&window.__surReportUpdateIdle()");
+  }
+  @Override protected void onPause() {foreground=false;refreshUpdateGate();super.onPause();}
   @Override protected void onDestroy() {
+    foreground=false;refreshUpdateGate();
     denyPendingPermission();
     cancelPicker();
     try { unregisterReceiver(mediaReceiver); } catch (Exception ignored) {}

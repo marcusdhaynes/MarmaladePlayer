@@ -166,4 +166,27 @@ public class ExactUpgradeQualification {
     assertTrue("Synthetic movie must be visible and selected in system picker",selected);
     waitJs("window.__surQaMedia === true","true",15000);
   }
+  boolean updaterEligible() throws Exception {
+    java.lang.reflect.Field field=activity.getClass().getDeclaredField("sur");field.setAccessible(true);
+    return ((SurUpdater)field.get(activity)).isEligibleForCheck();
+  }
+  void waitEligibility(boolean expected) throws Exception {
+    long until=SystemClock.elapsedRealtime()+8000;
+    while(updaterEligible()!=expected && SystemClock.elapsedRealtime()<until)SystemClock.sleep(200);
+    assertEquals("Native idle eligibility",expected,updaterEligible());
+  }
+  @Test public void verifyUpdaterIdleGuard() throws Exception {
+    open();
+    eval("window.__surReportUpdateIdle()");
+    waitEligibility(true);
+    // Synthetic media state on the actual trusted WebView; native authored
+    // capture listener, rather than test-only native permission or HTTP override.
+    eval("(()=>{const v=document.createElement('video');v.id='surQaMediaBusy';"
+        +"Object.defineProperty(v,'paused',{get:()=>false});document.body.append(v);v.dispatchEvent(new Event('play'));})()");
+    waitEligibility(false);
+    eval("(()=>{document.getElementById('surQaMediaBusy').remove();window.__surReportUpdateIdle();})()");
+    waitEligibility(true);
+    UiDevice d=UiDevice.getInstance(inst);d.pressHome();
+    waitEligibility(false);
+  }
 }
