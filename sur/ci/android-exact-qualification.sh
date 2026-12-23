@@ -1,0 +1,69 @@
+#!/usr/bin/env bash
+set -euo pipefail
+: "${SUR_QA_CANDIDATE:?}" "${SUR_QA_LEGACY:?}" "${SUR_QA_TEST:?}"
+P=app.marmaladeplayer.mobile
+TEST="$P.test"
+RUNNER="$TEST/androidx.test.runner.AndroidJUnitRunner"
+TOOLS=$(ls -d "$ANDROID_HOME"/build-tools/* | sort -V | tail -1)
+EXPECTED=39534dd8bb81dbc5e8cbd445250ab817b65751ea87bea418172a750e0461ef54
+cert(){ "$TOOLS/apksigner" verify --print-certs "$1" | sed -n 's/.*certificate SHA-256 digest: //p' | head -1; }
+code(){ "$TOOLS/aapt" dump badging "$1" | sed -n "s/^package: name='$P' versionCode='\([0-9]*\)'.*/\1/p" | head -1; }
+test "$(cert "$SUR_QA_LEGACY")" = "$EXPECTED"
+test "$(cert "$SUR_QA_CANDIDATE")" = "$EXPECTED"
+test "$(cert "$SUR_QA_TEST")" = "$EXPECTED"
+test -n "$(code "$SUR_QA_LEGACY")" && test -n "$(code "$SUR_QA_CANDIDATE")"
+test "$(code "$SUR_QA_CANDIDATE")" -gt "$(code "$SUR_QA_LEGACY")"
+"$TOOLS/zipalign" -c -p 4 "$SUR_QA_CANDIDATE"
+"$TOOLS/apksigner" verify --verbose "$SUR_QA_CANDIDATE" | tee "$RUNNER_TEMP/qa-signature.txt"
+grep -q 'Verified using v2 scheme .* true' "$RUNNER_TEMP/qa-signature.txt"
+grep -q 'Verified using v3 scheme .* true' "$RUNNER_TEMP/qa-signature.txt"
+adb wait-for-device
+# Only the disposable CI emulator is touched; no personal or existing device.
+adb shell cmd connectivity airplane-mode enable
+adb shell svc wifi disable
+adb shell svc data disable
+adb shell settings put global window_animation_scale 0
+adb shell settings put global transition_animation_scale 0
+adb shell settings put global animator_duration_scale 0
+adb uninstall "$TEST" >/dev/null 2>&1 || true
+adb uninstall "$P" >/dev/null 2>&1 || true
+adb install "$SUR_QA_LEGACY"
+adb install "$SUR_QA_TEST"
+first_install(){ adb shell dumpsys package "$P" | sed -n 's/^[ ]*firstInstallTime=//p' | head -1 | tr -d '\r'; }
+grant(){ adb shell pm grant "$P" "$1"; }
+# The legacy might not declare notifications. Grant only when declared.
+legacy_dump=$(adb shell dumpsys package "$P")
+if grep -q android.permission.POST_NOTIFICATIONS <<<"$legacy_dump"; then grant android.permission.POST_NOTIFICATIONS; fi
+run_case(){
+  local case="$1"
+  local log="$RUNNER_TEMP/qual-${case##*.}.txt"
+  adb shell am force-stop "$P"
+  timeout 180 adb shell am instrument -w -r -e class "com.somniel.sur.marmaladeum.$case" "$RUNNER" | tee "$log"
+  grep -Eq 'OK \([1-9][0-9]* tests?\)' "$log"
+  ! grep -Eq 'FAILURES!!!|INSTRUMENTATION_FAILED|shortMsg=|Process crashed' "$log"
+}
+orig="$(first_install)"; test -n "$orig"
+run_case 'ExactUpgradeQualification#seedExactLegacy'
+adb install -r "$SUR_QA_CANDIDATE"
+test "$orig" = "$(first_install)"
+grant android.permission.POST_NOTIFICATIONS
+grant android.permission.CAMERA
+grant android.permission.RECORD_AUDIO
+run_case 'ExactUpgradeQualification#verifyExactCandidateUpgrade'
+run_case 'ExactUpgradeQualification#verifiesNativePermissionAllowlist'
+run_case 'ExactUpgradeQualification#verifiesNativePictureInPictureAndDeepLink'
+run_case 'ContentUpdateQualification'
+# Real SAF / WebView file selection from a tiny generated, harmless local movie.
+ffmpeg -loglevel error -y -f lavfi -i color=c=blue:s=160x90:d=1 -c:v libx264 -pix_fmt yuv420p "$RUNNER_TEMP/SUR-QA-local-movie.mp4"
+adb shell mkdir -p /sdcard/Download
+adb push "$RUNNER_TEMP/SUR-QA-local-movie.mp4" /sdcard/Download/SUR-QA-local-movie.mp4
+adb shell am broadcast -a android.intent.action.MEDIA_SCANNER_SCAN_FILE -d file:///sdcard/Download/SUR-QA-local-movie.mp4
+run_case 'ExactUpgradeQualification#permittedSyntheticMediaPicker'
+# Fresh candidate and offline boot too; the upgrade proof above remains recorded.
+adb uninstall "$TEST"
+adb uninstall "$P"
+adb install "$SUR_QA_CANDIDATE"
+adb install "$SUR_QA_TEST"
+grant android.permission.POST_NOTIFICATIONS
+run_case 'ExactUpgradeQualification#verifyFreshCandidateBoot'
+echo "PASS exact signed legacy upgrade, storage retention, local synthetic file, PiP, deep link, permission gate, synthetic signed content/rollback and fresh offline boot"

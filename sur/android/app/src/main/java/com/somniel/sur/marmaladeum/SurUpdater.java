@@ -24,60 +24,97 @@ public final class SurUpdater {
   static final String PUBLIC_KEY_B64 = "MFkwEwYHKoZIzj0CAQYIKoZIzj0DAQcDQgAEA0fCB3qZud+CflzAu+VH17+TOp1UrrFOyNGmkoZ/ItM9VtG+VlQ0r2mcIgtsjUJslwfSAM+UXjkCVZmDCjR/wA==";
   static final long THROTTLE = 6L*3600_000, METERED_MAX = 2L<<20, HARD_MAX = 25L<<20;
   private final Context ctx; private final SharedPreferences p; private final File root;
-  public SurUpdater(Context c){ ctx=c; p=c.getSharedPreferences("sur",0);
-    root=new File(c.getFilesDir(),"sur"); new File(root,"objects").mkdirs(); new File(root,"slots").mkdirs();
+  private final String manifestUrl; private final PublicKey signingKey; private final HttpSource http;
+  private volatile String selectedId = ""; private volatile boolean selectedProvisional;
+  interface HttpSource { HttpURLConnection open(String address) throws IOException; }
+  private static PublicKey productionKey() {
+    try { return KeyFactory.getInstance("EC").generatePublic(new X509EncodedKeySpec(
+        Base64.decode(PUBLIC_KEY_B64,Base64.DEFAULT))); }
+    catch (GeneralSecurityException e) { throw new IllegalStateException(e); }
+  }
+  public SurUpdater(Context c) {
+    this(c,"sur",MANIFEST_URL,productionKey(),address -> (HttpURLConnection)new URL(address).openConnection());
+  }
+  // Package-private isolated qualification seam. No intent, preference or
+  // JavaScript API changes the production URL, signer, or storage namespace.
+  SurUpdater(Context c,String namespace,String manifestUrl,PublicKey key,HttpSource http) {
+    ctx=c; p=c.getSharedPreferences(namespace,0); this.manifestUrl=manifestUrl;
+    signingKey=key; this.http=http;
+    root=new File(c.getFilesDir(),namespace); new File(root,"objects").mkdirs(); new File(root,"slots").mkdirs();
     if(!p.contains("installId")) p.edit().putString("installId",UUID.randomUUID().toString())
-      .putString("current",BuildConfig.BUNDLED_RELEASE_ID).putInt("buildNumber",BuildConfig.BUNDLED_BUILD).apply(); }
+      .putString("current",BuildConfig.BUNDLED_RELEASE_ID).putInt("buildNumber",BuildConfig.BUNDLED_BUILD).apply();
+  }
 
-  public File activeSlot(){ String id=p.getString(p.contains("provisional")?"provisional":"current","");
-    File s=new File(new File(root,"slots"),id); return new File(s,".complete").exists()?s:null; }
+  private File slot(String id) { return new File(new File(root,"slots"),id); }
+  public File activeSlot(){ return !selectedId.isEmpty() && new File(slot(selectedId),".complete").isFile() ? slot(selectedId) : null; }
   public long healthTimeoutMs(){ return p.getLong("healthTimeoutMs",8000); }
-  public boolean provisional(){ return p.contains("provisional"); }
-  /** Call once per boot. Second provisional boot without health = crash -> rollback. */
-  public void onBoot(){ if(provisional()){ if(p.getBoolean("provisionalBooted",false)) rollback();
-      else p.edit().putBoolean("provisionalBooted",true).apply(); } }
-  public void healthOk(){ if(provisional()) p.edit().putString("current",p.getString("provisional",""))
-      .putInt("buildNumber",p.getInt("pendingBuild",0)).remove("provisional").remove("provisionalBooted").apply(); }
-  public void rollback(){ String bad=p.getString("provisional","");
+  public boolean provisional(){ return selectedProvisional; }
+  /** Select exactly one release for this WebView boot. Downloads never switch it live. */
+  public synchronized void onBoot(){
+    if(p.contains("provisional")){
+      String next=p.getString("provisional","");
+      if(p.getBoolean("provisionalBooted",false) || !new File(slot(next),".complete").isFile()) rollback();
+      else { selectedId=next; selectedProvisional=true; p.edit().putBoolean("provisionalBooted",true).commit(); return; }
+    }
+    selectedId=p.getString("current",""); selectedProvisional=false;
+  }
+  public synchronized void healthOk(){
+    if(selectedProvisional && selectedId.equals(p.getString("provisional",""))) {
+      p.edit().putString("current",selectedId).putInt("buildNumber",p.getInt("pendingBuild",0))
+        .remove("provisional").remove("provisionalBooted").commit(); selectedProvisional=false;
+    }
+  }
+  public synchronized void rollback(){ String bad=p.getString("provisional","");
     Set<String> q=new HashSet<>(p.getStringSet("quarantine",Collections.emptySet())); if(!bad.isEmpty())q.add(bad);
-    p.edit().putStringSet("quarantine",q).remove("provisional").remove("provisionalBooted").remove("etag").apply(); }
+    p.edit().putStringSet("quarantine",q).remove("provisional").remove("provisionalBooted").remove("etag").commit();
+    selectedId=p.getString("current",""); selectedProvisional=false;
+  }
 
   public void checkAsync(){ new Thread(()->{ try{check();}catch(Exception e){fail();} },"sur").start(); }
   void fail(){ int n=p.getInt("failures",0)+1;
     p.edit().putInt("failures",n).putLong("backoffUntil",
       System.currentTimeMillis()+Math.min(THROTTLE,60_000L<<(Math.min(n-1,10)))).apply(); }
 
-  public String check() throws Exception {
+  public synchronized String check() throws Exception {
+    if(p.contains("provisional")) return "pending-boot";
     long now=System.currentTimeMillis();
     if(now-p.getLong("lastCheck",0)<THROTTLE) return "throttled";
     if(now<p.getLong("backoffUntil",0)) return "backoff";
-    HttpURLConnection c=(HttpURLConnection)new URL(MANIFEST_URL).openConnection();
+    HttpURLConnection c=http.open(manifestUrl);
     c.setConnectTimeout(10000); c.setReadTimeout(15000);
     String etag=p.getString("etag",null); if(etag!=null) c.setRequestProperty("If-None-Match",etag);
     // deliberately NO Accept-Encoding header
     if(c.getResponseCode()==304){ p.edit().putLong("lastCheck",now).putInt("failures",0).apply(); return "304"; }
     if(c.getResponseCode()!=200){ fail(); return "http"; }
-    byte[] raw=readAll(c.getInputStream(),256*1024);
+    byte[] raw;
+    try(InputStream in=c.getInputStream()){ raw=readAll(in,256*1024); }
     JSONObject m=new JSONObject(new String(raw,StandardCharsets.UTF_8));
-    if(!verify(m) || !valid(m)){ fail(); return "untrusted"; }
+    if(!verify(m,signingKey) || !valid(m)){ fail(); return "untrusted"; }
     String gate=gates(m,now); if(gate!=null){ p.edit().putLong("lastCheck",now).apply(); return "gated:"+gate; }
     String id=m.getString("releaseId");
     if(id.equals(p.getString("current",""))){ store(c,now); return "current"; }
     if(p.getStringSet("quarantine",Collections.emptySet()).contains(id)) return "quarantined";
     JSONArray files=m.getJSONArray("files"); long delta=0; List<JSONObject> missing=new ArrayList<>();
     for(int i=0;i<files.length();i++){ JSONObject f=files.getJSONObject(i);
-      if(!new File(new File(root,"objects"),f.getString("sha256")).exists()){ missing.add(f); delta+=f.getLong("sizeBytes"); } }
+      File object=new File(new File(root,"objects"),f.getString("sha256"));
+      if(!object.isFile() || object.length()!=f.getLong("sizeBytes") || !sha256File(object).equals(f.getString("sha256"))){
+        missing.add(f); delta+=f.getLong("sizeBytes");
+      } }
     if(delta>HARD_MAX) return "too-large";
     ConnectivityManager cm=(ConnectivityManager)ctx.getSystemService(Context.CONNECTIVITY_SERVICE);
     if(cm!=null && cm.isActiveNetworkMetered() && delta>METERED_MAX) return "deferred-metered";
-    for(JSONObject f:missing){ HttpURLConnection b=(HttpURLConnection)
-        new URL(m.getString("blobBaseUrl")+f.getString("sha256")).openConnection();
+    for(JSONObject f:missing){ HttpURLConnection b=http.open(m.getString("blobBaseUrl")+f.getString("sha256"));
       b.setConnectTimeout(10000); b.setReadTimeout(30000);
       if(b.getResponseCode()!=200){ fail(); return "blob-http"; }
-      byte[] d=readAll(b.getInputStream(),(int)HARD_MAX);
+      byte[] d;
+      try(InputStream in=b.getInputStream()){d=readAll(in,(int)HARD_MAX);} finally {b.disconnect();}
       if(d.length!=f.getLong("sizeBytes") || !sha256(d).equals(f.getString("sha256"))){ fail(); return "corrupt"; }
-      Files.write(new File(new File(root,"objects"),f.getString("sha256")).toPath(),d); }
-    File slot=new File(new File(root,"slots"),id); slot.mkdirs();
+      File object=new File(new File(root,"objects"),f.getString("sha256"));
+      File temp=new File(object.getParentFile(),object.getName()+".partial");
+      Files.write(temp.toPath(),d);
+      Files.move(temp.toPath(),object.toPath(),StandardCopyOption.REPLACE_EXISTING,StandardCopyOption.ATOMIC_MOVE);
+    }
+    File slot=slot(id); slot.mkdirs();
     for(int i=0;i<files.length();i++){ JSONObject f=files.getJSONObject(i);
       File dst=new File(slot,f.getString("path"));
       if(!dst.getCanonicalPath().startsWith(slot.getCanonicalPath()+File.separator)){ fail(); return "escape"; }
@@ -87,19 +124,18 @@ public final class SurUpdater {
     Files.write(new File(slot,".complete").toPath(),new byte[0]); // complete LAST
     p.edit().putString("provisional",id).putInt("pendingBuild",m.getInt("buildNumber"))
       .putLong("healthTimeoutMs",m.getJSONObject("health").getLong("timeoutMs"))
-      .putString("etag",c.getHeaderField("ETag")).putLong("lastCheck",now).putInt("failures",0).apply();
+      .putString("etag",c.getHeaderField("ETag")).putLong("lastCheck",now).putInt("failures",0).commit();
     return "staged"; }
   void store(HttpURLConnection c,long now){ p.edit().putString("etag",c.getHeaderField("ETag"))
       .putLong("lastCheck",now).putInt("failures",0).apply(); }
 
-  static boolean verify(JSONObject m){
+  static boolean verify(JSONObject m){ return verify(m,productionKey()); }
+  static boolean verify(JSONObject m,PublicKey key){
     try{ JSONObject s=m.getJSONObject("signature");
       if(!"ecdsa-p256-sha256".equals(s.getString("algorithm"))||!KEY_ID.equals(s.getString("keyId"))) return false;
       byte[] sig=Base64.decode(s.getString("value"),Base64.DEFAULT); if(!isDer(sig)) return false;
       JSONObject copy=new JSONObject(m.toString()); copy.remove("signature");
-      PublicKey k=KeyFactory.getInstance("EC").generatePublic(new X509EncodedKeySpec(
-        Base64.decode(PUBLIC_KEY_B64,Base64.DEFAULT)));
-      Signature v=Signature.getInstance("SHA256withECDSA"); v.initVerify(k);
+      Signature v=Signature.getInstance("SHA256withECDSA"); v.initVerify(key);
       v.update(canonical(copy).getBytes(StandardCharsets.UTF_8)); return v.verify(sig);
     }catch(Exception e){ return false; } }
   static boolean isDer(byte[] b){ if(b.length<8||b.length>72||b[0]!=0x30||b[1]!=b.length-2) return false;
@@ -109,6 +145,8 @@ public final class SurUpdater {
   static boolean valid(JSONObject m){
     try{ for(Iterator<String> i=m.keys();i.hasNext();) if(!TOP.contains(i.next())) return false;
       if(m.getInt("schemaVersion")!=2||!"marmaladeum".equals(m.getString("appId"))) return false;
+      if(!m.getString("releaseId").matches("[A-Za-z0-9][A-Za-z0-9._-]{0,127}") || m.getString("releaseId").contains("..")) return false;
+      if(!"index.html".equals(m.getString("entrypoint")) || m.getLong("totalSizeBytes")<0) return false;
       if(!m.getString("blobBaseUrl").startsWith("https://")||!m.getString("blobBaseUrl").endsWith("/")) return false;
       JSONArray f=m.getJSONArray("files"); if(f.length()<1||f.length()>4096) return false;
       Set<String> seen=new HashSet<>(); long total=0; boolean entry=false;
@@ -117,13 +155,17 @@ public final class SurUpdater {
         for(String s:path.split("/")) if(s.isEmpty()||s.equals(".")||s.equals("..")) return false;
         if(!seen.add(path.toLowerCase())) return false;
         if(!x.getString("sha256").matches("[0-9a-f]{64}")) return false;
-        total+=x.getLong("sizeBytes"); if(path.equals(m.getString("entrypoint"))) entry=true; }
+        long size=x.getLong("sizeBytes");
+        if(size<0 || size>Integer.MAX_VALUE || total>Long.MAX_VALUE-size) return false;
+        total+=size; if(path.equals(m.getString("entrypoint"))) entry=true; }
       return entry && total==m.getLong("totalSizeBytes");
     }catch(Exception e){ return false; } }
   String gates(JSONObject m,long now) throws Exception {
     if(!"stable".equals(m.getString("channel"))) return "channel";
-    if(m.getInt("buildNumber")<p.getInt("buildNumber",0)) return "downgrade";
+    int nextBuild=m.getInt("buildNumber"), currentBuild=p.getInt("buildNumber",0);
+    if(nextBuild<currentBuild || (nextBuild==currentBuild && !m.getString("releaseId").equals(p.getString("current","")))) return "downgrade";
     JSONObject br=m.getJSONObject("bridge"); if(1<br.getInt("min")||1>br.getInt("max")) return "bridge";
+    if(versionLess("1.0.0",m.getString("minNativeVersion")) || versionLess("0.1.0",m.getString("minSurVersion"))) return "native-too-old";
     if(!m.isNull("expiresAt")){ SimpleDateFormat f=new SimpleDateFormat("yyyy-MM-dd'T'HH:mm:ss'Z'",Locale.US);
       f.setTimeZone(TimeZone.getTimeZone("UTC")); f.setLenient(false);
       if(f.parse(m.getString("expiresAt")).getTime()<=now) return "expired"; }
@@ -132,6 +174,19 @@ public final class SurUpdater {
     long bucket=((h[0]&0xffL)<<24)|((h[1]&0xffL)<<16)|((h[2]&0xffL)<<8)|(h[3]&0xffL);
     if(bucket%100>=m.getJSONObject("rollout").getInt("percent")) return "rollout";
     return null; }
+  static boolean versionLess(String actual,String required) {
+    if(!required.matches("[0-9]{1,8}\\.[0-9]{1,8}\\.[0-9]{1,8}")) return true;
+    String[] a=actual.split("\\."), b=required.split("\\.");
+    for(int i=0;i<3;i++){ int x=Integer.parseInt(a[i]),y=Integer.parseInt(b[i]); if(x!=y)return x<y; }
+    return false;
+  }
+  static String sha256File(File f) throws Exception {
+    MessageDigest md=MessageDigest.getInstance("SHA-256");
+    try(InputStream in=new FileInputStream(f)){byte[] b=new byte[8192]; int n;
+      while((n=in.read(b))!=-1)md.update(b,0,n);}
+    StringBuilder s=new StringBuilder(); for(byte b:md.digest())s.append(String.format("%02x",b));
+    return s.toString();
+  }
   static String sha256(byte[] d) throws Exception { StringBuilder s=new StringBuilder();
     for(byte b:MessageDigest.getInstance("SHA-256").digest(d)) s.append(String.format("%02x",b)); return s.toString(); }
   static byte[] readAll(InputStream in,int max) throws Exception { ByteArrayOutputStream o=new ByteArrayOutputStream();

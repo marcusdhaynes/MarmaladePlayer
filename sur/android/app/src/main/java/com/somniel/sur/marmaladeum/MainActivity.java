@@ -47,6 +47,8 @@ public class MainActivity extends Activity {
   private final Handler h = new Handler(Looper.getMainLooper());
   private ValueCallback<Uri[]> picker; private PermissionRequest pendingPermission;
   private int pendingPermissionCode, nextPermissionCode = 1200;
+  private int pickerCode, nextPickerCode = 2200;
+  private boolean pickerFolder;
   private String pendingRoom = ""; private boolean pageReady, playing;
   private int videoW = 16, videoH = 9;
   private View customView; private WebChromeClient.CustomViewCallback customCallback;
@@ -96,13 +98,27 @@ public class MainActivity extends Activity {
     installOriginScopedBridge();
     web.setWebChromeClient(new WebChromeClient() {
       @Override public boolean onShowFileChooser(WebView v, ValueCallback<Uri[]> cb, FileChooserParams p) {
-        if (picker != null) picker.onReceiveValue(null);
-        picker = cb;
+        if (!trustedPage() || picker != null) { cb.onReceiveValue(null); return true; }
+        picker = cb; pickerCode = nextPickerCode++;
+        // API 37 WebView advertises folder selection as mode 2. Older
+        // WebViews retain their existing single/multi-file fallback.
+        pickerFolder = p.getMode() == 2 && Build.VERSION.SDK_INT >= 37;
         try {
-          Intent intent = p.createIntent();
-          intent.putExtra(Intent.EXTRA_ALLOW_MULTIPLE, true);
-          startActivityForResult(intent, 42); return true;
-        } catch (Exception e) { picker = null; return false; }
+          Intent intent;
+          if (pickerFolder) intent = new Intent(Intent.ACTION_OPEN_DOCUMENT_TREE);
+          else {
+            intent = new Intent(Intent.ACTION_OPEN_DOCUMENT).addCategory(Intent.CATEGORY_OPENABLE);
+            String[] types = p.getAcceptTypes();
+            List<String> mimeTypes = new ArrayList<>();
+            if (types != null) for (String type : types)
+              if (type != null && type.matches("[A-Za-z0-9.+_-]+/[A-Za-z0-9.+_*-]+")) mimeTypes.add(type);
+            intent.setType(mimeTypes.size() == 1 ? mimeTypes.get(0) : "*/*");
+            if(mimeTypes.size()>1) intent.putExtra(Intent.EXTRA_MIME_TYPES,mimeTypes.toArray(new String[0]));
+            intent.putExtra(Intent.EXTRA_ALLOW_MULTIPLE, p.getMode() == FileChooserParams.MODE_OPEN_MULTIPLE);
+          }
+          intent.addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION);
+          startActivityForResult(intent, pickerCode); return true;
+        } catch (Exception e) { cancelPicker(); return true; }
       }
       @Override public void onPermissionRequest(final PermissionRequest r) {
         runOnUiThread(() -> {
@@ -158,6 +174,7 @@ public class MainActivity extends Activity {
       @Override public void onPageStarted(WebView v, String u, android.graphics.Bitmap icon) {
         pageReady = false;
         denyPendingPermission();
+        cancelPicker();
         if (!trustedOrigin(Uri.parse(u))) v.stopLoading();
       }
       @Override public WebResourceResponse shouldInterceptRequest(WebView v, WebResourceRequest r) {
@@ -175,6 +192,9 @@ public class MainActivity extends Activity {
             File f = new File(slot, path.substring(1));
             if (f.getCanonicalPath().startsWith(slot.getCanonicalPath() + File.separator) && f.isFile())
               return resp(mime(path), new FileInputStream(f));
+            // Do not mix the factory back into an activated release.
+            return new WebResourceResponse("text/plain", null, 404, "Not Found",
+                Collections.emptyMap(), new ByteArrayInputStream(new byte[0]));
           }
           return resp(mime(path), getAssets().open("www" + path));
         } catch (Exception e) {
@@ -446,14 +466,31 @@ public class MainActivity extends Activity {
   }
   @Override protected void onActivityResult(int q, int c, Intent d) {
     super.onActivityResult(q, c, d);
-    if (q == 42 && picker != null) {
-      picker.onReceiveValue(WebChromeClient.FileChooserParams.parseResult(c, d));
-      picker = null;
+    if (q == pickerCode && picker != null) {
+      ValueCallback<Uri[]> callback = picker; picker = null;
+      if(c != RESULT_OK || d == null || !trustedPage()
+          || (d.getFlags() & Intent.FLAG_GRANT_READ_URI_PERMISSION) == 0) { callback.onReceiveValue(null); return; }
+      List<Uri> selected = new ArrayList<>();
+      if(d.getClipData()!=null) for(int i=0;i<d.getClipData().getItemCount();i++) selected.add(d.getClipData().getItemAt(i).getUri());
+      else if(d.getData()!=null) selected.add(d.getData());
+      for(Uri u:selected) {
+        if(u==null || !"content".equals(u.getScheme()) || u.getAuthority()==null
+            || (pickerFolder ? !android.provider.DocumentsContract.isTreeUri(u)
+                             : !android.provider.DocumentsContract.isDocumentUri(this,u))) { callback.onReceiveValue(null); return; }
+        ProviderInfo provider=getPackageManager().resolveContentProvider(u.getAuthority(),0);
+        if(provider!=null && getPackageName().equals(provider.packageName)){callback.onReceiveValue(null);return;}
+        if(checkUriPermission(u,android.os.Process.myPid(),android.os.Process.myUid(),
+                              Intent.FLAG_GRANT_READ_URI_PERMISSION)!=PackageManager.PERMISSION_GRANTED) {
+          callback.onReceiveValue(null); return;
+        }
+      }
+      callback.onReceiveValue(selected.isEmpty()?null:selected.toArray(new Uri[0]));
     }
   }
+  void cancelPicker(){ if(picker!=null){picker.onReceiveValue(null);picker=null;} }
   void scheduleHealth() {
     h.postDelayed(() -> web.evaluateJavascript(
-        "(document.readyState!=='loading'&&!!document.body&&document.body.children.length>0)",
+        "(document.readyState==='complete'&&location.origin==='https://localhost'&&!!document.getElementById('player')&&typeof window.__surRouteDeepLink==='function'&&!!window.MarmaladeNativePictureInPicture)",
         ok -> {
           if ("true".equals(ok)) sur.healthOk();
           else {
@@ -466,6 +503,7 @@ public class MainActivity extends Activity {
   @Override protected void onResume() { super.onResume(); if (sur != null) sur.checkAsync(); }
   @Override protected void onDestroy() {
     denyPendingPermission();
+    cancelPicker();
     try { unregisterReceiver(mediaReceiver); } catch (Exception ignored) {}
     restoreFloating();
     stopService(new Intent(this, PlaybackService.class));

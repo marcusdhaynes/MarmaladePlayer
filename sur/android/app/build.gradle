@@ -13,10 +13,12 @@ android {
         targetSdk 35
         versionCode surVersionCode
         versionName (project.findProperty('surVersionName') ?: 'sur-v0.1.0').toString()
+        testInstrumentationRunner 'androidx.test.runner.AndroidJUnitRunner'
         buildConfigField 'String', 'BUNDLED_RELEASE_ID', '"' + bundledReleaseId + '"'
         buildConfigField 'int', 'BUNDLED_BUILD', bundledBuild
     }
     buildTypes { release { minifyEnabled false } }
+    testBuildType 'release'
     buildFeatures { buildConfig true }
     compileOptions {
         sourceCompatibility JavaVersion.VERSION_17
@@ -25,4 +27,9 @@ android {
 }
 
 // Origin-scoped WebView messaging; never expose a raw JavascriptInterface.
-dependencies { implementation 'androidx.webkit:webkit:1.12.1' }
+dependencies {
+    implementation 'androidx.webkit:webkit:1.12.1'
+    androidTestImplementation 'androidx.test:runner:1.6.2'
+    androidTestImplementation 'junit:junit:4.13.2'
+    androidTestImplementation 'androidx.test.uiautomator:uiautomator:2.3.0'
+}
