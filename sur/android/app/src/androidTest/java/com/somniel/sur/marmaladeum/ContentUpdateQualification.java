@@ -89,4 +89,75 @@ public class ContentUpdateQualification {
     SurUpdater blob=new SurUpdater(ctx,"sur-qualification-"+UUID.randomUUID(),MANIFEST,key.getPublic(),source);blob.onBoot();
     assertEquals("corrupt",blob.check());assertNull(blob.activeSlot());
   }
+  @Test public void everyNetworkAttemptPersistsSixHourThrottleAcrossInstances() throws Exception {
+    Context ctx=InstrumentationRegistry.getInstrumentation().getTargetContext();
+    KeyPair key=fixtureKey(); String n="sur-qualification-"+UUID.randomUUID();
+    final int[] calls={0};
+    SurUpdater.HttpSource count=address->{calls[0]++;return source.open(address);};
+    SurUpdater first=new SurUpdater(ctx,n,MANIFEST,key.getPublic(),count);first.onBoot();
+    assertEquals("http",first.check());
+    assertTrue(ctx.getSharedPreferences(n,0).getLong("lastCheck",0)>0);
+    SurUpdater reopened=new SurUpdater(ctx,n,MANIFEST,key.getPublic(),count);reopened.onBoot();
+    assertEquals("throttled",reopened.check());assertEquals(1,calls[0]);
+  }
+  @Test public void notModifiedUsesConditionalRequestAndNoResponseBody() throws Exception {
+    Context ctx=InstrumentationRegistry.getInstrumentation().getTargetContext();
+    KeyPair key=fixtureKey();String n="sur-qualification-"+UUID.randomUUID();
+    final int[] calls={0};
+    release(key,BuildConfig.BUNDLED_RELEASE_ID,BuildConfig.BUNDLED_BUILD,"same".getBytes(StandardCharsets.UTF_8),false,false);
+    SurUpdater.HttpSource conditional=address->{
+      assertEquals(MANIFEST,address);calls[0]++;
+      if(calls[0]==1)return source.open(address);
+      try{return new Fixture(address,null){
+        @Override public int getResponseCode(){assertEquals("fixture-etag",getRequestProperty("If-None-Match"));return 304;}
+        @Override public InputStream getInputStream(){throw new AssertionError("304 must read no body");}
+      };}catch(Exception e){throw new IOException(e);}
+    };
+    SurUpdater updater=new SurUpdater(ctx,n,MANIFEST,key.getPublic(),conditional);updater.onBoot();
+    assertEquals("current",updater.check());assertEquals("throttled",updater.check());assertEquals(1,calls[0]);
+    ctx.getSharedPreferences(n,0).edit().putLong("lastCheck",System.currentTimeMillis()-SurUpdater.THROTTLE-1000).commit();
+    assertEquals("304",updater.check());assertEquals(2,calls[0]);
+  }
+  @Test public void enforcesMeteredAndChargingPolicyBeforeAnyBlobAndStagesWhenAllowed() throws Exception {
+    assertNull(SurUpdater.downloadGate(2L<<20,true,false));
+    assertEquals("deferred-metered",SurUpdater.downloadGate((2L<<20)+1,true,true));
+    assertNull(SurUpdater.downloadGate(25L<<20,false,false));
+    assertEquals("deferred-charging",SurUpdater.downloadGate((25L<<20)+1,false,false));
+    assertEquals("deferred-metered",SurUpdater.downloadGate((25L<<20)+1,true,true));
+    assertNull(SurUpdater.downloadGate((25L<<20)+1,false,true));
+    assertEquals("too-large",SurUpdater.downloadGate(SurUpdater.HARD_MAX+1,false,true));
+    Context ctx=InstrumentationRegistry.getInstrumentation().getTargetContext();
+    KeyPair key=fixtureKey();String n="sur-qualification-"+UUID.randomUUID();
+    byte[] body=new byte[(25<<20)+1];body[0]=42;body[body.length-1]=23;
+    release(key,"large-fixture",BuildConfig.BUNDLED_BUILD+1,body,false,false);
+    final boolean[] metered={true},charging={true};final int[] manifests={0},blobs={0};
+    SurUpdater.HttpSource count=address->{if(MANIFEST.equals(address))manifests[0]++;else blobs[0]++;return source.open(address);};
+    SurUpdater.DownloadPolicy gate=delta->SurUpdater.downloadGate(delta,metered[0],charging[0]);
+    SurUpdater u=new SurUpdater(ctx,n,MANIFEST,key.getPublic(),count,gate);u.onBoot();
+    assertEquals("deferred-metered",u.check());assertEquals(0,blobs[0]);
+    metered[0]=false;charging[0]=false;
+    assertEquals("throttled",u.check());assertEquals(1,manifests[0]);
+    ctx.getSharedPreferences(n,0).edit().remove("lastCheck").commit();
+    assertEquals("deferred-charging",u.check());assertEquals(0,blobs[0]);
+    charging[0]=true;
+    assertEquals("throttled",u.check());assertEquals(2,manifests[0]);
+    ctx.getSharedPreferences(n,0).edit().remove("lastCheck").commit();
+    assertEquals("staged",u.check());assertEquals(1,blobs[0]);assertNull(u.activeSlot());
+    SurUpdater next=new SurUpdater(ctx,n,MANIFEST,key.getPublic(),count,gate);next.onBoot();
+    assertTrue(next.provisional());File staged=new File(next.activeSlot(),"index.html");
+    assertEquals(body.length,staged.length());assertEquals(SurUpdater.sha256(body),SurUpdater.sha256File(staged));
+  }
+  @Test public void policyChangeDuringTransferLeavesNoPartialOrProvisionalSlot() throws Exception {
+    Context ctx=InstrumentationRegistry.getInstrumentation().getTargetContext();
+    KeyPair key=fixtureKey();String n="sur-qualification-"+UUID.randomUUID();byte[] body=new byte[3<<20];
+    release(key,"aborted-fixture",BuildConfig.BUNDLED_BUILD+1,body,false,false);
+    final int[] evaluations={0},blobs={0};
+    SurUpdater u=new SurUpdater(ctx,n,MANIFEST,key.getPublic(),address->{if(!MANIFEST.equals(address))blobs[0]++;return source.open(address);},
+      delta->SurUpdater.downloadGate(delta,++evaluations[0]>=4,false));u.onBoot();
+    assertEquals("deferred-metered",u.check());assertEquals(1,blobs[0]);
+    assertFalse(ctx.getSharedPreferences(n,0).contains("provisional"));
+    assertNull(u.activeSlot());
+    File obj=new File(new File(ctx.getFilesDir(),n),"objects");assertEquals(0,obj.listFiles().length);
+    assertEquals("throttled",u.check());
+  }
 }

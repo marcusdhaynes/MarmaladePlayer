@@ -46,10 +46,10 @@ jobs:
           fi
           ffmpeg -version | head -1
           ffmpeg -hide_banner -encoders 2>/dev/null | grep 'libx264 '
-      - name: Rebuild pinned factory bundle from prior production candidate source
+      - name: Build exact signed candidate from this isolated commit
         run: |
           set -euo pipefail
-          git checkout --detach 7b400f52ca76002141e93690cf96b7984174cef3
+          git checkout --detach "$GITHUB_SHA"
           GITHUB_RUN_NUMBER=1 bash sur/build-bundle.sh
       - name: Decode permanent signer without publishing
         env:
@@ -189,7 +189,6 @@ jobs:
           script: bash sur/ci/android-exact-qualification.sh link
       - name: Android 16 signed content fixture
         id: api36_content
-        if: env.FULL_QUALIFICATION == 'true'
         continue-on-error: true
         uses: reactivecircus/android-emulator-runner@v2
         with:
@@ -203,6 +202,7 @@ jobs:
           script: bash sur/ci/android-exact-qualification.sh content
       - name: Android 16 fresh offline boot and local media picker
         id: api36_media
+        if: env.FULL_QUALIFICATION == 'true'
         continue-on-error: true
         uses: reactivecircus/android-emulator-runner@v2
         with:
@@ -232,15 +232,15 @@ jobs:
           done
           test "$bad" = 0
           sha256sum -c "$RUNNER_TEMP/qa-candidate.sha256"
-      - name: Bounded API36 picker retry gate (not release qualification)
+      - name: Bounded Android 16 updater policy gate (not release qualification)
         if: always() && !cancelled() && env.FULL_QUALIFICATION != 'true'
         env:
-          API36_MEDIA: ${{ steps.api36_media.outcome }}
+          API36_CONTENT: ${{ steps.api36_content.outcome }}
         run: |
           set -euo pipefail
-          echo "API36_MEDIA=$API36_MEDIA"
+          echo "API36_CONTENT=$API36_CONTENT"
           sha256sum -c "$RUNNER_TEMP/qa-candidate.sha256"
-          test "$API36_MEDIA" = success
+          test "$API36_CONTENT" = success
       - uses: actions/upload-artifact@v4
         if: env.FULL_QUALIFICATION == 'true'
         with:

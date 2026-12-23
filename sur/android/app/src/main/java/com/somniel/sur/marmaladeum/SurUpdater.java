@@ -7,6 +7,7 @@ package com.somniel.sur.marmaladeum;
 // rollback+quarantine. No service/timer/wakelock: launch/resume only. UNCOMPILED here.
 import android.content.*;
 import android.net.*;
+import android.os.BatteryManager;
 import android.util.Base64;
 import org.json.*;
 import java.io.*;
@@ -22,24 +23,45 @@ public final class SurUpdater {
   static final String MANIFEST_URL = "https://marcusdhaynes.github.io/MarmaladePlayer/sur/stable.json"; // parent: live-confirm
   static final String KEY_ID = "somniel-sur-2026-1";
   static final String PUBLIC_KEY_B64 = "MFkwEwYHKoZIzj0CAQYIKoZIzj0DAQcDQgAEA0fCB3qZud+CflzAu+VH17+TOp1UrrFOyNGmkoZ/ItM9VtG+VlQ0r2mcIgtsjUJslwfSAM+UXjkCVZmDCjR/wA==";
-  static final long THROTTLE = 6L*3600_000, METERED_MAX = 2L<<20, HARD_MAX = 25L<<20;
+  static final long THROTTLE = 6L*3600_000, METERED_MAX = 2L<<20, LARGE_DELTA = 25L<<20, HARD_MAX = 128L<<20;
   private final Context ctx; private final SharedPreferences p; private final File root;
-  private final String manifestUrl; private final PublicKey signingKey; private final HttpSource http;
+  private final String manifestUrl; private final PublicKey signingKey; private final HttpSource http; private final DownloadPolicy policy;
+  private static final Object ATTEMPT_LOCK=new Object();
   private volatile String selectedId = ""; private volatile boolean selectedProvisional;
   interface HttpSource { HttpURLConnection open(String address) throws IOException; }
+  interface DownloadPolicy { String blocked(long totalMissingBytes); }
+  static String downloadGate(long delta,boolean metered,boolean charging) {
+    if(delta>HARD_MAX) return "too-large";
+    if(metered && delta>METERED_MAX) return "deferred-metered";
+    if(delta>LARGE_DELTA && !charging) return "deferred-charging";
+    return null;
+  }
+  static String networkGate(Context c,long delta) {
+    ConnectivityManager cm=(ConnectivityManager)c.getSystemService(Context.CONNECTIVITY_SERVICE);
+    if(delta>HARD_MAX)return "too-large";
+    if(delta<=METERED_MAX)return null;
+    if(cm==null || cm.getActiveNetwork()==null)return "deferred-offline";
+    if(cm.isActiveNetworkMetered())return "deferred-metered";
+    if(delta<=LARGE_DELTA)return null;
+    BatteryManager bm=(BatteryManager)c.getSystemService(Context.BATTERY_SERVICE);
+    return downloadGate(delta,false,bm!=null&&bm.isCharging());
+  }
   private static PublicKey productionKey() {
     try { return KeyFactory.getInstance("EC").generatePublic(new X509EncodedKeySpec(
         Base64.decode(PUBLIC_KEY_B64,Base64.DEFAULT))); }
     catch (GeneralSecurityException e) { throw new IllegalStateException(e); }
   }
   public SurUpdater(Context c) {
-    this(c,"sur",MANIFEST_URL,productionKey(),address -> (HttpURLConnection)new URL(address).openConnection());
+    this(c,"sur",MANIFEST_URL,productionKey(),address -> (HttpURLConnection)new URL(address).openConnection(),delta -> networkGate(c,delta));
   }
   // Package-private isolated qualification seam. No intent, preference or
   // JavaScript API changes the production URL, signer, or storage namespace.
   SurUpdater(Context c,String namespace,String manifestUrl,PublicKey key,HttpSource http) {
+    this(c,namespace,manifestUrl,key,http,delta -> downloadGate(delta,false,true));
+  }
+  SurUpdater(Context c,String namespace,String manifestUrl,PublicKey key,HttpSource http,DownloadPolicy policy) {
     ctx=c; p=c.getSharedPreferences(namespace,0); this.manifestUrl=manifestUrl;
-    signingKey=key; this.http=http;
+    signingKey=key; this.http=http; this.policy=policy;
     root=new File(c.getFilesDir(),namespace); new File(root,"objects").mkdirs(); new File(root,"slots").mkdirs();
     if(!p.contains("installId")) p.edit().putString("installId",UUID.randomUUID().toString())
       .putString("current",BuildConfig.BUNDLED_RELEASE_ID).putInt("buildNumber",BuildConfig.BUNDLED_BUILD).apply();
@@ -78,41 +100,68 @@ public final class SurUpdater {
   public synchronized String check() throws Exception {
     if(p.contains("provisional")) return "pending-boot";
     long now=System.currentTimeMillis();
-    if(now-p.getLong("lastCheck",0)<THROTTLE) return "throttled";
-    if(now<p.getLong("backoffUntil",0)) return "backoff";
+    synchronized(ATTEMPT_LOCK){
+      if(now-p.getLong("lastCheck",0)<THROTTLE) return "throttled";
+      if(now<p.getLong("backoffUntil",0)) return "backoff";
+      // Durably record every attempt before any network I/O, including errors
+      // and deferred releases; this lock also covers Activity recreation.
+      if(!p.edit().putLong("lastCheck",now).commit()) return "throttle-write-failed";
+    }
     HttpURLConnection c=http.open(manifestUrl);
-    c.setConnectTimeout(10000); c.setReadTimeout(15000);
-    String etag=p.getString("etag",null); if(etag!=null) c.setRequestProperty("If-None-Match",etag);
-    // deliberately NO Accept-Encoding header
-    if(c.getResponseCode()==304){ p.edit().putLong("lastCheck",now).putInt("failures",0).apply(); return "304"; }
-    if(c.getResponseCode()!=200){ fail(); return "http"; }
-    byte[] raw;
-    try(InputStream in=c.getInputStream()){ raw=readAll(in,256*1024); }
+    byte[] raw; String responseEtag;
+    try {
+      c.setConnectTimeout(10000); c.setReadTimeout(15000);
+      String etag=p.getString("etag",null); if(etag!=null) c.setRequestProperty("If-None-Match",etag);
+      // deliberately NO Accept-Encoding header
+      int status=c.getResponseCode();
+      if(status==304){ p.edit().putInt("failures",0).apply(); return "304"; }
+      if(status!=200){ fail(); return "http"; }
+      responseEtag=c.getHeaderField("ETag");
+      try(InputStream in=c.getInputStream()){ raw=readAll(in,256*1024); }
+    } finally {c.disconnect();}
     JSONObject m=new JSONObject(new String(raw,StandardCharsets.UTF_8));
     if(!verify(m,signingKey) || !valid(m)){ fail(); return "untrusted"; }
-    String gate=gates(m,now); if(gate!=null){ p.edit().putLong("lastCheck",now).apply(); return "gated:"+gate; }
+    String gate=gates(m,now); if(gate!=null) return "gated:"+gate;
     String id=m.getString("releaseId");
-    if(id.equals(p.getString("current",""))){ store(c,now); return "current"; }
+    if(id.equals(p.getString("current",""))){ store(responseEtag,now); return "current"; }
     if(p.getStringSet("quarantine",Collections.emptySet()).contains(id)) return "quarantined";
     JSONArray files=m.getJSONArray("files"); long delta=0; List<JSONObject> missing=new ArrayList<>();
     for(int i=0;i<files.length();i++){ JSONObject f=files.getJSONObject(i);
       File object=new File(new File(root,"objects"),f.getString("sha256"));
       if(!object.isFile() || object.length()!=f.getLong("sizeBytes") || !sha256File(object).equals(f.getString("sha256"))){
-        missing.add(f); delta+=f.getLong("sizeBytes");
+        missing.add(f);delta+=f.getLong("sizeBytes");
       } }
-    if(delta>HARD_MAX) return "too-large";
-    ConnectivityManager cm=(ConnectivityManager)ctx.getSystemService(Context.CONNECTIVITY_SERVICE);
-    if(cm!=null && cm.isActiveNetworkMetered() && delta>METERED_MAX) return "deferred-metered";
-    for(JSONObject f:missing){ HttpURLConnection b=http.open(m.getString("blobBaseUrl")+f.getString("sha256"));
-      b.setConnectTimeout(10000); b.setReadTimeout(30000);
-      if(b.getResponseCode()!=200){ fail(); return "blob-http"; }
-      byte[] d;
-      try(InputStream in=b.getInputStream()){d=readAll(in,(int)HARD_MAX);} finally {b.disconnect();}
-      if(d.length!=f.getLong("sizeBytes") || !sha256(d).equals(f.getString("sha256"))){ fail(); return "corrupt"; }
+    String blocked=policy.blocked(delta);
+    if(blocked!=null) return blocked;
+    // Keep the original total as the policy threshold throughout this attempt.
+    // Recheck before each object and each chunk; an unplug/metered transition
+    // stops this transfer, and only complete verified objects survive.
+    for(JSONObject f:missing){
+      blocked=policy.blocked(delta); if(blocked!=null)return blocked;
+      HttpURLConnection b=http.open(m.getString("blobBaseUrl")+f.getString("sha256"));
       File object=new File(new File(root,"objects"),f.getString("sha256"));
       File temp=new File(object.getParentFile(),object.getName()+".partial");
-      Files.write(temp.toPath(),d);
-      Files.move(temp.toPath(),object.toPath(),StandardCopyOption.REPLACE_EXISTING,StandardCopyOption.ATOMIC_MOVE);
+      boolean completed=false;
+      try {
+        b.setConnectTimeout(10000); b.setReadTimeout(30000);
+        if(b.getResponseCode()!=200){ fail(); return "blob-http"; }
+        long size=f.getLong("sizeBytes"), count=0;
+        MessageDigest digest=MessageDigest.getInstance("SHA-256");
+        try(InputStream in=b.getInputStream();OutputStream out=new FileOutputStream(temp)){
+          byte[] buffer=new byte[64*1024];
+          while(true){
+            blocked=policy.blocked(delta); if(blocked!=null)return blocked;
+            int n=in.read(buffer); if(n<0)break; if(n==0)continue;
+            count+=n;if(count>size){fail();return "corrupt";}
+            out.write(buffer,0,n);digest.update(buffer,0,n);
+          }
+        }
+        StringBuilder hex=new StringBuilder();
+        for(byte v:digest.digest())hex.append(String.format("%02x",v));
+        if(count!=size || !hex.toString().equals(f.getString("sha256"))){fail();return "corrupt";}
+        Files.move(temp.toPath(),object.toPath(),StandardCopyOption.REPLACE_EXISTING,StandardCopyOption.ATOMIC_MOVE);
+        completed=true;
+      } finally {b.disconnect();if(!completed)Files.deleteIfExists(temp.toPath());}
     }
     File slot=slot(id); slot.mkdirs();
     for(int i=0;i<files.length();i++){ JSONObject f=files.getJSONObject(i);
@@ -124,9 +173,9 @@ public final class SurUpdater {
     Files.write(new File(slot,".complete").toPath(),new byte[0]); // complete LAST
     p.edit().putString("provisional",id).putInt("pendingBuild",m.getInt("buildNumber"))
       .putLong("healthTimeoutMs",m.getJSONObject("health").getLong("timeoutMs"))
-      .putString("etag",c.getHeaderField("ETag")).putLong("lastCheck",now).putInt("failures",0).commit();
+      .putString("etag",responseEtag).putLong("lastCheck",now).putInt("failures",0).commit();
     return "staged"; }
-  void store(HttpURLConnection c,long now){ p.edit().putString("etag",c.getHeaderField("ETag"))
+  void store(String etag,long now){ p.edit().putString("etag",etag)
       .putLong("lastCheck",now).putInt("failures",0).apply(); }
 
   static boolean verify(JSONObject m){ return verify(m,productionKey()); }
