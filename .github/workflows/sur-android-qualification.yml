@@ -133,6 +133,7 @@ jobs:
         run: sha256sum "$SUR_QA_CANDIDATE" | tee "$RUNNER_TEMP/qa-candidate.sha256"
       - name: Android 14 bounded legacy qualification (AOSP, 4GiB guest)
         id: api34_all
+        if: env.FULL_QUALIFICATION == 'true'
         continue-on-error: true
         uses: reactivecircus/android-emulator-runner@v2
         with:
@@ -231,16 +232,15 @@ jobs:
           done
           test "$bad" = 0
           sha256sum -c "$RUNNER_TEMP/qa-candidate.sha256"
-      - name: Bounded diagnostic retry gate (not release qualification)
+      - name: Bounded API36 picker retry gate (not release qualification)
         if: always() && !cancelled() && env.FULL_QUALIFICATION != 'true'
         env:
-          API34_UPGRADE: ${{ steps.api34_all.outcome }}
           API36_MEDIA: ${{ steps.api36_media.outcome }}
         run: |
           set -euo pipefail
-          echo "API34_UPGRADE=$API34_UPGRADE API36_MEDIA=$API36_MEDIA"
+          echo "API36_MEDIA=$API36_MEDIA"
           sha256sum -c "$RUNNER_TEMP/qa-candidate.sha256"
-          test "$API34_UPGRADE" = success && test "$API36_MEDIA" = success
+          test "$API36_MEDIA" = success
       - uses: actions/upload-artifact@v4
         if: env.FULL_QUALIFICATION == 'true'
         with:

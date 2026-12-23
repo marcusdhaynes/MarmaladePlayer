@@ -113,21 +113,57 @@ public class ExactUpgradeQualification {
     inst.runOnMainSync(()->ctx.startActivity(deep));
     waitJs("new URL(location.href).searchParams.get('room')==='QA234567'","true",10000);
   }
+  // The picker can replace its accessibility tree while a directory is loading.
+  // Never retain a UiObject2 across this transition, and never tap another package.
+  boolean clickFresh(UiDevice device,BySelector selector,String expectedPackage,long timeoutMs) {
+    long end=SystemClock.elapsedRealtime()+timeoutMs;
+    while(SystemClock.elapsedRealtime()<end){
+      if(!expectedPackage.equals(device.getCurrentPackageName())) return false;
+      try {
+        UiObject2 item=device.findObject(selector);
+        if(item!=null){item.click();return true;}
+      } catch(StaleObjectException stale){
+        android.util.Log.i("SUR-QA","Picker tree refreshed; reacquire selector");
+      }
+      SystemClock.sleep(250);
+    }
+    return false;
+  }
   @Test public void permittedSyntheticMediaPicker() throws Exception {
     open();
     eval("(()=>{const b=document.createElement('button'),i=document.createElement('input');"
-      +"b.textContent='SUR QA select local movie';b.style='position:fixed;left:25%;top:40%;width:50%;height:20%;z-index:2147483647';"
+      +"b.id='surQaSelectMovie';b.textContent='SUR QA select local movie';"
+      +"b.style='position:fixed;left:25%;top:40%;width:50%;height:20%;z-index:2147483647;pointer-events:auto';"
       +"i.type='file';i.accept='video/*';i.style.display='none';b.onclick=()=>i.click();"
-      +"i.onchange=async()=>{const f=i.files[0];if(f)window.__surQaMedia=f.name.startsWith('SUR-QA-local-movie')"
+      +"i.onchange=async()=>{const f=i.files[0];if(f)window.__surQaMedia=f.name==='SUR-QA-local-movie.mp4'"
       +"&&f.size>0&&await f.slice(4,8).text()==='ftyp';};document.body.append(i,b);})()");
-    UiDevice d=UiDevice.getInstance(inst);d.click(d.getDisplayWidth()/2,d.getDisplayHeight()/2);
-    UiObject2 file=d.wait(Until.findObject(By.textContains("SUR-QA-local-movie")),5000);
-    if(file==null){
-      UiObject2 roots=d.wait(Until.findObject(By.descContains("Show roots")),3000);
-      if(roots!=null){roots.click();UiObject2 downloads=d.wait(Until.findObject(By.text("Downloads")),3000);if(downloads!=null)downloads.click();}
-      file=d.wait(Until.findObject(By.textContains("SUR-QA-local-movie")),10000);
+    // Convert the actual DOM button center to Android view screen pixels and
+    // perform a real user tap. Do not synthesize the chooser callback or grant.
+    org.json.JSONArray hit=new org.json.JSONArray(eval("(()=>{const b=document.getElementById('surQaSelectMovie'),r=b.getBoundingClientRect(),"
+       +"x=r.left+r.width/2,y=r.top+r.height/2;return [x/innerWidth,y/innerHeight,document.elementFromPoint(x,y)===b]})()"));
+    assertTrue("Fixture button must really be hittable",hit.getBoolean(2));
+    int[] location=new int[2],size=new int[2];
+    inst.runOnMainSync(()->{view.getLocationOnScreen(location);size[0]=view.getWidth();size[1]=view.getHeight();});
+    assertTrue(size[0]>0 && size[1]>0);
+    UiDevice d=UiDevice.getInstance(inst);
+    assertEquals("Start in actual app",ctx.getPackageName(),d.getCurrentPackageName());
+    assertTrue(d.click(location[0]+(int)(hit.getDouble(0)*size[0]),location[1]+(int)(hit.getDouble(1)*size[1])));
+    long until=SystemClock.elapsedRealtime()+10000;
+    String pickerPackage=null;
+    do {
+      String current=d.getCurrentPackageName();
+      if(current!=null && current.endsWith(".documentsui")) {pickerPackage=current;break;}
+      SystemClock.sleep(250);
+    }while(SystemClock.elapsedRealtime()<until);
+    assertNotNull("Expected Android system DocumentsUI after real tap; current="+d.getCurrentPackageName(),pickerPackage);
+    BySelector movie=By.textContains("SUR-QA-local-movie").pkg(pickerPackage);
+    boolean selected=clickFresh(d,movie,pickerPackage,4000);
+    if(!selected){
+      assertTrue("System picker navigation drawer",clickFresh(d,By.descContains("Show roots").pkg(pickerPackage),pickerPackage,4000));
+      assertTrue("Downloads folder in system picker",clickFresh(d,By.text("Downloads").pkg(pickerPackage),pickerPackage,6000));
+      selected=clickFresh(d,movie,pickerPackage,10000);
     }
-    assertNotNull("Synthetic local movie must be visible in system picker",file);file.click();
+    assertTrue("Synthetic movie must be visible and selected in system picker",selected);
     waitJs("window.__surQaMedia === true","true",15000);
   }
 }
