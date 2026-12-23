@@ -188,11 +188,13 @@ public class MainActivity extends Activity {
           return resp("text/javascript", new ByteArrayInputStream(new byte[0]));
         File slot = sur.activeSlot();
         try {
-          if (slot != null) {
+          // A signed v2 slot can replace only exact approved raster paths.
+          // HTML/JS/CSS/WASM/JSON/native bridge always come from signed APK assets.
+          if (slot != null && sur.remoteAssetAllowed(path.substring(1))) {
             File f = new File(slot, path.substring(1));
             if (f.getCanonicalPath().startsWith(slot.getCanonicalPath() + File.separator) && f.isFile())
-              return resp(mime(path), new FileInputStream(f));
-            // Do not mix the factory back into an activated release.
+              return new WebResourceResponse(mime(path), null, 200, "OK",
+                  Collections.singletonMap("X-Content-Type-Options","nosniff"),new FileInputStream(f));
             return new WebResourceResponse("text/plain", null, 404, "Not Found",
                 Collections.emptyMap(), new ByteArrayInputStream(new byte[0]));
           }

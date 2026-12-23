@@ -3,6 +3,9 @@ plugins { id 'com.android.application' }
 def surVersionCode = (project.findProperty('surVersionCode') ?: '1').toString().toInteger()
 def bundledReleaseId = (project.findProperty('bundledReleaseId') ?: '').toString()
 def bundledBuild = (project.findProperty('bundledBuild') ?: '0').toString()
+// Public app-scoped verification key only; no production pin until provisioned.
+def surV2Pin = (project.findProperty('surV2PublicKey') ?: '').toString()
+if (surV2Pin && !(surV2Pin ==~ /[A-Za-z0-9+\/=]{80,200}/)) throw new GradleException('Invalid v2 public SPKI pin')
 
 android {
     namespace 'com.somniel.sur.marmaladeum'
@@ -16,6 +19,7 @@ android {
         testInstrumentationRunner 'androidx.test.runner.AndroidJUnitRunner'
         buildConfigField 'String', 'BUNDLED_RELEASE_ID', '"' + bundledReleaseId + '"'
         buildConfigField 'int', 'BUNDLED_BUILD', bundledBuild
+        buildConfigField 'String', 'SUR_V2_PUBLIC_KEY_B64', '"' + surV2Pin + '"'
     }
     buildTypes { release { minifyEnabled false } }
     testBuildType 'release'

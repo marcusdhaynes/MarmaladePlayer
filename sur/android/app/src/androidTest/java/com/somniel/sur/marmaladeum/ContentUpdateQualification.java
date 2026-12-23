@@ -52,7 +52,7 @@ public class ContentUpdateQualification {
     signer.update(SurUpdater.canonical(m).getBytes(StandardCharsets.UTF_8));
     byte[] sig=signer.sign();if(badSig)sig[sig.length-1]^=1;
     m.put("signature",new JSONObject().put("algorithm","ecdsa-p256-sha256")
-      .put("keyId","somniel-sur-2026-1").put("value",android.util.Base64.encodeToString(sig,android.util.Base64.NO_WRAP)));
+      .put("keyId",SurUpdater.KEY_ID).put("value",android.util.Base64.encodeToString(sig,android.util.Base64.NO_WRAP)));
     responses.put(MANIFEST,m.toString().getBytes(StandardCharsets.UTF_8));
     responses.put(BLOB+hash,badBlob?"corrupt".getBytes(StandardCharsets.UTF_8):body);
   }

@@ -21,18 +21,20 @@ import java.util.*;
 import java.util.concurrent.atomic.AtomicBoolean;
 
 public final class SurUpdater {
-  static final String MANIFEST_URL = "https://marcusdhaynes.github.io/MarmaladePlayer/sur/stable.json"; // parent: live-confirm
-  static final String KEY_ID = "somniel-sur-2026-1";
-  static final String PUBLIC_KEY_B64 = "MFkwEwYHKoZIzj0CAQYIKoZIzj0DAQcDQgAEA0fCB3qZud+CflzAu+VH17+TOp1UrrFOyNGmkoZ/ItM9VtG+VlQ0r2mcIgtsjUJslwfSAM+UXjkCVZmDCjR/wA==";
+  static final String MANIFEST_URL = "https://marcusdhaynes.github.io/MarmaladePlayer/sur-v2/stable.json";
+  static final String BLOB_BASE = "https://marcusdhaynes.github.io/MarmaladePlayer/sur-v2/objects/";
+  static final String KEY_ID = "marmaladeum-sur-2026-1";
+  static final String PUBLIC_KEY_B64 = BuildConfig.SUR_V2_PUBLIC_KEY_B64;
   static final long THROTTLE = 6L*3600_000, METERED_MAX = 2L<<20, LARGE_DELTA = 25L<<20, HARD_MAX = 128L<<20;
   private final Context ctx; private final SharedPreferences p; private final File root;
-  private final String manifestUrl; private final PublicKey signingKey; private final HttpSource http; private final DownloadPolicy policy;
+  private final String manifestUrl; private final PublicKey signingKey; private final HttpSource http; private final DownloadPolicy policy; private final FactoryContentPolicy factory; private final String blobBase;
   private static final Object ATTEMPT_LOCK=new Object();
   private final Object lifecycleLock=new Object();
   private volatile boolean eligible=true; private volatile long epoch;
   private HttpURLConnection activeConnection;
   private final AtomicBoolean workerRunning=new AtomicBoolean();
   private volatile String selectedId = ""; private volatile boolean selectedProvisional;
+  private volatile Set<String> selectedPassive=Collections.emptySet();
   interface HttpSource { HttpURLConnection open(String address) throws IOException; }
   interface DownloadPolicy { String blocked(long totalMissingBytes); }
   static String downloadGate(long delta,boolean metered,boolean charging) {
@@ -52,22 +54,48 @@ public final class SurUpdater {
     return downloadGate(delta,false,bm!=null&&bm.isCharging());
   }
   private static PublicKey productionKey() {
-    try { return KeyFactory.getInstance("EC").generatePublic(new X509EncodedKeySpec(
-        Base64.decode(PUBLIC_KEY_B64,Base64.DEFAULT))); }
-    catch (GeneralSecurityException e) { throw new IllegalStateException(e); }
+    if(PUBLIC_KEY_B64==null||PUBLIC_KEY_B64.isEmpty())return null;
+    try {
+      PublicKey key=KeyFactory.getInstance("EC").generatePublic(new X509EncodedKeySpec(Base64.decode(PUBLIC_KEY_B64,Base64.DEFAULT)));
+      if(!(key instanceof java.security.interfaces.ECPublicKey))return null;
+      java.security.AlgorithmParameters params=java.security.AlgorithmParameters.getInstance("EC");
+      params.init(new java.security.spec.ECGenParameterSpec("secp256r1"));
+      java.security.spec.ECParameterSpec expected=params.getParameterSpec(java.security.spec.ECParameterSpec.class);
+      java.security.spec.ECParameterSpec actual=((java.security.interfaces.ECPublicKey)key).getParams();
+      return expected.getCurve().equals(actual.getCurve())&&expected.getGenerator().equals(actual.getGenerator())&&
+        expected.getOrder().equals(actual.getOrder())&&expected.getCofactor()==actual.getCofactor()?key:null;
+    } catch(Exception e){return null;}
   }
-  public SurUpdater(Context c) {
-    this(c,"sur",MANIFEST_URL,productionKey(),address -> (HttpURLConnection)new URL(address).openConnection(),delta -> networkGate(c,delta));
-    eligible=false; // Activity must prove a visible, idle trusted page first.
+  static String productionNamespace(PublicKey key,FactoryContentPolicy factory) {
+    if(key==null||factory==null)return "sur-v2-unprovisioned";
+    try{return "sur-v2-"+sha256(key.getEncoded()).substring(0,24)+"-"+factory.fingerprint.substring(0,24);}
+    catch(Exception e){return "sur-v2-unprovisioned";}
   }
-  // Package-private isolated qualification seam. No intent, preference or
-  // JavaScript API changes the production URL, signer, or storage namespace.
+  private static final class NativeConfig {
+    final PublicKey key; final FactoryContentPolicy factory; final String namespace;
+    NativeConfig(Context c){
+      FactoryContentPolicy inventory=FactoryContentPolicy.load(c);
+      PublicKey pin=productionKey();
+      factory=inventory;key=inventory==null?null:pin;
+      namespace=productionNamespace(key,factory);
+    }
+  }
+  public SurUpdater(Context c) {this(c,new NativeConfig(c));}
+  private SurUpdater(Context c,NativeConfig cfg){
+    this(c,cfg.namespace,MANIFEST_URL,BLOB_BASE,cfg.key,address -> (HttpURLConnection)new URL(address).openConnection(),delta -> networkGate(c,delta),cfg.factory);
+    eligible=false;
+  }
+  // Package-private isolated qualification seams. No intent/preference/JS
+  // changes the production pin, URL, factory policy or storage namespace.
   SurUpdater(Context c,String namespace,String manifestUrl,PublicKey key,HttpSource http) {
     this(c,namespace,manifestUrl,key,http,delta -> downloadGate(delta,false,true));
   }
   SurUpdater(Context c,String namespace,String manifestUrl,PublicKey key,HttpSource http,DownloadPolicy policy) {
-    ctx=c; p=c.getSharedPreferences(namespace,0); this.manifestUrl=manifestUrl;
-    signingKey=key; this.http=http; this.policy=policy;
+    this(c,namespace,manifestUrl,manifestUrl.substring(0,manifestUrl.lastIndexOf('/')+1)+"objects/",key,http,policy,null);
+  }
+  SurUpdater(Context c,String namespace,String manifestUrl,String blobBase,PublicKey key,HttpSource http,DownloadPolicy policy,FactoryContentPolicy factory) {
+    ctx=c; p=c.getSharedPreferences(namespace,0); this.manifestUrl=manifestUrl;this.blobBase=blobBase;
+    signingKey=key; this.http=http; this.policy=policy;this.factory=factory;
     root=new File(c.getFilesDir(),namespace); new File(root,"objects").mkdirs(); new File(root,"slots").mkdirs();
     if(!p.contains("installId")) p.edit().putString("installId",UUID.randomUUID().toString())
       .putString("current",BuildConfig.BUNDLED_RELEASE_ID).putInt("buildNumber",BuildConfig.BUNDLED_BUILD).apply();
@@ -75,16 +103,41 @@ public final class SurUpdater {
 
   private File slot(String id) { return new File(new File(root,"slots"),id); }
   public File activeSlot(){ return !selectedId.isEmpty() && new File(slot(selectedId),".complete").isFile() ? slot(selectedId) : null; }
+  // MainActivity may serve only the exact changed passive files approved for
+  // this boot. All executable/interface paths always resolve to APK assets.
+  public boolean remoteAssetAllowed(String path){return factory!=null && selectedPassive.contains(path);}
+  private Set<String> verifiedSlot(String id){
+    if(id.isEmpty()||!new File(slot(id),".complete").isFile())return null;
+    if(factory==null)return Collections.emptySet();
+    if(signingKey==null)return null;
+    try{
+      byte[] raw;
+      try(InputStream in=new FileInputStream(new File(slot(id),".signed-manifest.json"))){raw=readAll(in,256*1024);}
+      JSONObject m=new JSONObject(new String(raw,StandardCharsets.UTF_8));
+      if(!verify(m,signingKey)||!valid(m)||!blobBase.equals(m.getString("blobBaseUrl"))||
+          !id.equals(m.getString("releaseId"))||!factory.verifySlot(m,slot(id)))return null;
+      Set<String> paths=new HashSet<>();JSONArray f=m.getJSONArray("files");
+      for(int i=0;i<f.length();i++){JSONObject object=f.getJSONObject(i);if(factory.changedPassive(object))paths.add(object.getString("path"));}
+      return Collections.unmodifiableSet(paths);
+    }catch(Exception e){return null;}
+  }
+  private void selectCurrent(){
+    String id=p.getString("current","");Set<String> paths=verifiedSlot(id);
+    selectedId=paths==null?"":id;selectedPassive=paths==null?Collections.emptySet():paths;
+    selectedProvisional=false;
+    if(paths==null&&!BuildConfig.BUNDLED_RELEASE_ID.equals(id))p.edit().remove("etag").commit();
+  }
   public long healthTimeoutMs(){ return p.getLong("healthTimeoutMs",8000); }
   public boolean provisional(){ return selectedProvisional; }
   /** Select exactly one release for this WebView boot. Downloads never switch it live. */
   public synchronized void onBoot(){
+    if(signingKey==null){selectedId="";selectedPassive=Collections.emptySet();selectedProvisional=false;return;}
     if(p.contains("provisional")){
-      String next=p.getString("provisional","");
-      if(p.getBoolean("provisionalBooted",false) || !new File(slot(next),".complete").isFile()) rollback();
-      else { selectedId=next; selectedProvisional=true; p.edit().putBoolean("provisionalBooted",true).commit(); return; }
+      String next=p.getString("provisional","");Set<String> paths=verifiedSlot(next);
+      if(p.getBoolean("provisionalBooted",false)||paths==null)rollback();
+      else{selectedId=next;selectedPassive=paths;selectedProvisional=true;p.edit().putBoolean("provisionalBooted",true).commit();return;}
     }
-    selectedId=p.getString("current",""); selectedProvisional=false;
+    selectCurrent();
   }
   public synchronized void healthOk(){
     if(selectedProvisional && selectedId.equals(p.getString("provisional",""))) {
@@ -95,7 +148,7 @@ public final class SurUpdater {
   public synchronized void rollback(){ String bad=p.getString("provisional","");
     Set<String> q=new HashSet<>(p.getStringSet("quarantine",Collections.emptySet())); if(!bad.isEmpty())q.add(bad);
     p.edit().putStringSet("quarantine",q).remove("provisional").remove("provisionalBooted").remove("etag").commit();
-    selectedId=p.getString("current",""); selectedProvisional=false;
+    selectCurrent();
   }
 
   public boolean isEligibleForCheck(){return eligible;}
@@ -117,7 +170,7 @@ public final class SurUpdater {
   }
   private HttpURLConnection open(String url,long attempt) throws IOException {
     requireEligible(attempt);
-    HttpURLConnection c=http.open(url);
+    HttpURLConnection c=http.open(url);c.setInstanceFollowRedirects(false);
     synchronized(lifecycleLock){
       if(allowed(attempt)){activeConnection=c;return c;}
     }
@@ -128,7 +181,7 @@ public final class SurUpdater {
     c.disconnect();
   }
   public void checkAsync(){
-    if(!eligible||!workerRunning.compareAndSet(false,true))return;
+    if(signingKey==null||!eligible||!workerRunning.compareAndSet(false,true))return;
     final long started=epoch;
     new Thread(()->{
       try{check();}catch(Exception e){if(allowed(started))fail();}
@@ -142,6 +195,7 @@ public final class SurUpdater {
       System.currentTimeMillis()+Math.min(THROTTLE,60_000L<<(Math.min(n-1,10)))).apply(); }
 
   public synchronized String check() throws Exception {
+    if(signingKey==null)return "v2-unprovisioned";
     long attempt=epoch;
     if(!allowed(attempt))return "deferred-active";
     try{return checkAllowed(attempt);}
@@ -173,17 +227,21 @@ public final class SurUpdater {
     } finally {close(c);}
     requireEligible(attempt);
     JSONObject m=new JSONObject(new String(raw,StandardCharsets.UTF_8));
-    if(!verify(m,signingKey) || !valid(m)){ fail(); return "untrusted"; }
+    if(!verify(m,signingKey) || !valid(m) || !blobBase.equals(m.getString("blobBaseUrl"))){ fail(); return "untrusted"; }
+    if(factory!=null&&!factory.accepts(m))return "native-apk-required";
     String gate=gates(m,now); if(gate!=null) return "gated:"+gate;
     String id=m.getString("releaseId");
-    if(id.equals(p.getString("current",""))){ store(responseEtag,now); return "current"; }
+    if(id.equals(p.getString("current",""))&&(factory==null||verifiedSlot(id)!=null)){ store(responseEtag,now); return "current"; }
     if(p.getStringSet("quarantine",Collections.emptySet()).contains(id)) return "quarantined";
-    JSONArray files=m.getJSONArray("files"); long delta=0; List<JSONObject> missing=new ArrayList<>();
+    JSONArray files=m.getJSONArray("files"); long delta=0; List<JSONObject> missing=new ArrayList<>(), overlay=new ArrayList<>();
     for(int i=0;i<files.length();i++){ requireEligible(attempt); JSONObject f=files.getJSONObject(i);
+      if(factory!=null&&!factory.changedPassive(f))continue;
+      overlay.add(f);
       File object=new File(new File(root,"objects"),f.getString("sha256"));
       if(!object.isFile() || object.length()!=f.getLong("sizeBytes") || !sha256File(object).equals(f.getString("sha256"))){
         missing.add(f);delta+=f.getLong("sizeBytes");
       } }
+    if(overlay.isEmpty()&&activeSlot()==null){store(responseEtag,now);return "same-native-content";}
     String blocked=policy.blocked(delta);
     if(blocked!=null) return blocked;
     // Keep the original total as the policy threshold throughout this attempt.
@@ -215,19 +273,26 @@ public final class SurUpdater {
         StringBuilder hex=new StringBuilder();
         for(byte v:digest.digest())hex.append(String.format("%02x",v));
         if(count!=size || !hex.toString().equals(f.getString("sha256"))){fail();return "corrupt";}
+        if(factory!=null&&!factory.matchesPassiveMagic(f.getString("path"),temp)){fail();return "unsafe-passive";}
         Files.move(temp.toPath(),object.toPath(),StandardCopyOption.REPLACE_EXISTING,StandardCopyOption.ATOMIC_MOVE);
         completed=true;
       } finally {close(b);if(!completed)Files.deleteIfExists(temp.toPath());}
     }
     requireEligible(attempt);
     File slot=slot(id); slot.mkdirs();
-    for(int i=0;i<files.length();i++){ requireEligible(attempt); JSONObject f=files.getJSONObject(i);
+    Files.deleteIfExists(new File(slot,".complete").toPath());
+    for(JSONObject f:overlay){ requireEligible(attempt);
       File dst=new File(slot,f.getString("path"));
       if(!dst.getCanonicalPath().startsWith(slot.getCanonicalPath()+File.separator)){ fail(); return "escape"; }
       dst.getParentFile().mkdirs();
-      Files.copy(new File(new File(root,"objects"),f.getString("sha256")).toPath(),dst.toPath(),
-        StandardCopyOption.REPLACE_EXISTING); }
+      File object=new File(new File(root,"objects"),f.getString("sha256"));
+      if(factory!=null&&!factory.matchesPassiveMagic(f.getString("path"),object)){fail();return "unsafe-passive";}
+      Files.copy(object.toPath(),dst.toPath(),StandardCopyOption.REPLACE_EXISTING); }
     requireEligible(attempt);
+    if(factory!=null){
+      if(!factory.verifySlot(m,slot)){fail();return "unsafe-passive";}
+      Files.write(new File(slot,".signed-manifest.json").toPath(),raw);
+    }
     Files.write(new File(slot,".complete").toPath(),new byte[0]); // complete LAST
     p.edit().putString("provisional",id).putInt("pendingBuild",m.getInt("buildNumber"))
       .putLong("healthTimeoutMs",m.getJSONObject("health").getLong("timeoutMs"))
