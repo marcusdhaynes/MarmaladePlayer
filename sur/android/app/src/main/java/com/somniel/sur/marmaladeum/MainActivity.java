@@ -22,6 +22,8 @@ import android.provider.Settings;
 import android.util.Rational;
 import android.view.*;
 import android.webkit.*;
+import androidx.webkit.WebViewCompat;
+import androidx.webkit.WebViewFeature;
 import android.widget.FrameLayout;
 import org.json.JSONObject;
 import java.io.*;
@@ -30,11 +32,21 @@ import java.util.regex.*;
 
 public class MainActivity extends Activity {
   static final String ACTION_MEDIA = "com.somniel.sur.marmaladeum.MEDIA";
+  static final String APP_ORIGIN = "https://localhost";
+  static boolean trustedOrigin(Uri u) {
+    return u != null && "https".equals(u.getScheme()) && "localhost".equals(u.getHost())
+        && u.getUserInfo() == null && (u.getPort() == -1 || u.getPort() == 443);
+  }
+  boolean trustedPage() { return web != null && web.getUrl() != null && trustedOrigin(Uri.parse(web.getUrl())); }
+  void denyPendingPermission() {
+    if (pendingPermission != null) { pendingPermission.deny(); pendingPermission = null; }
+  }
   private static final Pattern ROOM =
       Pattern.compile("^(?:[A-Z2-9]{8}|[A-Z2-9]{12})$", Pattern.CASE_INSENSITIVE);
   private WebView web; private SurUpdater sur; private MediaSession session;
   private final Handler h = new Handler(Looper.getMainLooper());
   private ValueCallback<Uri[]> picker; private PermissionRequest pendingPermission;
+  private int pendingPermissionCode, nextPermissionCode = 1200;
   private String pendingRoom = ""; private boolean pageReady, playing;
   private int videoW = 16, videoH = 9;
   private View customView; private WebChromeClient.CustomViewCallback customCallback;
@@ -79,7 +91,9 @@ public class MainActivity extends Activity {
     s.setAllowFileAccess(false); s.setAllowContentAccess(false);
     s.setMediaPlaybackRequiresUserGesture(false);
     s.setMixedContentMode(WebSettings.MIXED_CONTENT_NEVER_ALLOW);
-    web.addJavascriptInterface(new Bridge(), "SurNative");
+    // Preserve the previous Capacitor storage origin; expose native commands
+    // only to a matching main-frame message sender, never a general JS interface.
+    installOriginScopedBridge();
     web.setWebChromeClient(new WebChromeClient() {
       @Override public boolean onShowFileChooser(WebView v, ValueCallback<Uri[]> cb, FileChooserParams p) {
         if (picker != null) picker.onReceiveValue(null);
@@ -92,15 +106,27 @@ public class MainActivity extends Activity {
       }
       @Override public void onPermissionRequest(final PermissionRequest r) {
         runOnUiThread(() -> {
-          List<String> need = new ArrayList<>();
-          for (String res : r.getResources()) {
-            if (PermissionRequest.RESOURCE_VIDEO_CAPTURE.equals(res)) need.add("android.permission.CAMERA");
-            if (PermissionRequest.RESOURCE_AUDIO_CAPTURE.equals(res)) need.add("android.permission.RECORD_AUDIO");
+          if (!trustedPage() || !trustedOrigin(r.getOrigin()) || pendingPermission != null) {
+            r.deny(); return;
           }
-          if (need.isEmpty()) { r.deny(); return; }
+          Set<String> need = new LinkedHashSet<>();
+          String[] requested = r.getResources();
+          if (requested.length == 0) { r.deny(); return; }
+          for (String res : requested) {
+            String perm;
+            if (PermissionRequest.RESOURCE_VIDEO_CAPTURE.equals(res)) perm = "android.permission.CAMERA";
+            else if (PermissionRequest.RESOURCE_AUDIO_CAPTURE.equals(res)) perm = "android.permission.RECORD_AUDIO";
+            else { r.deny(); return; }
+            if (checkSelfPermission(perm) != PackageManager.PERMISSION_GRANTED) need.add(perm);
+          }
+          if (need.isEmpty()) { r.grant(requested); return; }
           pendingPermission = r;
-          requestPermissions(need.toArray(new String[0]), 7);
+          pendingPermissionCode = nextPermissionCode++;
+          requestPermissions(need.toArray(new String[0]), pendingPermissionCode);
         });
+      }
+      @Override public void onPermissionRequestCanceled(PermissionRequest r) {
+        runOnUiThread(() -> { if (pendingPermission == r) pendingPermission = null; });
       }
       @Override public void onShowCustomView(View view, CustomViewCallback cb) {
         if (customView != null) { cb.onCustomViewHidden(); return; }
@@ -117,8 +143,28 @@ public class MainActivity extends Activity {
       }
     });
     web.setWebViewClient(new WebViewClient() {
+      @Override public boolean shouldOverrideUrlLoading(WebView v, WebResourceRequest r) {
+        if (!r.isForMainFrame() || trustedOrigin(r.getUrl())) return false;
+        // Keep the app in the trusted origin. A user-clicked HTTPS link can
+        // open in an external browser, where there is no native app bridge.
+        Uri u = r.getUrl();
+        if (r.hasGesture() && "https".equals(u.getScheme()) && u.getHost() != null
+            && u.getUserInfo() == null) {
+          try { startActivity(new Intent(Intent.ACTION_VIEW, u).addCategory(Intent.CATEGORY_BROWSABLE)); }
+          catch (ActivityNotFoundException ignored) {}
+        }
+        return true;
+      }
+      @Override public void onPageStarted(WebView v, String u, android.graphics.Bitmap icon) {
+        pageReady = false;
+        denyPendingPermission();
+        if (!trustedOrigin(Uri.parse(u))) v.stopLoading();
+      }
       @Override public WebResourceResponse shouldInterceptRequest(WebView v, WebResourceRequest r) {
-        if (!"marmaladeum.sur".equals(r.getUrl().getHost())) return null;
+        if (!trustedOrigin(r.getUrl())) return null;
+        if (!"GET".equals(r.getMethod()))
+          return new WebResourceResponse("text/plain", null, 405, "Method Not Allowed",
+              Collections.emptyMap(), new ByteArrayInputStream(new byte[0]));
         String path = r.getUrl().getPath();
         if (path == null || path.equals("/")) path = "/index.html";
         if (path.endsWith("/sw.js"))
@@ -137,6 +183,7 @@ public class MainActivity extends Activity {
         }
       }
       @Override public void onPageFinished(WebView v, String u) {
+        if (!trustedOrigin(Uri.parse(u))) return;
         pageReady = true;
         if (!pendingRoom.isEmpty()) {
           js("window.__surRouteDeepLink&&window.__surRouteDeepLink('marmaladeplayer://join/"
@@ -149,7 +196,7 @@ public class MainActivity extends Activity {
     String room = roomFromIntent(getIntent());
     boolean tv = (getResources().getConfiguration().uiMode & Configuration.UI_MODE_TYPE_MASK)
         == Configuration.UI_MODE_TYPE_TELEVISION;
-    web.loadUrl("https://marmaladeum.sur/index.html"
+    web.loadUrl(APP_ORIGIN + "/index.html"
         + (room.isEmpty() ? (tv ? "?sur-tv=1" : "") : "?room=" + room));
     sur.checkAsync();
   }
@@ -284,34 +331,69 @@ public class MainActivity extends Activity {
     } else c.show(WindowInsets.Type.systemBars());
   }
 
-  public class Bridge {
-    @JavascriptInterface public void enterPip(int w, int hgt) {
+  private void installOriginScopedBridge() {
+    if (!WebViewFeature.isFeatureSupported(WebViewFeature.WEB_MESSAGE_LISTENER)
+        || !WebViewFeature.isFeatureSupported(WebViewFeature.DOCUMENT_START_SCRIPT)) return;
+    Set<String> onlyApp = Collections.singleton(APP_ORIGIN);
+    Bridge bridge = new Bridge();
+    WebViewCompat.addWebMessageListener(web, "SurNativeTransport", onlyApp,
+        (view, message, origin, mainFrame, reply) -> {
+          if (!mainFrame || !trustedOrigin(origin) || !trustedPage()) return;
+          try {
+            String data = message.getData();
+            if (data == null || data.length() > 16384) return;
+            org.json.JSONArray a = new org.json.JSONArray(data);
+            switch (a.getString(0)) {
+              case "enterPip": bridge.enterPip(a.getInt(1), a.getInt(2)); break;
+              case "enterFloating": bridge.enterFloating(); break;
+              case "returnToApp": bridge.returnToApp(); break;
+              case "shareInvite": bridge.shareInvite(a.getString(1)); break;
+              case "setOrientation": bridge.setOrientation(a.getString(1)); break;
+              case "enterFullscreen": bridge.enterFullscreen(); break;
+              case "exitFullscreen": bridge.exitFullscreen(); break;
+              case "reportPlayback": bridge.reportPlayback(a.getString(1)); break;
+              default: break;
+            }
+          } catch (Exception ignored) {}
+        });
+    // Maintain the exact existing JS API for both bundled and older signed
+    // content. No native object is installed in subframes.
+    WebViewCompat.addDocumentStartJavaScript(web,
+        "(()=>{if(window!==window.top)return;const t=window.SurNativeTransport;if(!t)return;"
+        + "const b={};for(const n of ['enterPip','enterFloating','returnToApp','shareInvite',"
+        + "'setOrientation','enterFullscreen','exitFullscreen','reportPlayback'])"
+        + "b[n]=(...a)=>t.postMessage(JSON.stringify([n,...a]));"
+        + "Object.defineProperty(window,'SurNative',{value:Object.freeze(b),configurable:false});})()",
+        onlyApp);
+  }
+  private class Bridge {
+    public void enterPip(int w, int hgt) {
       videoW = Math.max(1, w); videoH = Math.max(1, hgt);
       runOnUiThread(MainActivity.this::enterPip);
     }
-    @JavascriptInterface public void enterFloating() { runOnUiThread(MainActivity.this::enterFloating); }
-    @JavascriptInterface public void returnToApp() {
+    public void enterFloating() { runOnUiThread(MainActivity.this::enterFloating); }
+    public void returnToApp() {
       runOnUiThread(() -> {
         if (!restoreFloating())
           startActivity(new Intent(MainActivity.this, MainActivity.class)
               .addFlags(Intent.FLAG_ACTIVITY_REORDER_TO_FRONT));
       });
     }
-    @JavascriptInterface public void shareInvite(String url) {
+    public void shareInvite(String url) {
       runOnUiThread(() -> startActivity(Intent.createChooser(
           new Intent(Intent.ACTION_SEND).setType("text/plain")
               .putExtra(Intent.EXTRA_TEXT, url).putExtra(Intent.EXTRA_SUBJECT, "Marmaladeum"),
           "Share room invitation")));
     }
-    @JavascriptInterface public void setOrientation(String mode) {
+    public void setOrientation(String mode) {
       runOnUiThread(() -> setRequestedOrientation(
           mode != null && mode.startsWith("landscape") ? ActivityInfo.SCREEN_ORIENTATION_SENSOR_LANDSCAPE
           : mode != null && mode.startsWith("portrait") ? ActivityInfo.SCREEN_ORIENTATION_SENSOR_PORTRAIT
           : ActivityInfo.SCREEN_ORIENTATION_UNSPECIFIED));
     }
-    @JavascriptInterface public void enterFullscreen() { runOnUiThread(() -> setImmersive(true)); }
-    @JavascriptInterface public void exitFullscreen() { runOnUiThread(() -> setImmersive(false)); }
-    @JavascriptInterface public void reportPlayback(String json) {
+    public void enterFullscreen() { runOnUiThread(() -> setImmersive(true)); }
+    public void exitFullscreen() { runOnUiThread(() -> setImmersive(false)); }
+    public void reportPlayback(String json) {
       try {
         JSONObject o = new JSONObject(json);
         playing = o.optBoolean("playing");
@@ -348,12 +430,18 @@ public class MainActivity extends Activity {
 
   @Override public void onRequestPermissionsResult(int q, String[] perms, int[] results) {
     super.onRequestPermissionsResult(q, perms, results);
-    if (q == 7 && pendingPermission != null) {
-      boolean granted = results.length > 0;
-      for (int r : results) granted &= r == PackageManager.PERMISSION_GRANTED;
-      if (granted) pendingPermission.grant(pendingPermission.getResources());
-      else pendingPermission.deny();
+    if (q == pendingPermissionCode && pendingPermission != null) {
+      PermissionRequest request = pendingPermission;
       pendingPermission = null;
+      boolean granted = results.length > 0 && trustedPage() && trustedOrigin(request.getOrigin());
+      for (String resource : request.getResources()) {
+        if (PermissionRequest.RESOURCE_VIDEO_CAPTURE.equals(resource))
+          granted &= checkSelfPermission("android.permission.CAMERA") == PackageManager.PERMISSION_GRANTED;
+        else if (PermissionRequest.RESOURCE_AUDIO_CAPTURE.equals(resource))
+          granted &= checkSelfPermission("android.permission.RECORD_AUDIO") == PackageManager.PERMISSION_GRANTED;
+        else granted = false;
+      }
+      if (granted) request.grant(request.getResources()); else request.deny();
     }
   }
   @Override protected void onActivityResult(int q, int c, Intent d) {
@@ -377,6 +465,7 @@ public class MainActivity extends Activity {
   }
   @Override protected void onResume() { super.onResume(); if (sur != null) sur.checkAsync(); }
   @Override protected void onDestroy() {
+    denyPendingPermission();
     try { unregisterReceiver(mediaReceiver); } catch (Exception ignored) {}
     restoreFloating();
     stopService(new Intent(this, PlaybackService.class));
