@@ -1,0 +1,70 @@
+name: Exact official Marmaladeum Android boot diagnostic (no signing)
+on:
+  push:
+    branches: [verify/marmaladeum-official-android-boot-diagnostic]
+permissions:
+  contents: read
+jobs:
+  diagnostic:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 18
+    strategy:
+      fail-fast: false
+      matrix:
+        api: [34, 36]
+    steps:
+      - uses: actions/checkout@v4
+        with: {persist-credentials: false}
+      - name: Exact public APK only
+        run: |
+          curl --fail --location --silent --show-error --max-time 60 https://github.com/marcusdhaynes/MarmaladePlayer/releases/download/marmaladeum-android-9cf23482a9/Marmaladeum-Android-9cf23482a9.apk -o "$RUNNER_TEMP/prior.apk"
+          echo "5c642670bf86b2609ed9c746d0e007d06526e0183d676eb806bcf3f7dad32b66  $RUNNER_TEMP/prior.apk"|sha256sum -c -
+      - name: Enable disposable KVM exactly as established runtime tests
+        run: |
+          test -c /dev/kvm
+          echo 'KERNEL=="kvm", GROUP="kvm", MODE="0666", OPTIONS+="static_node=kvm"' | sudo tee /etc/udev/rules.d/99-kvm4all.rules >/dev/null
+          sudo udevadm control --reload-rules
+          sudo udevadm trigger --name-match=kvm
+          sudo udevadm settle
+          test -r /dev/kvm && test -w /dev/kvm
+      - name: Boot and launch exact official APK in isolated emulator
+        timeout-minutes: 10
+        uses: ReactiveCircus/android-emulator-runner@a421e43855164a8197daf9d8d40fe71c6996bb0d
+        with:
+          api-level: ${{ matrix.api }}
+          target: google_apis
+          arch: x86_64
+          profile: pixel_6
+          emulator-options: -no-window -gpu swiftshader_indirect -no-snapshot -noaudio -no-boot-anim -camera-back none
+          disable-animations: true
+          emulator-boot-timeout: 300
+          script: |
+            set -euxo pipefail
+            timeout 20 adb shell getprop sys.boot_completed | grep -q '^1'
+            timeout 20 adb shell getprop ro.kernel.qemu | grep -q '^1'
+            echo "PASS emulator boot"
+            timeout 15 adb shell cmd connectivity airplane-mode enable
+            timeout 15 adb shell svc wifi disable
+            timeout 15 adb shell svc data disable
+            timeout 20 adb shell dumpsys connectivity | grep -i 'Active default network: none'
+            timeout 90 adb install --no-incremental "$RUNNER_TEMP/prior.apk"
+            timeout 60 adb shell am start -W -n app.marmaladeplayer.mobile/.MainActivity | tee "$RUNNER_TEMP/launch.txt"
+            grep -F 'Status: ok' "$RUNNER_TEMP/launch.txt"
+            sleep 15
+            timeout 20 adb shell pidof app.marmaladeplayer.mobile | grep -E '[0-9]'
+            timeout 20 adb shell dumpsys activity activities | grep -E '(mResumedActivity|topResumedActivity).*app[.]marmaladeplayer[.]mobile'
+            timeout 15 adb exec-out screencap -p > "$RUNNER_TEMP/official-launch.png"
+            timeout 20 adb logcat -d -s AndroidRuntime:E > "$RUNNER_TEMP/runtime.txt"
+            if grep -A5 'FATAL EXCEPTION' "$RUNNER_TEMP/runtime.txt" | grep -F 'Process: app.marmaladeplayer.mobile'; then exit 1; fi
+            timeout 20 adb shell am force-stop --user 0 app.marmaladeplayer.mobile
+            echo "PASS exact public native APK offline launch; no signer, update, room or media test"
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: native-official-boot-${{ matrix.api }}
+          path: |
+            ${{ runner.temp }}/launch.txt
+            ${{ runner.temp }}/official-launch.png
+            ${{ runner.temp }}/runtime.txt
+          retention-days: 1
+          if-no-files-found: ignore
