@@ -1,7 +1,8 @@
 // Keyless Marmaladeum Android passive publisher qualifier. Never called by a production signer yet.
 // The hosting adapter must authenticate the exact GitHub run/attempt, immutable archive,
 // successful canonical deployment and permanent APK certificate before calling this pure gate.
-import {sha256,canonical,validate} from '../shared/sur.mjs';
+import {inflateSync} from 'node:zlib';
+import {sha256,canonical,validate,verify,PINNED_B64} from '../shared/sur.mjs';
 const SHA=/^[0-9a-f]{40}$/, HEX=/^[0-9a-f]{64}$/;
 const KEY='marmaladeum-sur-2026-1', APP='marmaladeum';
 const BASE='https://marcusdhaynes.github.io/MarmaladePlayer/sur-v2/objects/';
@@ -81,30 +82,41 @@ function projection(raw,normal){
 // must receive equally strict decoder qualification before widening. Require real PNG
 // header, bounded dimensions, complete chunks, IDAT/IEND, no trailing polyglot bytes.
 // Native BitmapFactory independently checks MIME/dimensions and exact blob hash.
+function crc32(b){let c=0xffffffff;for(const v of b){c^=v;for(let i=0;i<8;i++)c=(c>>>1)^((c&1)?0xedb88320:0);}return (c^0xffffffff)>>>0;}
 function checkPng(data){
  assert(data.length>=57&&data.length<=25*1024*1024&&data.subarray(0,8).equals(Buffer.from('89504e470d0a1a0a','hex')),'unsafe PNG bytes');
- let off=8,first=true,idat=false,end=false,n=0;
+ let off=8,first=true,idat=false,end=false,n=0,w,h,channels;const compressed=[];
  while(off<data.length){assert(++n<=8192&&off+12<=data.length,'PNG chunk bounds');
   const sz=data.readUInt32BE(off),type=data.toString('ascii',off+4,off+8);
   assert(/^[A-Za-z]{4}$/.test(type)&&sz<=data.length-off-12,'PNG malformed chunk');
+  assert(crc32(data.subarray(off+4,off+8+sz))===data.readUInt32BE(off+8+sz),'PNG CRC mismatch');
   if(first){assert(type==='IHDR'&&sz===13,'PNG no first IHDR');
-   const w=data.readUInt32BE(off+8),h=data.readUInt32BE(off+12);
+   w=data.readUInt32BE(off+8);h=data.readUInt32BE(off+12);
+   const depth=data[off+16],color=data[off+17];channels=({0:1,2:3,4:2,6:4})[color];
+   assert(depth===8&&channels&&data[off+18]===0&&data[off+19]===0&&data[off+20]===0,'PNG unsupported format');
    assert(w>0&&h>0&&w<=8192&&h<=8192&&w*h<=32*1024*1024,'PNG dimensions rejected');first=false;
   }else assert(type!=='IHDR','PNG duplicate header');
-  if(type==='IDAT')idat=true;
+  if(type==='IDAT'){idat=true;compressed.push(data.subarray(off+8,off+8+sz));}
   if(type==='IEND'){assert(sz===0&&idat&&off+12===data.length,'PNG incomplete/trailing bytes');end=true;break;}
   off+=12+sz;
  }
  assert(end,'PNG missing end');
+ const stride=w*channels+1, expected=stride*h;
+ assert(expected<=128*1024*1024,'PNG decoded budget');
+ const decoded=inflateSync(Buffer.concat(compressed),{maxOutputLength:expected});
+ assert(decoded.length===expected,'PNG decoded length');
+ for(let p=0;p<decoded.length;p+=stride)assert(decoded[p]<=4,'PNG invalid scanline filter');
 }
 function verifyLive(normal,live,p){same(read(normal,p),read(live,p),'actual public byte mismatch '+p);}
-export function qualifyPassiveRelease({approved,factory,factoryInventory,nativeSourceHtml,currentSourceHtml,currentSourceSw,workflowBytes,normal,live,sourceSha,runNumber,createdAt,publishedFloor=0}){
+export function qualifyPassiveRelease({approved,factory,factoryInventory,nativeSourceHtml,currentSourceHtml,currentSourceSw,workflowBytes,normal,live,sourceSha,runNumber,createdAt,publishedFloor=0,previous=null}){
  assert(approved&&SHA.test(approved.nativeSourceSha)&&HEX.test(approved.nativeApkSha256)&&
   HEX.test(approved.factoryInventorySha256)&&HEX.test(approved.bridgeSha256)&&HEX.test(approved.nativeHtmlSha256)&&
   HEX.test(approved.sourceSwSha256)&&HEX.test(approved.workflowSha256)&&
-  Number.isInteger(approved.nativeVersionCode)&&approved.nativeVersionCode>0,'unapproved native baseline');
+  Number.isInteger(approved.nativeVersionCode)&&approved.nativeVersionCode>0&&Number.isInteger(approved.nativeBundledBuild)&&approved.nativeBundledBuild>=0&&
+  typeof approved.publicSpkiB64==='string'&&approved.publicSpkiB64!==PINNED_B64,'unapproved native baseline');
  assert(SHA.test(sourceSha)&&Number.isInteger(runNumber)&&runNumber>0&&runNumber<=1000000000,'invalid exact source/run');
  const buildNumber=1000000+runNumber;
+ assert(buildNumber>approved.nativeBundledBuild,'below native bundled floor');
  assert(Number.isInteger(publishedFloor)&&publishedFloor>=0&&buildNumber>publishedFloor,'nonmonotonic build');
  assert(/^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}Z$/.test(createdAt)&&Number.isFinite(Date.parse(createdAt)),'invalid createdAt');
  assert(Buffer.isBuffer(workflowBytes)&&sha256(workflowBytes)===approved.workflowSha256,'normal workflow digest not approved');
@@ -112,6 +124,13 @@ export function qualifyPassiveRelease({approved,factory,factoryInventory,nativeS
  same(currentSourceHtml,nativeSourceHtml,'native-apk-required: source HTML changed');
  assert(Buffer.isBuffer(currentSourceSw)&&sha256(currentSourceSw)===approved.sourceSwSha256,'native-apk-required: service worker source changed');
  verifyInventory(factory,factoryInventory,approved);
+ if(previous===null)assert(publishedFloor===0&&approved.genesisApproved===true,'genesis not approved');
+ else{
+  assert(validate(previous).ok&&previous.appId===APP&&previous.channel==='stable'&&previous.blobBaseUrl===BASE&&previous.signature?.keyId===KEY&&
+   verify(previous,{[KEY]:approved.publicSpkiB64})&&previous.buildNumber===publishedFloor,'previous signed stable not authenticated');
+  assert(previous.files.length===factory.size,'previous factory mismatch');
+  for(const f of previous.files){const b=read(factory,f.path);assert((sha256(b)===f.sha256&&b.length===f.sizeBytes)||/\\.png$/i.test(f.path),'previous privileged content changed');}
+ }
  same(nativeHtml(nativeSourceHtml,approved.nativeSourceSha),read(factory,'index.html'),'unapproved native factory transformation');
  const projected=projection(currentSourceHtml,normal);projected.add('sur-bridge.js');
  assert(projected.size===factory.size&&[...projected].every(p=>factory.has(p)),'native-apk-required: native path inventory changed');
@@ -141,7 +160,7 @@ export function qualifyPassiveRelease({approved,factory,factoryInventory,nativeS
   manifestFiles.push({path:p,kind:'interface',sha256:sha256(data),sizeBytes:data.length});total+=data.length;
  }
  assert(delta<=128*1024*1024,'native-apk-required: delta exceeds hard cap');
- if(!changed)return {status:'unchanged-factory',sourceSha,noPublication:true};
+ if(previous?canonical(previous.files)===canonical(manifestFiles):!changed)return {status:'unchanged-factory-or-stable',sourceSha,noPublication:true};
  const tree=sha256(Buffer.from(manifestFiles.map(x=>x.path+':'+x.sha256).join('\n'))).slice(0,16);
  const manifest={schemaVersion:2,appId:APP,channel:'stable',releaseId:APP+'-'+tree+'-'+buildNumber,version:'1.0.0',
   buildNumber,createdAt,expiresAt:null,minNativeVersion:'1.0.0',minSurVersion:'0.1.0',bridge:{min:1,max:1},entrypoint:'index.html',
