@@ -32,7 +32,7 @@ probe(){
  adb shell am force-stop --user 0 app.marmaladeplayer.fixture
  echo "Starting test phase $1 with exact code $2"
  timeout 240 adb shell am instrument --user 0 -w -r -e mode "$1" -e code "$2" "$runner"|tee "$d/$1.log"
- grep -Fq "PASS MARMALADE NATIVE $1 code=$2" "$d/$1.log"
+ grep -Fq "PASS MARMALADE LOCAL $1 code=$2" "$d/$1.log"
  grep -Fq 'INSTRUMENTATION_CODE: -1' "$d/$1.log"
  ! grep -Fq 'FAIL MARMALADE NATIVE' "$d/$1.log"
 }
@@ -46,4 +46,6 @@ test "$(adb shell dumpsys package "$pkg"|sed -n 's/^[[:space:]]*firstInstallTime
 adb shell am force-stop --user 0 "$pkg"
 sleep 10
 ! adb shell pidof "$pkg"|grep -Eq '[0-9]'
-echo "PASS exact permanent-signer Marmaladeum native app $old -> $new; existing data, offline synthetic video and Android PiP retained; force-stopped process absent. Not a real room or international transport test."
+echo "PASS exact permanent-signer Marmaladeum local media/data migration $old -> $new; existing synthetic data, offline 1080p playback/seek, OS PiP entry and force-stopped process absence passed. Not a real room or international transport test."
+if grep -q "HOLD PIP RETURN" "$d/seed.log" "$d/upgrade.log" "$d/reopen.log"; then echo "HOLD full native qualification: at least one real OS PiP return unqualified"; exit 42; fi
+echo "PASS real OS PiP return for all phases; full local qualification"
