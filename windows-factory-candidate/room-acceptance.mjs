@@ -91,7 +91,7 @@ class Page {
   const id=(await this.call('DOM.querySelector',{nodeId:root,selector:'#fileInput'})).nodeId;assert.ok(id);
   await this.call('DOM.setFileInputFiles',{nodeId:id,files:[resolve(process.env.SYNTH_VIDEO)]});
  }
- snapshot(){return this.eval(`(()=>{const b=window.MarmaladeAddonBridge,s=b.state,v=b.media;return {role:s.role,source:s.source,code:s.code,peerOpen:!!s.peer?.open,guestOpen:!!s.guestConn?.open,hostCount:s.connections.size,broadcasting:s.broadcasting,fileReady:s.fileReady,hostPlaying:s.hostPlaying,roomWantsPlay:s.roomWantsPlay,sharedTime:s.sharedTime,duration:s.sharedDuration,expected:b.expectedHostTime(),pending:s.pendingTransport?.id||0,ack:s.lastTransportAck?.id||0,time:v.currentTime,width:v.videoWidth,height:v.videoHeight,paused:v.paused,ready:v.readyState,remote:!!v.srcObject,frames:v.getVideoPlaybackQuality().totalVideoFrames,allowBuffer:s.allowOriginalBuffer,guestWelcome:s.guestWelcomeConfirmed,status:document.getElementById('connectionText')?.textContent||'',signalCount:window.__fixtureTransport.signals}})()`)}
+ snapshot(){return this.eval(`(()=>{const b=window.MarmaladeAddonBridge,s=b.state,v=b.media;return {role:s.role,source:s.source,code:s.code,peerOpen:!!s.peer?.open,guestOpen:!!s.guestConn?.open,hostCount:s.connections.size,broadcasting:s.broadcasting,fileReady:s.fileReady,hostPlaying:s.hostPlaying,roomWantsPlay:s.roomWantsPlay,sharedTime:s.sharedTime,duration:s.sharedDuration,expected:b.expectedHostTime(),pending:s.pendingTransport?.id||0,ack:s.lastTransportAck?.id||0,time:v.currentTime,mediaDuration:v.duration,width:v.videoWidth,height:v.videoHeight,paused:v.paused,ready:v.readyState,remote:!!v.srcObject,frames:v.getVideoPlaybackQuality().totalVideoFrames,allowBuffer:s.allowOriginalBuffer,guestWelcome:s.guestWelcomeConfirmed,status:document.getElementById('connectionText')?.textContent||'',signalCount:window.__fixtureTransport.signals}})()`)}
  stats(){return this.eval(`(async()=>{const rows=[];for(const {pc,probe} of window.__fixtureTransport.pcs){if(probe)continue;const s=await pc.getStats();for(const r of s.values()){if((r.type==='inbound-rtp'||r.type==='outbound-rtp')&&(r.kind==='video'||r.mediaType==='video'))rows.push({type:r.type,decoded:r.framesDecoded,encoded:r.framesEncoded,packets:r.packetsReceived||r.packetsSent,width:r.frameWidth,height:r.frameHeight,codec:s.get(r.codecId)?.mimeType,ice:pc.iceConnectionState});if(r.type==='transport'&&r.selectedCandidatePairId){const p=s.get(r.selectedCandidatePairId);if(p)rows.push({type:'pair',ice:pc.iceConnectionState,local:s.get(p.localCandidateId)?.candidateType,remote:s.get(p.remoteCandidateId)?.candidateType});}}}return rows})()`)}
  marker(){return this.eval(`(()=>{const v=window.MarmaladeAddonBridge.media;if(v.readyState<2||!v.videoWidth)return null;const c=document.createElement('canvas');c.width=64;c.height=36;const p=c.getContext('2d');p.drawImage(v,0,0,64,36);return [...p.getImageData(5,5,1,1).data].slice(0,3)})()`)}
  seek(frac){return this.eval(`(()=>{const e=document.getElementById('seek');if(e.disabled)return false;e.value=String(${Math.round(frac*1000)});e.dispatchEvent(new Event('input',{bubbles:true}));e.dispatchEvent(new Event('change',{bubbles:true}));return true})()`)}
@@ -135,9 +135,7 @@ try{
  // Ordinary host pause and exact shared source clock.
  await host.click('playPause');const before=await host.snapshot();
  console.log('PASS host pause',await pausedClock(before.time));
- await host.seek(18/loaded.duration || 18/42);
- // Duration for host is read from actual media, not shared guest duration.
- let h=await host.snapshot();if(Math.abs(h.time-18)>1.5)await host.eval("window.MarmaladeAddonBridge.seekToTime(18);true");
+ assert.ok(await host.seek(18/loaded.mediaDuration),"host scrubber enabled");
  console.log('PASS actual host seek at 18s',await pausedClock(18));
  await host.click('playPause');await until(async()=>{const g=await guest.snapshot();return g.hostPlaying&&!g.paused&&g.ready>=2},'guest resumes from host control');
  const green=await waitMarker(guest,1);console.log('PASS remote decoded green source marker after host seek',green);
@@ -145,7 +143,7 @@ try{
  await guest.click('playPause');
  const guestPaused=await until(async()=>{const h=await host.snapshot(),g=await guest.snapshot();return h.paused&&!h.roomWantsPlay&&!g.hostPlaying&&h.ack>0&&!g.pending?{host:h.time,guest:g.sharedTime,ack:h.ack}:false},'guest pause reaches host and is acknowledged');
  console.log('PASS guest pause acknowledged',guestPaused);
- await guest.seek(31/42);
+ assert.ok(await guest.seek(31/loaded.mediaDuration),"guest scrubber enabled");
  const guestSeek=await until(async()=>{const h=await host.snapshot(),g=await guest.snapshot();return h.paused&&Math.abs(h.time-31)<1.0&&Math.abs(g.sharedTime-h.time)<1.0&&h.ack>guestPaused.ack&&!g.pending?{host:h.time,guest:g.sharedTime,ack:h.ack}:false},'guest scrubber seek reaches host and is acknowledged');
  console.log('PASS guest seek acknowledged',guestSeek);
  await guest.click('playPause');
