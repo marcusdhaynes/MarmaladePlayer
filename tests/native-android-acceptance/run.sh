@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 set -euo pipefail
-adb(){ timeout 30 "$(command -v adb)" "$@"; }
+adb(){ timeout 30 "$(type -P adb)" "$@"; }
 trap 'rc=$?; if ((rc)); then adb logcat -d -t 700 -s AndroidRuntime ActivityManager chromium libc DEBUG || true; fi' EXIT
 test "$(adb shell getprop ro.kernel.qemu | tr -d '\r')" = 1
 pkg=app.marmaladeplayer.mobile
