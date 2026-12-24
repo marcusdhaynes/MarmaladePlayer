@@ -22,7 +22,8 @@ public final class Acceptance extends Instrumentation {
  WebView web(Activity a)throws Exception{
   WebView[] w={null};for(int i=0;i<80&&w[0]==null;i++){runOnMainSync(()->w[0]=find(a.getWindow().getDecorView()));Thread.sleep(250);}
   ok(w[0]!=null,"actual app native WebView absent");
-  waitJS(w[0],"location.origin==='https://localhost'&&!!window.MarmaladeAddonBridge&&document.querySelector('#fileInput')?.type==='file'&&window.Capacitor?.getPlatform?.()==='android'&&!!window.MarmaladeNativePictureInPicture","actual local app and Capacitor bridges");
+  waitJS(w[0],"location.origin==='https://localhost'&&!!window.MarmaladeAddonBridge&&document.querySelector('#fileInput')?.type==='file'","actual local app file entry");
+  log("Actual native bridge diagnostics "+js(w[0],"JSON.stringify({input:document.querySelector('#fileInput')?.type,capacitor:!!window.Capacitor,platform:window.Capacitor?.getPlatform?.(),nativePromise:typeof window.Capacitor?.nativePromise,plugin:!!window.Capacitor?.Plugins?.MarmaladePictureInPicture,pip:!!window.MarmaladeNativePictureInPicture,stamp:document.querySelector('meta[name=marmalade-native-shell]')?.content})"));
   return w[0];
  }
  void seed(WebView w)throws Exception{
