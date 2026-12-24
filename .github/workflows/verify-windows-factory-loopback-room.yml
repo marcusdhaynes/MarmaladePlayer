@@ -1,0 +1,97 @@
+name: Marmaladeum held exact EXE local room qualification
+on:
+  push:
+    branches: [verify/windows-factory-loopback-room]
+permissions:
+  contents: read
+  actions: read
+concurrency:
+  group: marmaladeum-held-loopback-room
+  cancel-in-progress: true
+jobs:
+  two-windows:
+    runs-on: windows-2022
+    timeout-minutes: 18
+    steps:
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09
+        with:
+          persist-credentials: false
+          fetch-depth: 0
+      - uses: actions/setup-node@a0853c24544627f65ddf259abe73b1d18a591444
+        with:
+          node-version: '24'
+      - name: Reuse exact previously qualified held binary; no build, release or source changes
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          exact=fe5ebfbb86e1a7be9adfc656371d912875b66eb4
+          changed=$(git diff --name-only "$exact" HEAD | grep -vE '^(windows-factory-candidate/room-acceptance\.mjs|windows-factory-candidate/ROOM-REVIEW\.md|\.github/workflows/verify-windows-factory-loopback-room\.yml)$' || true)
+          test -z "$changed"
+          node --check windows-factory-candidate/room-acceptance.mjs
+          mkdir -p "$RUNNER_TEMP/marmalade-held-room"
+          gh api "repos/$GITHUB_REPOSITORY/actions/artifacts/17730114302/zip" > "$RUNNER_TEMP/marmalade-held-room/factory.zip"
+          printf '%s  %s\n' '0c8625979773772a34993cbb3f38e13e076b78deeea7758aaabc557746ff3268' "$RUNNER_TEMP/marmalade-held-room/factory.zip" | sha256sum -c -
+          python -c "import os,zipfile,pathlib; d=pathlib.Path(os.environ['RUNNER_TEMP'])/'marmalade-held-room';z=zipfile.ZipFile(d/'factory.zip'); n='Marmaladeum-windows-x64-factory-unsigned.exe';assert z.namelist()==[n],z.namelist();p=d/'single';p.mkdir();(p/n).write_bytes(z.read(n))"
+          printf '%s  %s\n' '372b33e862b98ee6e9b6908dfc935385742e2f9bc16f302e4d21a024c05ea085' "$RUNNER_TEMP/marmalade-held-room/single/Marmaladeum-windows-x64-factory-unsigned.exe" | sha256sum -c -
+      - name: Install pinned synthetic room dependency and generate silent 1080p timestamp-marked media
+        shell: pwsh
+        run: |
+          $ErrorActionPreference='Stop'
+          $deps=Join-Path $env:RUNNER_TEMP 'marmalade-room-fixture-deps'
+          New-Item -ItemType Directory -Force $deps | Out-Null
+          npm install --ignore-scripts --no-audit --no-fund --no-save --prefix $deps peerjs@1.5.5 peer@1.0.2 express@4.21.2
+          if ($LASTEXITCODE -ne 0) { throw 'Pinned disposable signaling dependencies unavailable' }
+          "ROOM_FIXTURE_DEPS=$deps" | Out-File -Append $env:GITHUB_ENV
+          if (!(Get-Command ffmpeg -ErrorAction SilentlyContinue)) { choco install ffmpeg -y --no-progress; if ($LASTEXITCODE -ne 0) { throw 'FFmpeg install failed' }; $env:Path += ';C:\ProgramData\chocolatey\bin' }
+          $media=Join-Path $env:RUNNER_TEMP 'marmaladeum-synthetic-1080p-silent.webm'
+          $filter="drawbox=x=0:y=0:w=600:h=350:color=red:t=fill:enable='lt(t,15)',drawbox=x=0:y=0:w=600:h=350:color=lime:t=fill:enable='between(t,15,27)',drawbox=x=0:y=0:w=600:h=350:color=blue:t=fill:enable='gte(t,27)'"
+          ffmpeg -hide_banner -loglevel error -y -f lavfi -i 'testsrc2=size=1920x1080:rate=24' -vf $filter -t 55 -an -c:v libvpx -b:v 2M -deadline realtime -cpu-used 8 -threads 4 -g 24 $media
+          if ($LASTEXITCODE -ne 0) { throw 'Generate silent 1080p test clip failed' }
+          $streams=ffprobe -v error -show_entries stream=codec_type,width,height -of json $media | ConvertFrom-Json
+          if (@($streams.streams).Count -ne 1 -or $streams.streams[0].codec_type -ne 'video' -or $streams.streams[0].width -ne 1920 -or $streams.streams[0].height -ne 1080) { throw 'Only generated silent 1080p video allowed' }
+          "SYNTH_VIDEO=$media" | Out-File -Append $env:GITHUB_ENV
+          "EXACT_SOURCE=fe5ebfbb86e1a7be9adfc656371d912875b66eb4" | Out-File -Append $env:GITHUB_ENV
+      - name: Exact two disposable WebView2 profiles, loopback-only signal and ICE fixtures
+        shell: pwsh
+        run: |
+          $ErrorActionPreference='Stop'
+          $dir=Join-Path $env:RUNNER_TEMP 'marmalade-held-room/single'
+          $exe=Join-Path $dir 'Marmaladeum-windows-x64-factory-unsigned.exe'
+          $hash=(Get-FileHash -LiteralPath $exe -Algorithm SHA256).Hash.ToLowerInvariant()
+          if ($hash -ne '372b33e862b98ee6e9b6908dfc935385742e2f9bc16f302e4d21a024c05ea085' -or (Get-Item -LiteralPath $exe).Length -ne 29344256) { throw 'Wrong exact prior qualified EXE' }
+          if (@(Get-ChildItem -LiteralPath $dir -Recurse -File).Count -ne 1) { throw 'Unexpected companion file' }
+          $runtime=@(Get-ChildItem -LiteralPath "${env:ProgramFiles(x86)}\Microsoft\EdgeWebView\Application" -Filter 'msedgewebview2.exe' -File -Recurse -ErrorAction SilentlyContinue)
+          $runtime+=@(Get-ChildItem -LiteralPath "$env:ProgramFiles\Microsoft\EdgeWebView\Application" -Filter 'msedgewebview2.exe' -File -Recurse -ErrorAction SilentlyContinue)
+          $runtime=@($runtime | Sort-Object FullName -Unique)
+          if ($runtime.Count -lt 1) { throw 'System WebView2 not installed' }
+          $rules=@();$oldProfiles=@(Get-NetFirewallProfile | Select-Object Name,Enabled);$processes=@()
+          try {
+            Set-NetFirewallProfile -Profile Domain,Private,Public -Enabled True
+            foreach ($program in (@($exe)+@($runtime | ForEach-Object FullName))) {
+              $name='Marmaladeum-held-room-CI-'+[guid]::NewGuid().ToString()
+              New-NetFirewallRule -Name $name -DisplayName $name -Direction Outbound -Action Block -Program $program -Profile Any -Enabled True | Out-Null
+              $rules+=$name;$rule=Get-NetFirewallRule -Name $name
+              if ($rule.Enabled -ne 'True' -or $rule.Action -ne 'Block') { throw 'Cannot prove external outbound block' }
+            }
+            if (@(Get-NetFirewallProfile | Where-Object Enabled -ne 'True').Count -ne 0) { throw 'Firewall not enabled' }
+            foreach ($port in @(19223,19224)) {
+              $env:WEBVIEW2_USER_DATA_FOLDER=Join-Path $env:RUNNER_TEMP ('marmaladeum-room-profile-'+$port+'-'+[guid]::NewGuid())
+              $env:WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS="--disable-background-networking --disable-component-update --disable-sync --remote-debugging-port=$port --remote-debugging-address=127.0.0.1 --disable-features=WebRtcHideLocalIpsWithMdns --disable-backgrounding-occluded-windows --disable-renderer-backgrounding"
+              $p=Start-Process -FilePath $exe -WorkingDirectory $dir -PassThru;$processes+=$p
+            }
+            node windows-factory-candidate/room-acceptance.mjs
+            if ($LASTEXITCODE -ne 0) { throw 'Actual local two-peer room gate failed; hold candidate' }
+            foreach ($p in $processes) {
+              $p.Refresh()
+              if ($p.HasExited -or !$p.CloseMainWindow() -or !$p.WaitForExit(15000) -or $p.ExitCode -ne 0) { throw 'Disposable peer did not close gracefully' }
+            }
+            if (@(Get-ChildItem -LiteralPath $dir -Recurse -Force -File).Count -ne 1) { throw 'Companion file appeared' }
+            if ((Get-FileHash -LiteralPath $exe -Algorithm SHA256).Hash.ToLowerInvariant() -ne $hash) { throw 'Changed held binary' }
+            Write-Host 'PASS exact previously held EXE ran two disposable local room peers, both gracefully closed. Fixture-only, no live provider.'
+          } finally {
+            foreach ($p in $processes) { if (!$p.HasExited) { Stop-Process -Id $p.Id -Force -ErrorAction SilentlyContinue } }
+            foreach ($name in $rules) { Remove-NetFirewallRule -Name $name -ErrorAction SilentlyContinue }
+            foreach ($old in $oldProfiles) { Set-NetFirewallProfile -Profile $old.Name -Enabled $old.Enabled -ErrorAction SilentlyContinue }
+          }
