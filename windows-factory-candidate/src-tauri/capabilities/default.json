@@ -1,0 +1,11 @@
+{
+  "identifier": "default",
+  "description": "Core desktop window features for local Marmaladeum UI",
+  "windows": [
+    "main"
+  ],
+  "permissions": [
+    "core:default",
+    "core:window:allow-set-fullscreen"
+  ]
+}
