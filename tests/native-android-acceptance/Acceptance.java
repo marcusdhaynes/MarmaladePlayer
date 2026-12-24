@@ -3,6 +3,9 @@ import android.app.*;
 import android.content.*;
 import android.os.Bundle;
 import android.view.*;
+import android.view.accessibility.*;
+import android.accessibilityservice.AccessibilityServiceInfo;
+import android.graphics.Rect;
 import android.webkit.*;
 import java.util.concurrent.*;
 import java.io.*;
@@ -36,6 +39,47 @@ public final class Acceptance extends Instrumentation {
   js(w,"window.__fixtureRead=null;let r=indexedDB.open('marmalade-acceptance-only',1);r.onupgradeneeded=()=>{r.transaction.abort();window.__fixtureRead=false};r.onerror=()=>window.__fixtureRead=false;r.onsuccess=()=>{let db=r.result,t=db.transaction('proof','readonly').objectStore('proof').get('fixture');t.onsuccess=()=>{db.close();window.__fixtureRead=t.result==='synthetic-marker'};t.onerror=()=>window.__fixtureRead=false};true");
   waitJS(w,"window.__fixtureRead===true","retained synthetic IndexedDB");
  }
+ void tap(UiAutomation u,Rect b){
+  long t=android.os.SystemClock.uptimeMillis();MotionEvent down=MotionEvent.obtain(t,t,MotionEvent.ACTION_DOWN,b.centerX(),b.centerY(),0);
+  down.setSource(InputDevice.SOURCE_TOUCHSCREEN);u.injectInputEvent(down,true);down.recycle();
+  long up=android.os.SystemClock.uptimeMillis();MotionEvent end=MotionEvent.obtain(t,up,MotionEvent.ACTION_UP,b.centerX(),b.centerY(),0);
+  end.setSource(InputDevice.SOURCE_TOUCHSCREEN);u.injectInputEvent(end,true);end.recycle();
+ }
+ AccessibilityNodeInfo returnControl(AccessibilityNodeInfo n,List<String> labels){
+  if(n==null)return null;
+  String id=String.valueOf(n.getViewIdResourceName()),desc=String.valueOf(n.getContentDescription()),name=String.valueOf(n.getText());
+  if(!desc.equals("null")||!name.equals("null"))labels.add(id+"|"+desc+"|"+name);
+  String label=(id+" "+desc+" "+name).toLowerCase(Locale.ROOT);
+  if(n.isVisibleToUser()&&label.matches(".*(?:expand(?:_button)?|fullscreen(?:_button)?|full.screen|return to marmaladeum|reopen the full player).*"))return n;
+  for(int i=0;i<n.getChildCount();i++){AccessibilityNodeInfo q=returnControl(n.getChild(i),labels);if(q!=null)return q;}
+  return null;
+ }
+ void restoreSystemPip(Activity a)throws Exception{
+  // Use the real emulator OS PiP UI, not JavaScript's absent lazy-return
+  // wrapper or synthetic background startActivity. No user device is involved.
+  UiAutomation u=getUiAutomation();AccessibilityServiceInfo info=u.getServiceInfo();
+  info.flags|=AccessibilityServiceInfo.FLAG_RETRIEVE_INTERACTIVE_WINDOWS|AccessibilityServiceInfo.FLAG_REPORT_VIEW_IDS;
+  u.setServiceInfo(info);
+  Rect bounds=null;for(int n=0;n<20&&bounds==null;n++){for(AccessibilityWindowInfo w:u.getWindows())if(w.isInPictureInPictureMode()){Rect b=new Rect();w.getBoundsInScreen(b);if(!b.isEmpty()){bounds=b;break;}}if(bounds==null)Thread.sleep(250);}
+  ok(bounds!=null,"actual system PiP accessibility window not found");
+  log("Actual system PiP bounds "+bounds);
+  tap(u,bounds);Thread.sleep(800);
+  List<String> labels=new ArrayList<>();
+  AccessibilityNodeInfo control=null;
+  for(int n=0;n<12&&control==null;n++){
+   labels.clear();for(AccessibilityWindowInfo w:u.getWindows()){
+    AccessibilityNodeInfo root=w.getRoot();
+    if(root==null||!"com.android.systemui".contentEquals(String.valueOf(root.getPackageName())))continue;
+    control=returnControl(root,labels);if(control!=null)break;
+   }
+   if(control==null)Thread.sleep(250);
+  }
+  log("Actual OS PiP controls "+labels);
+  ok(control!=null,"real OS PiP expand/return control unavailable");
+  Rect cb=new Rect();control.getBoundsInScreen(cb);ok(!cb.isEmpty(),"OS return control without bounds");tap(u,cb);
+  for(int n=0;n<60&&pip(a);n++)Thread.sleep(250);
+  ok(!pip(a),"real Android OS PiP expand/return did not restore activity");
+ }
  void play(WebView w,Activity a)throws Exception{
   // Fixture-only file selection: real packaged app fileInput handler, no
   // external room, service, network, media account, audio or native overlay permission.
@@ -59,13 +103,8 @@ public final class Acceptance extends Instrumentation {
   for(int n=0;n<40&&!pip(a);n++)Thread.sleep(250);
   ok(pip(a),"Android OS rejected actual app PiP");
   waitJS(w,"document.body.classList.contains('native-pip-active')&&document.querySelector('#player').videoWidth===1920","video-only actual native PiP view");
-  // The existing app lazily creates an enter-only wrapper when native-entry
-  // bootstraps before Capacitor. Use the actual registered native return
-  // plugin (same Activity action as OS PiP close) without replacing JS.
   log("PASS actual Android OS PiP entered with decoded 1080p media");
-  check(w,"(()=>{const p=window.Capacitor?.Plugins?.MarmaladePictureInPicture;if(typeof p?.returnToApp!==\'function\')return false;p.returnToApp().catch(()=>{});return true})()","actual registered native return plugin");
-  for(int n=0;n<40&&pip(a);n++)Thread.sleep(250);
-  ok(!pip(a),"Android PiP return did not restore app");
+  restoreSystemPip(a);
   waitJS(w,"document.querySelector('#player').videoWidth===1920&&document.querySelector('#player').currentTime>5&&!document.body.classList.contains('native-pip-active')","same WebView retained movie and position after PiP");
   log("PASS actual native local synthetic 1080p video decode, play/pause, seek, Android OS PiP and same movie return");
  }
