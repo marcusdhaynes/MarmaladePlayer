@@ -109,7 +109,7 @@ function checkPng(data){
  for(let p=0;p<decoded.length;p+=stride)assert(decoded[p]<=4,'PNG invalid scanline filter');
 }
 function verifyLive(normal,live,p){same(read(normal,p),read(live,p),'actual public byte mismatch '+p);}
-export function qualifyPassiveRelease({approved,factory,factoryInventory,nativeSourceHtml,currentSourceHtml,currentSourceSw,workflowBytes,normal,live,sourceSha,runNumber,createdAt,publishedFloor=0,previous=null}){
+export function qualifyPassiveRelease({approved,factory,factoryInventory,nativeSourceHtml,currentSourceHtml,currentSourceSw,workflowBytes,normal,live,liveCanonical,sourceSha,runNumber,createdAt,publishedFloor=0,previous=null}){
  assert(approved&&SHA.test(approved.nativeSourceSha)&&HEX.test(approved.nativeApkSha256)&&
   HEX.test(approved.factoryInventorySha256)&&HEX.test(approved.bridgeSha256)&&HEX.test(approved.nativeHtmlSha256)&&
   HEX.test(approved.sourceSwSha256)&&HEX.test(approved.workflowSha256)&&
@@ -151,7 +151,7 @@ export function qualifyPassiveRelease({approved,factory,factoryInventory,nativeS
  same(expectedInfo,read(normal,'build-info.json'),'staged build-info mismatch');
  const required=new Set([...projected].filter(p=>p!=='sur-bridge.js'));required.add('sw.js');required.add('build-info.json');
  for(const p of Object.keys(files))required.add(p);
- for(const p of required)verifyLive(normal,live,p);
+ for(const p of required){verifyLive(normal,live,p);verifyLive(normal,liveCanonical,p);}
  const changedObjects=new Map(),manifestFiles=[];let delta=0,total=0,changed=0;
  for(const p of sorted(factory)){
   let data=read(factory,p);
