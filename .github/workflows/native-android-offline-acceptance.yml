@@ -1,7 +1,7 @@
-name: Exact Marmaladeum native same-signer offline media qualification (held)
+name: Marmaladeum exact local data migration and independent PiP return hold
 on:
   push:
-    branches: [verify/marmaladeum-native-same-cert-offline-media]
+    branches: [verify/marmaladeum-native-local-migration-held]
 permissions:
   contents: read
 jobs:
