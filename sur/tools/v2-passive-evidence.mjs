@@ -1,6 +1,7 @@
 // Keyless Marmaladeum Android passive publisher qualifier. Never called by a production signer yet.
 // The hosting adapter must authenticate the exact GitHub run/attempt, immutable archive,
 // successful canonical deployment and permanent APK certificate before calling this pure gate.
+import {createPublicKey} from 'node:crypto';
 import {inflateSync} from 'node:zlib';
 import {sha256,canonical,validate,verify,PINNED_B64} from '../shared/sur.mjs';
 const SHA=/^[0-9a-f]{40}$/, HEX=/^[0-9a-f]{64}$/;
@@ -114,6 +115,10 @@ export function qualifyPassiveRelease({approved,factory,factoryInventory,nativeS
   HEX.test(approved.sourceSwSha256)&&HEX.test(approved.workflowSha256)&&
   Number.isInteger(approved.nativeVersionCode)&&approved.nativeVersionCode>0&&Number.isInteger(approved.nativeBundledBuild)&&approved.nativeBundledBuild>=0&&
   typeof approved.publicSpkiB64==='string'&&approved.publicSpkiB64!==PINNED_B64,'unapproved native baseline');
+ const pin=Buffer.from(approved.publicSpkiB64,'base64');
+ assert(pin.toString('base64')===approved.publicSpkiB64,'invalid public pin encoding');
+ const key=createPublicKey({key:pin,format:'der',type:'spki'});
+ assert(key.asymmetricKeyType==='ec'&&key.asymmetricKeyDetails?.namedCurve==='prime256v1','app P-256 pin required');
  assert(SHA.test(sourceSha)&&Number.isInteger(runNumber)&&runNumber>0&&runNumber<=1000000000,'invalid exact source/run');
  const buildNumber=1000000+runNumber;
  assert(buildNumber>approved.nativeBundledBuild,'below native bundled floor');
@@ -129,7 +134,7 @@ export function qualifyPassiveRelease({approved,factory,factoryInventory,nativeS
   assert(validate(previous).ok&&previous.appId===APP&&previous.channel==='stable'&&previous.blobBaseUrl===BASE&&previous.signature?.keyId===KEY&&
    verify(previous,{[KEY]:approved.publicSpkiB64})&&previous.buildNumber===publishedFloor,'previous signed stable not authenticated');
   assert(previous.files.length===factory.size,'previous factory mismatch');
-  for(const f of previous.files){const b=read(factory,f.path);assert((sha256(b)===f.sha256&&b.length===f.sizeBytes)||/\\.png$/i.test(f.path),'previous privileged content changed');}
+  for(const f of previous.files){const b=read(factory,f.path);assert((sha256(b)===f.sha256&&b.length===f.sizeBytes)||/\.png$/i.test(f.path),'previous privileged content changed');}
  }
  same(nativeHtml(nativeSourceHtml,approved.nativeSourceSha),read(factory,'index.html'),'unapproved native factory transformation');
  const projected=projection(currentSourceHtml,normal);projected.add('sur-bridge.js');
