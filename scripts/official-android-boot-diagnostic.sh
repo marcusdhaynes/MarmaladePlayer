@@ -6,6 +6,7 @@ echo "PASS emulator boot"
 timeout 15 adb shell cmd connectivity airplane-mode enable
 timeout 15 adb shell svc wifi disable
 timeout 15 adb shell svc data disable
+for n in $(seq 1 15); do if timeout 20 adb shell dumpsys connectivity | grep -i 'Active default network: none'; then break; fi; sleep 2; done
 timeout 20 adb shell dumpsys connectivity | grep -i 'Active default network: none'
 timeout 90 adb install --no-incremental "$RUNNER_TEMP/prior.apk"
 timeout 60 adb shell am start -W -n app.marmaladeplayer.mobile/.MainActivity | tee "$RUNNER_TEMP/launch.txt"
