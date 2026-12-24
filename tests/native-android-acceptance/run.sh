@@ -22,21 +22,22 @@ for n in $(seq 1 30); do grep -qi 'Active default network: none' <<<"$(adb shell
 grep -qi 'Active default network: none' <<<"$(adb shell dumpsys connectivity)"
 adb uninstall "$pkg" >/dev/null 2>&1 || true
 adb uninstall app.marmaladeplayer.fixture >/dev/null 2>&1 || true
-adb install --no-incremental "$prior"
-adb install --no-incremental "$d/fixture.apk"
+timeout 90 adb install --no-incremental "$prior"
+timeout 90 adb install --no-incremental "$d/fixture.apk"
 first=$(adb shell dumpsys package "$pkg"|sed -n 's/^[[:space:]]*firstInstallTime=//p'|head -1|tr -d '\r')
 test -n "$first"
 probe(){
  adb shell am force-stop --user 0 "$pkg"
  adb shell am force-stop --user 0 app.marmaladeplayer.fixture
- adb shell am instrument --user 0 -w -r -e mode "$1" -e code "$2" "$runner"|tee "$d/$1.log"
+ echo "Starting test phase $1 with exact code $2"
+ timeout 240 adb shell am instrument --user 0 -w -r -e mode "$1" -e code "$2" "$runner"|tee "$d/$1.log"
  grep -Fq "PASS MARMALADE NATIVE $1 code=$2" "$d/$1.log"
  grep -Fq 'INSTRUMENTATION_CODE: -1' "$d/$1.log"
  ! grep -Fq 'FAIL MARMALADE NATIVE' "$d/$1.log"
 }
 probe seed "$old"
 adb shell am force-stop --user 0 "$pkg"
-adb install --no-incremental -r "$candidate"
+timeout 90 adb install --no-incremental -r "$candidate"
 test "$(adb shell dumpsys package "$pkg"|sed -n 's/^[[:space:]]*firstInstallTime=//p'|head -1|tr -d '\r')" = "$first"
 probe upgrade "$new"
 probe reopen "$new"
