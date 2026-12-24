@@ -1,0 +1,37 @@
+// Packaging-only pinned public dependency: never changes root web source,
+// PeerJS options, TURN config, account modules, native bridges or media code.
+import {readFileSync,writeFileSync,readdirSync,mkdirSync,lstatSync} from 'node:fs';
+import {join,resolve} from 'node:path';
+import {createHash} from 'node:crypto';
+import {stampNativeRuntime,verifyNativeRuntime} from '../scripts/stamp-native-runtime.mjs';
+import assert from 'node:assert/strict';
+const sha=b=>createHash('sha256').update(b).digest('hex');
+const root=resolve(import.meta.dirname,'..'),dest=join(root,'desktop','web');
+const packageDir=process.env.PEERJS_PACKAGE_DIR;
+assert.ok(packageDir,'explicit pinned package directory required');
+const rawPkg=JSON.parse(readFileSync(join(packageDir,'package.json'),'utf8'));
+assert.equal(rawPkg.name,'peerjs');assert.equal(rawPkg.version,'1.5.5');assert.equal(rawPkg.license,'MIT');
+const pinned='7604d8c31bec4f134b0d15c2d80b1d095ea18af005354f439f14291fcd7b4168';
+const file=join(packageDir,'dist','peerjs.min.js'),bytes=readFileSync(file);
+assert.equal(sha(bytes),pinned,'exact already-qualified PeerJS 1.5.5 bytes required');
+const licenseNames=readdirSync(packageDir).filter(n=>/^license(?:\.md|\.txt)?$/i.test(n)&&lstatSync(join(packageDir,n)).isFile());
+assert.equal(licenseNames.length,1,'expected upstream license text');
+const license=readFileSync(join(packageDir,licenseNames[0]));assert.ok(license.length>100&&/permission is hereby granted/i.test(license.toString('utf8')),'upstream MIT license retained');
+const original=readFileSync(join(root,'index.html')),relay=readFileSync(join(root,'relay-config.json'));
+const oldInfo=JSON.parse(readFileSync(join(dest,'native-build-info.json'),'utf8'));
+verifyNativeRuntime(dest,oldInfo.commit,'desktop');
+const htmlFile=join(dest,'index.html'),before=readFileSync(htmlFile,'utf8');
+const REMOTE='https://cdn.jsdelivr.net/npm/peerjs@1.5.5/dist/peerjs.min.js',LOCAL='./vendor/peerjs/peerjs.min.js';
+assert.equal(before.split(REMOTE).length,2,'exact one pinned CDN reference required');
+const altered=before.replace(REMOTE,LOCAL);assert.equal(altered.replace(LOCAL,REMOTE),before,'only generated script URL may differ');
+const out=join(dest,'vendor','peerjs');mkdirSync(out,{recursive:true});
+writeFileSync(join(out,'peerjs.min.js'),bytes);writeFileSync(join(out,'LICENSE'),license);
+writeFileSync(join(out,'provenance.json'),JSON.stringify({name:'peerjs',version:'1.5.5',license:'MIT',source:REMOTE,package:'npm:peerjs@1.5.5',sha256:pinned,licenseSha256:sha(license)},null,2)+'\n');
+writeFileSync(htmlFile,altered);
+const info=stampNativeRuntime(root,dest,'desktop');
+assert.equal(info.files['vendor/peerjs/peerjs.min.js'],pinned);assert.equal(info.files['vendor/peerjs/LICENSE'],sha(license));
+for(const [p,hash] of Object.entries(oldInfo.files))if(p!=='index.html')assert.equal(info.files[p],hash,'existing packaged asset changed '+p);
+assert.ok(readFileSync(join(root,'index.html')).equals(original),'root web HTML changed');
+assert.ok(readFileSync(join(root,'relay-config.json')).equals(relay),'relay config changed');
+assert.ok(!readFileSync(htmlFile,'utf8').includes(REMOTE),'no remote PeerJS runtime import');
+console.log('Pinned exact local PeerJS script, MIT license and unchanged all prior non-HTML assets:',pinned,sha(license),Object.keys(info.files).length);
