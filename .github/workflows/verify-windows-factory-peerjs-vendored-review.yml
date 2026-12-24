@@ -1,0 +1,102 @@
+name: Marmaladeum held factory PeerJS dependency review
+on:
+  push:
+    branches: [verify/windows-factory-peerjs-vendored-review]
+permissions:
+  contents: read
+concurrency:
+  group: marmaladeum-peerjs-vendored-review
+  cancel-in-progress: true
+jobs:
+  exact-windows:
+    runs-on: windows-2022
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09
+        with:
+          persist-credentials: false
+          fetch-depth: 0
+      - uses: actions/setup-node@a0853c24544627f65ddf259abe73b1d18a591444
+        with:
+          node-version: '24'
+      - name: Exact native/shared source unchanged and supported signaling option audit
+        shell: bash
+        run: |
+          set -euo pipefail
+          bad=$(git diff --name-only fe5ebfbb86e1a7be9adfc656371d912875b66eb4 HEAD | grep -vE '^(windows-factory-candidate/(vendor-peerjs\.mjs|vendor-boot\.mjs|signal-audit\.mjs|PEERJS-REVIEW\.md)|\.github/workflows/verify-windows-factory-peerjs-vendored-review\.yml)$' || true)
+          test -z "$bad"
+          node windows-factory-candidate/signal-audit.mjs
+          node --check windows-factory-candidate/vendor-boot.mjs
+      - name: Prepare exact original desktop assets, package exact pinned dependency and MIT license
+        shell: bash
+        run: |
+          set -euo pipefail
+          python -m pip install --quiet pillow
+          python scripts/build_icon_assets.py
+          node desktop/scripts/prepare-web.mjs
+          npm install --ignore-scripts --no-audit --no-fund --no-save --prefix "$RUNNER_TEMP/marmalade-peerjs-review" peerjs@1.5.5
+          PEERJS_PACKAGE_DIR="$RUNNER_TEMP/marmalade-peerjs-review/node_modules/peerjs" node windows-factory-candidate/vendor-peerjs.mjs
+          node --input-type=module -e 'import {verifyNativeRuntime} from "./scripts/stamp-native-runtime.mjs";verifyNativeRuntime("desktop/web",process.env.GITHUB_SHA,"desktop")'
+          cd desktop
+          python scripts/export-icon.py
+      - name: Build isolated factory-only EXE with vendored dependency, no production changes
+        shell: bash
+        run: |
+          set -euo pipefail
+          cd windows-factory-candidate
+          npx --yes @tauri-apps/cli@2 icon ../assets/marmalade-desktop-icon.png
+          cargo build --release --manifest-path src-tauri/Cargo.toml
+          cargo test --release --manifest-path src-tauri/Cargo.toml factory_tests
+          mkdir -p dist
+          cp src-tauri/target/release/marmaladeum-factory.exe dist/Marmaladeum-windows-x64-vendored-peerjs-review-unsigned.exe
+      - name: Actual offline WebView2 boot, exact local PeerJS bytes, no injected code or room actions
+        shell: pwsh
+        run: |
+          $ErrorActionPreference='Stop'
+          $source=@(Get-ChildItem -LiteralPath 'windows-factory-candidate/dist' -Recurse -File)
+          if ($source.Count -ne 1) { throw 'Expected one executable' }
+          $dir=Join-Path $env:RUNNER_TEMP 'marmalade-peerjs-review-exe'
+          New-Item -ItemType Directory -Force $dir | Out-Null
+          Copy-Item -LiteralPath $source[0].FullName -Destination $dir
+          $exe=Join-Path $dir $source[0].Name
+          $hash=(Get-FileHash -LiteralPath $exe -Algorithm SHA256).Hash.ToLowerInvariant()
+          $sig=Get-AuthenticodeSignature -LiteralPath $exe
+          Write-Host "EXACT held review candidate $($source[0].Length) bytes SHA256 $hash Authenticode $($sig.Status)"
+          $env:EXACT_SOURCE=$env:GITHUB_SHA
+          $runtime=@(Get-ChildItem -LiteralPath "${env:ProgramFiles(x86)}\Microsoft\EdgeWebView\Application" -Filter 'msedgewebview2.exe' -File -Recurse -ErrorAction SilentlyContinue)
+          $runtime+=@(Get-ChildItem -LiteralPath "$env:ProgramFiles\Microsoft\EdgeWebView\Application" -Filter 'msedgewebview2.exe' -File -Recurse -ErrorAction SilentlyContinue)
+          $runtime=@($runtime | Sort-Object FullName -Unique)
+          if ($runtime.Count -lt 1) { throw 'System WebView2 not installed' }
+          $rules=@();$oldProfiles=@(Get-NetFirewallProfile | Select-Object Name,Enabled);$p=$null
+          try {
+            Set-NetFirewallProfile -Profile Domain,Private,Public -Enabled True
+            foreach ($program in (@($exe)+@($runtime | ForEach-Object FullName))) {
+              $name='Marmaladeum-peerjs-review-CI-'+[guid]::NewGuid().ToString()
+              New-NetFirewallRule -Name $name -DisplayName $name -Direction Outbound -Action Block -Program $program -Profile Any -Enabled True | Out-Null
+              $rules+=$name;$rule=Get-NetFirewallRule -Name $name
+              if ($rule.Enabled -ne 'True' -or $rule.Action -ne 'Block') { throw 'Cannot prove external block' }
+            }
+            if (@(Get-NetFirewallProfile | Where-Object Enabled -ne 'True').Count -ne 0) { throw 'Firewall not enabled' }
+            $env:WEBVIEW2_USER_DATA_FOLDER=Join-Path $env:RUNNER_TEMP ('marmaladeum-peerjs-review-'+[guid]::NewGuid())
+            $env:WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS='--disable-background-networking --disable-component-update --disable-sync --remote-debugging-port=19225 --remote-debugging-address=127.0.0.1'
+            $p=Start-Process -FilePath $exe -WorkingDirectory $dir -PassThru
+            node windows-factory-candidate/vendor-boot.mjs
+            if ($LASTEXITCODE -ne 0) { throw 'Actual local vendored dependency review failed' }
+            $p.Refresh()
+            if ($p.HasExited -or !$p.CloseMainWindow() -or !$p.WaitForExit(15000) -or $p.ExitCode -ne 0) { throw 'App failed graceful exit' }
+            if (@(Get-ChildItem -LiteralPath $dir -Recurse -Force -File).Count -ne 1) { throw 'Unexpected companion file' }
+            if ((Get-FileHash -LiteralPath $exe -Algorithm SHA256).Hash.ToLowerInvariant() -ne $hash) { throw 'Changed held review EXE' }
+            Write-Host 'PASS dependency-only boot. HOLD room parity; existing app has no supported local signaling configuration.'
+          } finally {
+            if ($p -and !$p.HasExited) { Stop-Process -Id $p.Id -Force -ErrorAction SilentlyContinue }
+            foreach ($name in $rules) { Remove-NetFirewallRule -Name $name -ErrorAction SilentlyContinue }
+            foreach ($old in $oldProfiles) { Set-NetFirewallProfile -Profile $old.Name -Enabled $old.Enabled -ErrorAction SilentlyContinue }
+          }
+      - name: Retain held dependency-review EXE only; not a release or room qualification
+        if: success()
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: marmaladeum-held-peerjs-dependency-review-no-room
+          path: windows-factory-candidate/dist/Marmaladeum-windows-x64-vendored-peerjs-review-unsigned.exe
+          if-no-files-found: error
+          retention-days: 1
