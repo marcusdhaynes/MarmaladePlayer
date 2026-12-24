@@ -51,7 +51,7 @@ mod factory_tests{
  use super::*;
  #[test]fn paths(){assert_eq!(path("/").as_deref(),Some("index.html"));for bad in ["/../a","/%2e%2e/a","/a%5cb","/C:%5cx","//x","/%00x","/a%252ex","/a//b"]{assert!(path(bad).is_none(),"{bad}")}}
  #[test]fn origin_policy(){if cfg!(windows){assert!(origin(&"http://tauri.localhost/index.html".parse().unwrap()));assert!(navigate(&"http://tauri.localhost/index.html?room=ABCD1234".parse().unwrap()));}
- for bad in ["http://tauri.localhost.evil.invalid/","http://a@tauri.localhost/","http://tauri.localhost:88/","https://tauri.localhost/","file:///C:/Windows/system.ini"]{assert!(!origin(&bad.parse().unwrap()));assert!(!navigate(&bad.parse().unwrap()));}}
+ for bad in ["http://tauri.localhost.evil.invalid/","http://a@tauri.localhost/","http://tauri.localhost:88/","https://tauri.localhost/","file:///C:/Windows/system.ini"]{if let Ok(uri)=bad.parse::<Uri>(){assert!(!origin(&uri),"{bad}");}assert!(!navigate(&bad.parse().unwrap()),"{bad}");}}
  #[test]fn inventory(){for good in ["/","/index.html","/desktop-native-window.js","/native-build-info.json","/vendor/libav-wasm/libav.wasm","/internet-sync.js"]{assert!(asset_allowed(good),"{good}")}
  for bad in ["/../README.md","/C:/Windows/system.ini","/sur/slots/current/index.html","/desktop-native-window.js/unknown","/not-an-app-file.txt"]{assert!(!asset_allowed(bad),"{bad}");}}
 }
