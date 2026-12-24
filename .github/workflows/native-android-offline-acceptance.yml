@@ -110,11 +110,11 @@ jobs:
           sudo udevadm settle
           for n in $(seq 1 10); do if test -r /dev/kvm && test -w /dev/kvm; then break; fi; sleep 1; done
           test -r /dev/kvm && test -w /dev/kvm
-      - name: Android 14 exact official APK and held same-signer native media/PiP
+      - name: Android 16 exact same APK and data migration
         timeout-minutes: 12
         uses: ReactiveCircus/android-emulator-runner@a421e43855164a8197daf9d8d40fe71c6996bb0d
         with:
-          api-level: 34
+          api-level: 36
           target: google_apis
           arch: x86_64
           profile: pixel_6
@@ -122,11 +122,17 @@ jobs:
           emulator-boot-timeout: 300
           emulator-options: -no-window -gpu swiftshader_indirect -no-snapshot -noaudio -no-boot-anim -camera-back none
           script: bash tests/native-android-acceptance/run.sh
-      - name: Android 16 exact same APK and data migration
+      - uses: actions/upload-artifact@v4
+        with:
+          name: Marmaladeum-exact-native-android-api36-qualified-held
+          path: mobile/android/app/build/outputs/apk/release/app-release.apk
+          retention-days: 1
+          if-no-files-found: error
+      - name: Android 14 exact official APK and held same-signer native media/PiP
         timeout-minutes: 12
         uses: ReactiveCircus/android-emulator-runner@a421e43855164a8197daf9d8d40fe71c6996bb0d
         with:
-          api-level: 36
+          api-level: 34
           target: google_apis
           arch: x86_64
           profile: pixel_6
