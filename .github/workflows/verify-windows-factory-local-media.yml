@@ -1,0 +1,123 @@
+name: Marmaladeum standalone Windows local-media qualification
+on:
+  push:
+    branches: [verify/windows-factory-local-media]
+permissions:
+  contents: read
+concurrency:
+  group: marmaladeum-windows-factory-fixture
+  cancel-in-progress: true
+jobs:
+  exact-windows:
+    runs-on: windows-2022
+    timeout-minutes: 35
+    steps:
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09
+        with:
+          persist-credentials: false
+          fetch-depth: 0
+      - uses: actions/setup-node@a0853c24544627f65ddf259abe73b1d18a591444
+        with:
+          node-version: '24'
+      - name: Guard unchanged actual shared streaming and desktop source
+        shell: bash
+        run: |
+          set -euo pipefail
+          base=7a47d624dd2a851471073753ebb1b9a5a9c16e35
+          bad=$(git diff --name-only "$base" HEAD | grep -vE '^(windows-factory-candidate/|\.github/workflows/verify-windows-factory-local-media\.yml$)' || true)
+          test -z "$bad"
+          node --check windows-factory-candidate/acceptance.mjs
+      - name: Prepare exact existing desktop web runtime including pinned MKV decoder
+        shell: bash
+        run: |
+          set -euo pipefail
+          python -m pip install --quiet pillow
+          python scripts/build_icon_assets.py
+          node desktop/scripts/prepare-web.mjs
+          node --input-type=module -e 'import {verifyNativeRuntime} from "./scripts/stamp-native-runtime.mjs";verifyNativeRuntime("desktop/web",process.env.GITHUB_SHA,"desktop")'
+          cd desktop
+          python scripts/export-icon.py
+      - name: Build actual embedded factory EXE only and run Rust allowlist tests
+        shell: bash
+        run: |
+          set -euo pipefail
+          cd windows-factory-candidate
+          npx --yes @tauri-apps/cli@2 icon ../assets/marmalade-desktop-icon.png
+          cargo build --release --manifest-path src-tauri/Cargo.toml
+          cargo test --release --manifest-path src-tauri/Cargo.toml factory_tests
+          mkdir -p dist
+          cp src-tauri/target/release/marmaladeum-factory.exe dist/Marmaladeum-windows-x64-factory-unsigned.exe
+          python -c "from pathlib import Path;import struct;p=Path('dist/Marmaladeum-windows-x64-factory-unsigned.exe');d=p.read_bytes();assert len(d)>1000000 and d[:2]==b'MZ' and d[struct.unpack_from('<I',d,60)[0]:][:4]==b'PE\\0\\0'"
+      - name: Pin one exact portable EXE and generate silent synthetic local media
+        shell: pwsh
+        run: |
+          $ErrorActionPreference='Stop'
+          $source=@(Get-ChildItem -LiteralPath 'windows-factory-candidate/dist' -Recurse -File)
+          if ($source.Count -ne 1 -or $source[0].Name -ne 'Marmaladeum-windows-x64-factory-unsigned.exe') { throw 'Expected one executable' }
+          $dir=Join-Path $env:RUNNER_TEMP 'marmaladeum-single-exe'
+          New-Item -ItemType Directory -Force $dir | Out-Null
+          Copy-Item -LiteralPath $source[0].FullName -Destination $dir
+          $exe=Join-Path $dir $source[0].Name
+          $hash=(Get-FileHash -LiteralPath $exe -Algorithm SHA256).Hash.ToLowerInvariant()
+          $sig=Get-AuthenticodeSignature -LiteralPath $exe
+          Write-Host "EXACT candidate: $($source[0].Length) bytes SHA256 $hash Authenticode $($sig.Status)"
+          "EXACT_EXE=$exe" | Out-File -Append $env:GITHUB_ENV
+          "EXACT_EXE_SHA=$hash" | Out-File -Append $env:GITHUB_ENV
+          "EXACT_SOURCE=$env:GITHUB_SHA" | Out-File -Append $env:GITHUB_ENV
+          if (!(Get-Command ffmpeg -ErrorAction SilentlyContinue)) { choco install ffmpeg -y --no-progress; if ($LASTEXITCODE -ne 0) { throw 'FFmpeg install failed' }; $env:Path += ';C:\ProgramData\chocolatey\bin' }
+          $media=Join-Path $env:RUNNER_TEMP 'marmaladeum-generated-silent-test.webm'
+          ffmpeg -hide_banner -loglevel error -y -f lavfi -i 'testsrc2=size=320x180:rate=24' -t 8 -an -c:v libvpx -b:v 500k -deadline realtime -cpu-used 5 $media
+          if ($LASTEXITCODE -ne 0) { throw 'Generate silent test clip failed' }
+          $streams=ffprobe -v error -show_entries stream=codec_type,width,height -of json $media | ConvertFrom-Json
+          if (@($streams.streams).Count -ne 1 -or $streams.streams[0].codec_type -ne 'video' -or $streams.streams[0].width -ne 320) { throw 'Only generated silent video allowed' }
+          "SYNTH_VIDEO=$media" | Out-File -Append $env:GITHUB_ENV
+      - name: Isolate exact EXE and WebView2 from external network; run local player acceptance
+        shell: pwsh
+        run: |
+          $ErrorActionPreference='Stop'
+          $exe=$env:EXACT_EXE
+          $dir=Split-Path -Parent $exe
+          if ((Get-FileHash -LiteralPath $exe -Algorithm SHA256).Hash.ToLowerInvariant() -ne $env:EXACT_EXE_SHA) { throw 'Changed binary' }
+          if (@(Get-ChildItem -LiteralPath $dir -Recurse -File).Count -ne 1) { throw 'Unexpected companion file' }
+          $runtime=@(Get-ChildItem -LiteralPath "${env:ProgramFiles(x86)}\Microsoft\EdgeWebView\Application" -Filter 'msedgewebview2.exe' -File -Recurse -ErrorAction SilentlyContinue)
+          $runtime+=@(Get-ChildItem -LiteralPath "$env:ProgramFiles\Microsoft\EdgeWebView\Application" -Filter 'msedgewebview2.exe' -File -Recurse -ErrorAction SilentlyContinue)
+          $runtime=@($runtime | Sort-Object FullName -Unique)
+          if ($runtime.Count -lt 1) { throw 'System WebView2 not installed' }
+          $rules=@()
+          $oldProfiles=@(Get-NetFirewallProfile | Select-Object Name,Enabled)
+          $p=$null
+          try {
+            Set-NetFirewallProfile -Profile Domain,Private,Public -Enabled True
+            foreach ($program in (@($exe)+@($runtime | ForEach-Object FullName))) {
+              $name='Marmaladeum-factory-CI-'+[guid]::NewGuid().ToString()
+              New-NetFirewallRule -Name $name -DisplayName $name -Direction Outbound -Action Block -Program $program -Profile Any -Enabled True | Out-Null
+              $rules+=$name
+              $rule=Get-NetFirewallRule -Name $name
+              if ($rule.Enabled -ne 'True' -or $rule.Action -ne 'Block') { throw 'Cannot prove outbound block' }
+            }
+            if (@(Get-NetFirewallProfile | Where-Object Enabled -ne 'True').Count -ne 0) { throw 'Firewall not enabled' }
+            $env:WEBVIEW2_USER_DATA_FOLDER=Join-Path $env:RUNNER_TEMP ('marmaladeum-fresh-webview-'+[guid]::NewGuid())
+            $env:WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS='--disable-background-networking --disable-component-update --disable-sync --remote-debugging-port=19223 --remote-debugging-address=127.0.0.1'
+            $p=Start-Process -FilePath $exe -WorkingDirectory $dir -PassThru
+            node windows-factory-candidate/acceptance.mjs
+            if ($LASTEXITCODE -ne 0) { throw 'Real WebView2 acceptance failed; hold binary' }
+            $p.Refresh()
+            if ($p.HasExited -or $p.MainWindowHandle -eq [IntPtr]::Zero) { throw 'No actual app window' }
+            Get-CimInstance Win32_Process -Filter "Name='msedgewebview2.exe'" | Select-Object ProcessId,ParentProcessId,ExecutablePath | Format-Table -AutoSize | Out-String | Write-Host
+            if (!$p.CloseMainWindow() -or !$p.WaitForExit(15000) -or $p.ExitCode -ne 0) { throw 'App did not close gracefully' }
+            if (@(Get-ChildItem -LiteralPath $dir -Recurse -Force -File).Count -ne 1) { throw 'Companion data escaped single-file folder' }
+            if ((Get-FileHash -LiteralPath $exe -Algorithm SHA256).Hash.ToLowerInvariant() -ne $env:EXACT_EXE_SHA) { throw 'Binary changed' }
+            Write-Host 'PASS exact single portable EXE, real WebView2 local silent generated video controls/reload, graceful close exit 0'
+          } finally {
+            if ($p -and !$p.HasExited) { Stop-Process -Id $p.Id -Force -ErrorAction SilentlyContinue }
+            foreach ($name in $rules) { Remove-NetFirewallRule -Name $name -ErrorAction SilentlyContinue }
+            foreach ($old in $oldProfiles) { Set-NetFirewallProfile -Profile $old.Name -Enabled $old.Enabled -ErrorAction SilentlyContinue }
+          }
+      - name: Keep exact unsigned factory candidate only, not a release
+        if: success()
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: marmaladeum-windows-factory-qualified-local-only
+          path: windows-factory-candidate/dist/Marmaladeum-windows-x64-factory-unsigned.exe
+          if-no-files-found: error
+          retention-days: 1
