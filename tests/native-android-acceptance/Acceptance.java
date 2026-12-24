@@ -60,8 +60,9 @@ public final class Acceptance extends Instrumentation {
   UiAutomation u=getUiAutomation();AccessibilityServiceInfo info=u.getServiceInfo();
   info.flags|=AccessibilityServiceInfo.FLAG_RETRIEVE_INTERACTIVE_WINDOWS|AccessibilityServiceInfo.FLAG_REPORT_VIEW_IDS;
   u.setServiceInfo(info);
-  Rect bounds=null;for(int n=0;n<20&&bounds==null;n++){for(AccessibilityWindowInfo w:u.getWindows())if(w.isInPictureInPictureMode()){Rect b=new Rect();w.getBoundsInScreen(b);if(!b.isEmpty()){bounds=b;break;}}if(bounds==null)Thread.sleep(250);}
-  ok(bounds!=null,"actual system PiP accessibility window not found");
+  android.graphics.Bitmap frame=u.takeScreenshot();ok(frame!=null,"disposable emulator physical screen dimensions");int sw=frame.getWidth(),sh=frame.getHeight();frame.recycle();
+  Rect bounds=null;for(int n=0;n<80&&bounds==null;n++){for(AccessibilityWindowInfo w:u.getWindows())if(w.isInPictureInPictureMode()){Rect b=new Rect();w.getBoundsInScreen(b);if(!b.isEmpty()&&b.width()<sw*.90&&b.height()<sh*.90){bounds=b;break;}}if(bounds==null)Thread.sleep(250);}
+  ok(bounds!=null,"actual system PiP bounds never settled from full screen");
   log("Actual system PiP bounds "+bounds);
   tap(u,bounds);Thread.sleep(800);
   List<String> labels=new ArrayList<>();
@@ -102,7 +103,7 @@ public final class Acceptance extends Instrumentation {
   check(w,"(document.querySelector('#popoutBtn').click(),true)","actual Pop-Out control");
   for(int n=0;n<40&&!pip(a);n++)Thread.sleep(250);
   ok(pip(a),"Android OS rejected actual app PiP");
-  waitJS(w,"document.body.classList.contains('native-pip-active')&&document.querySelector('#player').videoWidth===1920","video-only actual native PiP view");
+  waitJS(w,"document.body.classList.contains('native-pip-active')&&document.querySelector('#player').videoWidth===1920&&getComputedStyle(document.querySelector('.topbar')).display==='none'&&getComputedStyle(document.querySelector('.theater-controls')).display==='none'","video-only actual native PiP view");
   log("PASS actual Android OS PiP entered with decoded 1080p media");
   log("PASS actual native local synthetic 1080p video decode, play/pause, seek and OS PiP entry");
   try{
