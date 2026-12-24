@@ -111,6 +111,7 @@ jobs:
           for n in $(seq 1 10); do if test -r /dev/kvm && test -w /dev/kvm; then break; fi; sleep 1; done
           test -r /dev/kvm && test -w /dev/kvm
       - name: Android 14 exact official APK and held same-signer native media/PiP
+        timeout-minutes: 12
         uses: ReactiveCircus/android-emulator-runner@a421e43855164a8197daf9d8d40fe71c6996bb0d
         with:
           api-level: 34
@@ -118,10 +119,11 @@ jobs:
           arch: x86_64
           profile: pixel_6
           disable-animations: true
-          emulator-boot-timeout: 600
-          emulator-options: -no-window -gpu swiftshader_indirect -no-snapshot -noaudio -no-boot-anim -memory 4096
+          emulator-boot-timeout: 300
+          emulator-options: -no-window -gpu swiftshader_indirect -no-snapshot -noaudio -no-boot-anim -camera-back none
           script: bash tests/native-android-acceptance/run.sh
       - name: Android 16 exact same APK and data migration
+        timeout-minutes: 12
         uses: ReactiveCircus/android-emulator-runner@a421e43855164a8197daf9d8d40fe71c6996bb0d
         with:
           api-level: 36
@@ -129,8 +131,8 @@ jobs:
           arch: x86_64
           profile: pixel_6
           disable-animations: true
-          emulator-boot-timeout: 600
-          emulator-options: -no-window -gpu swiftshader_indirect -no-snapshot -noaudio -no-boot-anim -memory 4096
+          emulator-boot-timeout: 300
+          emulator-options: -no-window -gpu swiftshader_indirect -no-snapshot -noaudio -no-boot-anim -camera-back none
           script: bash tests/native-android-acceptance/run.sh
       - uses: actions/upload-artifact@v4
         with:
