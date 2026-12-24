@@ -29,7 +29,7 @@ function fixture({next=png(61),run=22}={}){
  normal.set('index.html',html);const stamped=Buffer.from("const CACHE = 'marmalade-shell-"+S+"';\n");normal.set('sw.js',stamped);
  const files={...refs,'index.html':sha256(html),'sw.js':sha256(stamped)};
  normal.set('build-info.json',Buffer.from(JSON.stringify({commit:S,files:Object.fromEntries(Object.entries(files).sort(([a],[b])=>a.localeCompare(b,'en')))},null,2)+'\n'));
- return {approved,factory,factoryInventory,nativeSourceHtml:raw,currentSourceHtml:raw,currentSourceSw:sw,workflowBytes:wf,normal,live:new Map(normal),sourceSha:S,runNumber:run,createdAt:CREATED};
+ return {approved,factory,factoryInventory,nativeSourceHtml:raw,currentSourceHtml:raw,currentSourceSw:sw,workflowBytes:wf,normal,live:new Map(normal),liveCanonical:new Map(normal),sourceSha:S,runNumber:run,createdAt:CREATED};
 }
 test('exact live raster projection yields only PNG objects and frozen native code',()=>{
  const f=fixture(),q=qualify(f);assert.equal(q.status,'qualified-passive-only');assert.equal(q.objects.size,1);assert.equal(q.changed,1);
@@ -51,6 +51,7 @@ test('factory mismatch, raw HTML, SW, workflow digest, and public drift fail clo
  ['native-apk-required: service worker source changed',f=>f.currentSourceSw=Buffer.from('new SW')],
  ['normal workflow digest not approved',f=>f.workflowBytes=Buffer.from('wrong')],
  ['actual public byte mismatch assets/a.png',f=>f.live.set('assets/a.png',png(100))],
+ ['actual public byte mismatch assets/a.png',f=>f.liveCanonical.set('assets/a.png',png(100))],
  ['factory extraction differs',f=>f.factory.set('sur-bridge.js',Buffer.from('changed'))],
  ['staged web HTML',f=>f.normal.set('index.html',Buffer.from('wrong'))],
  ['staged build-info',f=>f.normal.set('build-info.json',Buffer.from('{}'))],
@@ -58,9 +59,9 @@ test('factory mismatch, raw HTML, SW, workflow digest, and public drift fail clo
  ]){const f=fixture();mutate(f);assert.throws(()=>qualify(f),new RegExp(message));}
 });
 test('refuse executable or unsupported WebP changes even with byte-identical live and staged payload',()=>{
- const f=fixture();f.normal.set('vendor/libav-wasm/libav.wasm',Buffer.from('changed wasm'));f.live.set('vendor/libav-wasm/libav.wasm',Buffer.from('changed wasm'));
+ const f=fixture();f.normal.set('vendor/libav-wasm/libav.wasm',Buffer.from('changed wasm'));f.live.set('vendor/libav-wasm/libav.wasm',Buffer.from('changed wasm'));f.liveCanonical.set('vendor/libav-wasm/libav.wasm',Buffer.from('changed wasm'));
  assert.throws(()=>qualify(f),/nonapproved passive or executable change/);
- const g=fixture();g.normal.set('assets/marmalade-icon.webp',Buffer.from('changed webp'));g.live.set('assets/marmalade-icon.webp',Buffer.from('changed webp'));
+ const g=fixture();g.normal.set('assets/marmalade-icon.webp',Buffer.from('changed webp'));g.live.set('assets/marmalade-icon.webp',Buffer.from('changed webp'));g.liveCanonical.set('assets/marmalade-icon.webp',Buffer.from('changed webp'));
  assert.throws(()=>qualify(g),/nonapproved passive or executable change/);
 });
 test('refuse invalid PNG CRC, trailing bytes, and unsupported dimensions',()=>{
