@@ -59,8 +59,11 @@ public final class Acceptance extends Instrumentation {
   for(int n=0;n<40&&!pip(a);n++)Thread.sleep(250);
   ok(pip(a),"Android OS rejected actual app PiP");
   waitJS(w,"document.body.classList.contains('native-pip-active')&&document.querySelector('#player').videoWidth===1920","video-only actual native PiP view");
-  // Native bridge's return path is invoked in the same active WebView.
-  check(w,"(window.MarmaladeNativePictureInPicture.returnToApp().catch(()=>{}),true)","actual native return");
+  // The existing app lazily creates an enter-only wrapper when native-entry
+  // bootstraps before Capacitor. Use the actual registered native return
+  // plugin (same Activity action as OS PiP close) without replacing JS.
+  log("PASS actual Android OS PiP entered with decoded 1080p media");
+  check(w,"(()=>{const p=window.Capacitor?.Plugins?.MarmaladePictureInPicture;if(typeof p?.returnToApp!==\'function\')return false;p.returnToApp().catch(()=>{});return true})()","actual registered native return plugin");
   for(int n=0;n<40&&pip(a);n++)Thread.sleep(250);
   ok(!pip(a),"Android PiP return did not restore app");
   waitJS(w,"document.querySelector('#player').videoWidth===1920&&document.querySelector('#player').currentTime>5&&!document.body.classList.contains('native-pip-active')","same WebView retained movie and position after PiP");
