@@ -39,6 +39,7 @@ jobs:
           disable-animations: true
           emulator-boot-timeout: 300
           script: |
+            bash <<'BASH'
             set -euxo pipefail
             timeout 20 adb shell getprop sys.boot_completed | grep -q '^1'
             timeout 20 adb shell getprop ro.kernel.qemu | grep -q '^1'
@@ -58,6 +59,7 @@ jobs:
             if grep -A5 'FATAL EXCEPTION' "$RUNNER_TEMP/runtime.txt" | grep -F 'Process: app.marmaladeplayer.mobile'; then exit 1; fi
             timeout 20 adb shell am force-stop --user 0 app.marmaladeplayer.mobile
             echo "PASS exact public native APK offline launch; no signer, update, room or media test"
+            BASH
       - uses: actions/upload-artifact@v4
         if: always()
         with:
