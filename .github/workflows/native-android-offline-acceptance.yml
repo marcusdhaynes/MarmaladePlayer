@@ -1,0 +1,136 @@
+name: Exact Marmaladeum native same-signer offline media qualification (held)
+on:
+  push:
+    branches: [verify/marmaladeum-native-same-cert-offline-media]
+permissions:
+  contents: read
+jobs:
+  qualify:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 65
+    env:
+      EXPECTED_CERT: ${{ vars.MARMALADE_ANDROID_CERT_SHA256 }}
+    steps:
+      - uses: actions/checkout@v4
+        with: {fetch-depth: 0, persist-credentials: false}
+      - name: No app web or native functionality changes
+        run: |
+          set -euo pipefail
+          bad=$(git diff --name-only 9cf23482a9cc6a59abb8cba24261ada847d6491f HEAD | grep -vE '^(tests/native-android-acceptance/|\.github/workflows/(sur-release|native-android-offline-acceptance)\.yml$)' || true)
+          test -z "$bad"
+          curl --fail --retry 3 --location --silent --show-error https://github.com/marcusdhaynes/MarmaladePlayer/releases/download/marmaladeum-android-9cf23482a9/Marmaladeum-Android-9cf23482a9.apk -o "$RUNNER_TEMP/official-prior.apk"
+          echo "5c642670bf86b2609ed9c746d0e007d06526e0183d676eb806bcf3f7dad32b66  $RUNNER_TEMP/official-prior.apk"|sha256sum -c -
+      - name: Normalize shared app icons by official build recipe
+        run: |
+          python -m pip install --quiet pillow
+          python scripts/build_icon_assets.py
+      - uses: actions/setup-node@v4
+        with: {node-version: '22'}
+      - uses: actions/setup-java@v4
+        with: {distribution: temurin, java-version: '21'}
+      - uses: android-actions/setup-android@v4
+        with:
+          packages: 'platform-tools platforms;android-36'
+      - name: Prepare exact shared native web app
+        working-directory: mobile
+        run: |
+          npm install --no-audit --no-fund
+          npm run verify
+          npm run prepare:web
+      - name: Build with app's established signing route; no new key or publishing
+        env:
+          MARMALADE_STORE_PASSWORD: ${{ secrets.MARMALADE_ANDROID_STORE_PASSWORD }}
+          MARMALADE_KEY_PASSWORD: ${{ secrets.MARMALADE_ANDROID_KEY_PASSWORD }}
+          MARMALADE_KEY_ALIAS: ${{ secrets.MARMALADE_ANDROID_KEY_ALIAS }}
+        run: |
+          set -euo pipefail
+          test -n "$MARMALADE_STORE_PASSWORD" && test -n "$MARMALADE_KEY_PASSWORD" && test -n "$MARMALADE_KEY_ALIAS"
+          [[ "$EXPECTED_CERT" =~ ^[0-9a-f]{64}$ ]]
+          export MARMALADE_KEYSTORE="$RUNNER_TEMP/marmalade-held.p12"
+          umask 077
+          trap 'rm -f "$MARMALADE_KEYSTORE"' EXIT
+          base64 --decode .github/signing/marmaladeum-release.p12.enc.b64 | openssl enc -d -aes-256-cbc -pbkdf2 -iter 600000 -pass env:MARMALADE_STORE_PASSWORD > "$MARMALADE_KEYSTORE"
+          test -s "$MARMALADE_KEYSTORE"
+          (cd mobile && npx cap add android && node scripts/patch-native.mjs && npx cap sync android)
+          python mobile/scripts/generate_icons.py
+          chmod +x mobile/android/gradlew
+          (cd mobile/android && ./gradlew --no-daemon assembleRelease)
+          apk=mobile/android/app/build/outputs/apk/release/app-release.apk
+          tool=$(ls -d "$ANDROID_HOME"/build-tools/* | sort -V | tail -1)
+          test -s "$apk"
+          "$tool/zipalign" -f -p 4 "$apk" "$RUNNER_TEMP/marmalade-held-aligned.apk"
+          "$tool/apksigner" sign --ks "$MARMALADE_KEYSTORE" --ks-key-alias "$MARMALADE_KEY_ALIAS" --ks-pass env:MARMALADE_STORE_PASSWORD --key-pass env:MARMALADE_KEY_PASSWORD --v2-signing-enabled true --v3-signing-enabled true --out "$RUNNER_TEMP/marmalade-held-signed.apk" "$RUNNER_TEMP/marmalade-held-aligned.apk"
+          cp "$RUNNER_TEMP/marmalade-held-signed.apk" "$apk"
+          for f in "$RUNNER_TEMP/official-prior.apk" "$apk"; do
+            "$tool/apksigner" verify --verbose --print-certs "$f" | tee "$RUNNER_TEMP/cert.txt"
+            grep -qi "certificate SHA-256 digest: $EXPECTED_CERT" "$RUNNER_TEMP/cert.txt"
+            grep -Fq 'Verified using v2 scheme (APK Signature Scheme v2): true' "$RUNNER_TEMP/cert.txt"
+            "$tool/aapt" dump badging "$f" | grep "^package: name='app.marmaladeplayer.mobile'"
+          done
+          sha256sum "$apk"|tee "$RUNNER_TEMP/held-apk.sha256"
+          stat -c 'Held APK raw bytes %s' "$apk"
+          bash tests/native-android-acceptance/prepare.sh
+      - name: Exact native app assets match previously released source except build stamp
+        run: |
+          set -euo pipefail
+          test ! -e "$RUNNER_TEMP/marmalade-held.p12"
+          python - <<'PY'
+          import os,zipfile,json,hashlib,re
+          a=zipfile.ZipFile(os.environ['RUNNER_TEMP']+'/official-prior.apk')
+          b=zipfile.ZipFile('mobile/android/app/build/outputs/apk/release/app-release.apk')
+          prefix='assets/public/'
+          key=prefix+'native-build-info.json'
+          x,y=(json.loads(z.read(key)) for z in [a,b])
+          assert x['commit']=='9cf23482a9cc6a59abb8cba24261ada847d6491f'
+          assert y['commit']==os.environ['GITHUB_SHA']
+          assert x['shell']==y['shell']=='mobile'
+          assert set(x['files'])==set(y['files'])
+          for z,info in [(a,x),(b,y)]:
+            for name,sha in info['files'].items():
+              assert hashlib.sha256(z.read(prefix+name)).hexdigest()==sha, name
+          for name in x['files']:
+            if name=='index.html':
+              strip=lambda v: re.sub(rb'<meta name="marmalade-native-build" content="[a-f0-9]{40}">',b'<meta name="marmalade-native-build" content="BUILD">',v)
+              assert strip(a.read(prefix+name))==strip(b.read(prefix+name)), name
+            else:
+              assert x['files'][name]==y['files'][name], name
+          print('PASS exact prior and held native web payload parity across',len(x['files']),'hash-verified files (only commit stamp differs)')
+          PY
+      - name: Enable disposable KVM
+        run: |
+          test -c /dev/kvm
+          echo 'KERNEL=="kvm", GROUP="kvm", MODE="0666", OPTIONS+="static_node=kvm"'|sudo tee /etc/udev/rules.d/99-kvm4all.rules
+          sudo udevadm control --reload-rules
+          sudo udevadm trigger --name-match=kvm
+          test -r /dev/kvm && test -w /dev/kvm
+      - name: Android 14 exact official APK and held same-signer native media/PiP
+        uses: ReactiveCircus/android-emulator-runner@a421e43855164a8197daf9d8d40fe71c6996bb0d
+        with:
+          api-level: 34
+          target: google_apis
+          arch: x86_64
+          profile: pixel_6
+          disable-animations: true
+          emulator-boot-timeout: 600
+          emulator-options: -no-window -gpu swiftshader_indirect -no-snapshot -noaudio -no-boot-anim -memory 4096
+          script: bash tests/native-android-acceptance/run.sh
+      - name: Android 16 exact same APK and data migration
+        uses: ReactiveCircus/android-emulator-runner@a421e43855164a8197daf9d8d40fe71c6996bb0d
+        with:
+          api-level: 36
+          target: google_apis
+          arch: x86_64
+          profile: pixel_6
+          disable-animations: true
+          emulator-boot-timeout: 600
+          emulator-options: -no-window -gpu swiftshader_indirect -no-snapshot -noaudio -no-boot-anim -memory 4096
+          script: bash tests/native-android-acceptance/run.sh
+      - uses: actions/upload-artifact@v4
+        with:
+          name: Marmaladeum-exact-native-android-qualified-held
+          path: mobile/android/app/build/outputs/apk/release/app-release.apk
+          retention-days: 1
+          if-no-files-found: error
+      - name: Remove disposable signed test fixture and decrypted signer
+        if: always()
+        run: rm -rf "$RUNNER_TEMP/marmalade-acceptance" "$RUNNER_TEMP/marmalade-held.p12" "$RUNNER_TEMP/marmalade-held-aligned.apk" "$RUNNER_TEMP/marmalade-held-signed.apk"
