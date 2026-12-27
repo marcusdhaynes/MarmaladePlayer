@@ -140,5 +140,57 @@ try{
  }
  await measureProvider(h,'play');
  await measureProvider(g,'pause');
+ // Simulate a user-selected existing native Watch Together attachment
+ // carrying only source URL and permitted playback metadata. The independently
+ // decoded generated file, not a mirror, must start near the original time.
+ const original=await browser.newPage();
+ await original.route(source,r=>{
+  const range=r.request().headers().range?.match(/^bytes=(\d+)-(\d*)$/);
+  if(range){const start=+range[1],end=Math.min(data.length-1,range[2]?+range[2]:data.length-1);return r.fulfill({status:206,contentType:'video/webm',headers:{'Content-Range':`bytes ${start}-${end}/${data.length}`,'Accept-Ranges':'bytes'},body:data.subarray(start,end+1)});}
+  return r.fulfill({contentType:'video/webm',body:data,headers:{'Accept-Ranges':'bytes'}});
+ });
+ await original.goto(source,{waitUntil:'domcontentloaded'});
+ await original.waitForFunction(()=>document.querySelector('video')?.readyState>=2);
+ await original.locator('video').evaluate(async v=>{v.currentTime=11;await v.play();});
+ await h.exposeFunction('nativeSelectionControl',action=>original.locator('video').evaluate((v,a)=>{if(a==='pause')v.pause();return {time:v.currentTime,playing:!v.paused,rate:v.playbackRate,duration:v.duration,buffering:false,ad:false};},action));
+ await h.evaluate(url=>{
+  window.selectionMessages=[];window.chrome=window.chrome||{};
+  const reply=(d,result)=>setTimeout(()=>window.postMessage({source:'minternet-marmalade',id:d.id,ok:true,result},location.origin),15);
+  window.chrome.webview={postMessage(raw){const d=typeof raw==='string'?JSON.parse(raw):raw;window.selectionMessages.push(d);
+   if(d.action==='read'||d.action==='pause')void window.nativeSelectionControl(d.action).then(result=>reply(d,result));
+  }};
+  window.postMessage({source:'minternet-marmalade',type:'selected',url,session:'0123456789abcdef0123456789abcdef',protocol:2},location.origin);
+ },source);
+ await Promise.all([h,g].map(p=>p.waitForFunction(u=>{const v=document.querySelector('#internetVideo>video');return v?.currentSrc===u&&v.videoWidth===320&&!v.paused&&v.currentTime>=10.8&&v.currentTime<17;},source,{timeout:12000})));
+ await h.waitForFunction(()=>window.selectionMessages.some(d=>d.action==='detach'),null,{timeout:5000});
+ const msgs=await h.evaluate(()=>window.selectionMessages);
+ assert(msgs.some(d=>d.action==='ack-selection'&&d.expectedUrl===source));
+ assert(msgs.some(d=>d.action==='pause'&&d.expectedUrl===source));
+ assert(!msgs.some(d=>d.action==='mirror-offer'));
+ assert.equal(await original.locator('video').evaluate(v=>v.paused),true,'original source actually paused');
+ await original.close();
+ const beforeClose=await g.locator(video).evaluate(v=>v.currentTime);
+ await g.waitForFunction(t=>document.querySelector('#internetVideo>video').currentTime>t+.35,beforeClose,{timeout:3500});
+ const selectionRoom=await h.evaluate(()=>window.MarmaladeInternet.packet().internet.id);
+ await h.evaluate(url=>window.postMessage({source:'minternet-marmalade',type:'selected',url,session:'0123456789abcdef0123456789abcdef',protocol:2},location.origin),source);
+ await h.waitForTimeout(200);
+ assert.equal(await h.evaluate(()=>window.MarmaladeInternet.packet().internet.id),selectionRoom,'duplicate native selection must not replace room source');
+ console.log('PASS native Watch Together selects independent direct video at original clock, pauses and closes real original source, both room players continue');
+ // Legacy or current Chromium extension bridge must likewise use the
+ // recognized official URL, and acknowledge independent playback.
+ await h.evaluate(()=>{
+  window.extensionSelectionMessages=[];
+  window.addEventListener('message',e=>{const d=e.data;if(d?.source!=='marmalade-sync-page')return;window.extensionSelectionMessages.push(d);
+   if(d.action==='read'||d.action==='pause')setTimeout(()=>window.postMessage({source:'marmalade-sync-extension',id:d.id,ok:true,result:{time:7,playing:d.action==='read',rate:1,duration:30,buffering:false,ad:false}},location.origin),15);
+  });
+  window.postMessage({source:'marmalade-sync-extension',type:'sync-selected-source',url:'https://youtu.be/abcdefghijk',selectionId:'supported-provider-fixture'},location.origin);
+ });
+ await Promise.all([h,g].map(p=>p.waitForFunction(()=>window.MarmaladeInternet.clock()?.playing&&window.provider?.getPlayerState()===1&&window.provider.getCurrentTime()>=6.8&&window.provider.getCurrentTime()<13,null,{timeout:12000})));
+ await h.waitForFunction(()=>window.extensionSelectionMessages.some(d=>d.action==='pause'),null,{timeout:5000});
+ const ext=await h.evaluate(()=>window.extensionSelectionMessages);
+ assert(ext.some(d=>d.action==='ack-selection'&&d.independent===true));
+ assert.equal(await h.evaluate(()=>window.MarmaladeInternet.packet().internet.url),'https://www.youtube.com/watch?v=abcdefghijk');
+ assert.equal(await g.evaluate(()=>window.MarmaladeInternet.clock().playing),true);
+ console.log('PASS extension Watch Together selects independent official provider URL and seeds current time without mirroring');
  console.log('PASS responsive button parity, real picture click play/pause, independent two-player video clocks and honest unavailable external source',sample,'sustained drift seconds',drifts);
 }finally{await browser.close();server.close();rmSync(dir,{recursive:true,force:true});}
