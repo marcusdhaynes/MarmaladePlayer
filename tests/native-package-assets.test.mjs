@@ -20,7 +20,9 @@ for(const [dir,shell,script] of [['desktop/web','desktop','desktop/scripts/prepa
  const first=readFileSync(manifest);
  const info=verifyNativeRuntime(dest,commit,shell);
  assert.ok(Object.keys(info.files).length>30);
- assert.ok(info.files['vendor/libav-wasm/libav-jspi.wasm']);
+ // The existing mobile size optimization deliberately ships the universal Asyncify decoder only.
+ assert.ok(info.files['vendor/libav-wasm/libav.wasm'],'Required universal decoder is hashed');
+ assert.equal(Boolean(info.files['vendor/libav-wasm/libav-jspi.wasm']),shell==='desktop','Desktop includes JSPI; mobile intentionally omits it');
  execFileSync(process.execPath,[resolve(root,script)],{cwd:root,stdio:'pipe',timeout:180000});
  assert.deepEqual(readFileSync(manifest),first,'Independent staging must produce identical manifest bytes');
  verifyNativeRuntime(dest,commit,shell);
