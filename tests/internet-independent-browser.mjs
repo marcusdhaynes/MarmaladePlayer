@@ -104,7 +104,7 @@ try{
  await g.evaluate(()=>{window.externalPopouts=0;window.open=()=>{window.externalPopouts++;return null;};window.MarmaladeInternet.open();document.getElementById('internetSource').click();window.postMessage({source:'marmalade-sync-extension',type:'sync-mirror-error',error:'Stale capture notice'},location.origin);});
  await g.waitForTimeout(4100);
  assert.equal(await g.evaluate(()=>window.externalPopouts),0,'unattached external guest must not open any tab when joining or clicking internet control');
- assert.equal(await g.locator('#internetMirror').isVisible(),false);
+ assert.equal(await g.locator('#internetMirror').count(),0);
  assert.equal(await g.locator('#internetStopMirror').isVisible(),false);
  assert.equal(await g.evaluate(()=>window.controlRequests),0,'unattached guest must not poll absent extension');
  assert.match(await g.locator('#internetNotice').textContent(),/needs its own permitted player/);
@@ -196,5 +196,21 @@ try{
  assert.equal(await h.evaluate(()=>window.MarmaladeInternet.packet().internet.url),'https://www.youtube.com/watch?v=abcdefghijk');
  assert.equal(await g.evaluate(()=>window.MarmaladeInternet.clock().playing),true);
  console.log('PASS extension Watch Together selects independent official provider URL and seeds current time without mirroring');
+ // A deliberate local attachment can fail on either participant. There is
+ // never a second capture button, an automatic popout, or a phantom stop.
+ await h.evaluate(()=>window.postMessage({source:'marmalade-sync-extension',type:'sync-selected-source',url:'https://licensed.fixture/failed-capture',selectionId:'failed-host-fixture'},location.origin));
+ await g.waitForFunction(()=>window.MarmaladeInternet.packet().internet.url==='https://licensed.fixture/failed-capture');
+ await g.evaluate(()=>window.postMessage({source:'marmalade-sync-extension',type:'sync-selected-source',url:'https://licensed.fixture/failed-capture',selectionId:'failed-guest-fixture'},location.origin));
+ for(const page of [h,g]){
+   await page.waitForFunction(()=>document.querySelector('#internetNotice').textContent.includes('Connecting'));
+   await page.evaluate(()=>{window.failurePopouts=0;window.open=()=>{window.failurePopouts++;return null;};window.postMessage({source:'marmalade-sync-extension',type:'sync-mirror-error',error:'Fixture capture denied'},location.origin);});
+   await page.waitForFunction(()=>document.querySelector('#internetNotice').textContent.includes('Fixture capture denied'));
+   assert.equal(await page.locator('#internetMirror').count(),0);
+   assert.equal(await page.locator('#internetStopMirror').isVisible(),false);
+   assert.equal(await page.locator('#internetLocalMirror').count(),0);
+   assert.equal(await page.evaluate(()=>window.failurePopouts),0);
+ }
+ console.log('PASS host and guest attached capture failures retain honest status without retry or popout');
+
  console.log('PASS responsive button parity, real picture click play/pause, independent two-player video clocks and honest unavailable external source',sample,'sustained drift seconds',drifts);
 }finally{await browser.close();server.close();rmSync(dir,{recursive:true,force:true});}
