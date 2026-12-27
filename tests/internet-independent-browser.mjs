@@ -59,9 +59,17 @@ try{
  do{await sync();await g.waitForTimeout(450);}while(Date.now()-start<3500);
  const sample=await Promise.all([h,g].map(p=>p.locator(video).evaluate(v=>({time:v.currentTime,paused:v.paused,w:v.videoWidth,url:v.currentSrc}))));
  for(const s of sample){assert.equal(s.url,source);assert.equal(s.paused,false);assert.equal(s.w,320);}
- assert(Math.abs(sample[0].time-sample[1].time)<1.5,'independent video clocks: '+JSON.stringify(sample));
+ assert(Math.abs(sample[0].time-sample[1].time)<.45,'independent video clocks: '+JSON.stringify(sample));
+ // Sample multiple fresh packets over time instead of measuring a single lucky moment.
+ const drifts=[Math.abs(sample[0].time-sample[1].time)];
+ for(let i=0;i<5;i++){await sync();await g.waitForTimeout(450);const times=await Promise.all([h,g].map(p=>p.locator(video).evaluate(v=>v.currentTime)));drifts.push(Math.abs(times[0]-times[1]));}
+ assert(Math.max(...drifts)<.45,'sustained independent sync: '+JSON.stringify(drifts));
  assert.equal(g.context().pages().length,1,'independent guest needs no source tab');
- await h.mouse.click(stage.x+stage.width/2,stage.y+stage.height/2);
+ const guestStage=await g.locator('#internetVideo').boundingBox();
+ await g.mouse.click(guestStage.x+guestStage.width/2,guestStage.y+guestStage.height/2);
+ await g.waitForFunction(()=>window.testCommands?.some(d=>d.type==='internet-command'&&d.action==='pause'));
+ const guestCommand=await g.evaluate(()=>window.testCommands.find(d=>d.type==='internet-command'&&d.action==='pause'));
+ await h.evaluate(c=>window.MarmaladeInternet.hostCommand(c),guestCommand);
  await h.waitForFunction(()=>document.querySelector('#internetVideo>video').paused);
  for(let i=0;i<4;i++){await sync();await g.waitForTimeout(350);}
  await g.waitForFunction(()=>document.querySelector('#internetVideo>video').paused);
@@ -70,5 +78,5 @@ try{
  assert.equal(await g.evaluate(()=>window.controlRequests),0,'unattached guest must not poll absent extension');
  assert.match(await g.locator('#internetNotice').textContent(),/needs its own permitted player/);
  assert.equal(await g.locator('#playPause').isDisabled(),true);
- console.log('PASS responsive button parity, real picture click play/pause, independent two-player video clocks and honest unavailable external source',sample);
+ console.log('PASS responsive button parity, real picture click play/pause, independent two-player video clocks and honest unavailable external source',sample,'sustained drift seconds',drifts);
 }finally{await browser.close();server.close();rmSync(dir,{recursive:true,force:true});}
