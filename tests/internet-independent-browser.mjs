@@ -65,6 +65,33 @@ try{
  for(let i=0;i<5;i++){await sync();await g.waitForTimeout(450);const times=await Promise.all([h,g].map(p=>p.locator(video).evaluate(v=>v.currentTime)));drifts.push(Math.abs(times[0]-times[1]));}
  assert(Math.max(...drifts)<.45,'sustained independent sync: '+JSON.stringify(drifts));
  assert.equal(g.context().pages().length,1,'independent guest needs no source tab');
+ // The app's real host-state and guest-command paths, relayed with a fixed
+ // 25 ms one-way delay. Do not call the guest reconcile timer manually.
+ for(const page of [h,g]){
+  assert.equal(await page.locator('#internetOpen').count(),0);
+  assert.equal(await page.locator('#internetActions').isVisible(),false);
+  await page.locator(video).evaluate(v=>{window.videoEvents=[];for(const e of ['play','pause'])v.addEventListener(e,()=>window.videoEvents.push({type:e,at:Date.now()}));});
+ }
+ await h.exposeFunction('deliverState',async d=>{if(d.mediaKind!=='internet')return;await new Promise(r=>setTimeout(r,25));await g.evaluate(p=>window.MarmaladeInternet.receive(p),d);});
+ await g.exposeFunction('deliverCommand',async d=>{if(d.type!=='internet-command')return;await new Promise(r=>setTimeout(r,25));await h.evaluate(c=>window.MarmaladeInternet.hostCommand(c),d);});
+ await h.evaluate(()=>{window.MarmaladeAddonBridge.state.connections.set('fixture-guest',{conn:{open:true,peer:'fixture-guest',send:d=>void window.deliverState(d)}});});
+ await g.evaluate(()=>{window.MarmaladeAddonBridge.state.guestConn.send=d=>{(window.testCommands??=[]).push(d);void window.deliverCommand(d);};});
+ async function measureControl(page,action){
+  await Promise.all([h,g].map(p=>p.evaluate(()=>{window.videoEvents.length=0;})));
+  const clickedAt=await page.evaluate(()=>{const b=document.querySelector('#playPause');const now=Date.now();b.click();return now;});
+  await Promise.all([h,g].map(p=>p.waitForFunction(a=>window.videoEvents.some(e=>e.type===a),action,{timeout:4000})));
+  const times=await Promise.all([h,g].map(p=>p.evaluate(a=>window.videoEvents.find(e=>e.type===a).at,action)));
+  const max=Math.max(...times)-clickedAt;
+  assert(max<350,'room control round trip '+action+' '+JSON.stringify({max,times,clickedAt}));
+  console.log('PASS shared picture '+action+' via '+(page===h?'host':'guest')+' button in '+max+'ms (25ms simulated one-way relay)');
+ }
+ await measureControl(h,'pause');
+ await measureControl(g,'play');
+ // Stop synthetic auto-relay before exercising the previous independent
+ // picture-click fixture, which explicitly forwards the guest command.
+ await h.evaluate(()=>window.MarmaladeAddonBridge.state.connections.delete('fixture-guest'));
+ await g.evaluate(()=>{window.testCommands=[];window.MarmaladeAddonBridge.state.guestConn.send=d=>(window.testCommands??=[]).push(d);});
+
  const guestStage=await g.locator('#internetVideo').boundingBox();
  await g.mouse.click(guestStage.x+guestStage.width/2,guestStage.y+guestStage.height/2);
  await g.waitForFunction(()=>window.testCommands?.some(d=>d.type==='internet-command'&&d.action==='pause'));
@@ -78,5 +105,40 @@ try{
  assert.equal(await g.evaluate(()=>window.controlRequests),0,'unattached guest must not poll absent extension');
  assert.match(await g.locator('#internetNotice').textContent(),/needs its own permitted player/);
  assert.equal(await g.locator('#playPause').isDisabled(),true);
+ // Test the supported official provider adapter's asynchronous callbacks without
+ // obtaining or playing any third-party movie. Its public API mock delays
+ // the confirmation by 60ms, so a stale synchronous read is not enough.
+ for(const page of [h,g])await page.evaluate(()=>{
+  window.providerEvents=[];
+  window.YT={Player:class{
+   constructor(m,o){this.state=2;this.time=0;this.since=Date.now();this.rate=1;this.events=o.events;this.timer=null;window.provider=this;setTimeout(()=>o.events.onReady?.({target:this}),30);}
+   getCurrentTime(){return this.time+(this.state===1?(Date.now()-this.since)/1000*this.rate:0);}
+   getPlayerState(){return this.state;}
+   getPlaybackRate(){return this.rate;}
+   getDuration(){return 30;}
+   seekTo(t){this.time=t;this.since=Date.now();}
+   setPlaybackRate(r){this.time=this.getCurrentTime();this.since=Date.now();this.rate=r;this.events.onPlaybackRateChange?.({data:r,target:this});}
+   setState(next){if(this.state===next)return;clearTimeout(this.timer);this.timer=setTimeout(()=>{this.time=this.getCurrentTime();this.since=Date.now();this.state=next;window.providerEvents.push({type:next===1?'play':'pause',at:Date.now()});this.events.onStateChange?.({data:next,target:this});},60);}
+   playVideo(){this.setState(1);}
+   pauseVideo(){this.setState(2);}
+   destroy(){clearTimeout(this.timer);}
+  }};
+ });
+ await h.evaluate(()=>window.MarmaladeAddonBridge.state.connections.set('fixture-guest',{conn:{open:true,peer:'fixture-guest',send:d=>void window.deliverState(d)}}));
+ await g.evaluate(()=>{window.MarmaladeAddonBridge.state.guestConn.send=d=>void window.deliverCommand(d);});
+ h.once('dialog',d=>d.accept('https://www.youtube.com/watch?v=abcdefghijk'));
+ await h.locator('#internetSource').click();
+ await Promise.all([h,g].map(p=>p.waitForFunction(()=>window.provider&&window.MarmaladeInternet.clock()?.duration===30)));
+ for(const p of [h,g])assert.equal(await p.locator('#internetActions').isVisible(),false,'provider success notice hidden');
+ async function measureProvider(page,action){
+  await Promise.all([h,g].map(p=>p.evaluate(()=>{window.providerEvents.length=0;})));
+  const clickedAt=await page.evaluate(()=>{const b=document.querySelector('#playPause');const now=Date.now();b.click();return now;});
+  await Promise.all([h,g].map(p=>p.waitForFunction(a=>window.providerEvents.some(e=>e.type===a),action,{timeout:4000})));
+  const times=await Promise.all([h,g].map(p=>p.evaluate(a=>window.providerEvents.find(e=>e.type===a).at,action)));
+  const max=Math.max(...times)-clickedAt;assert(max<400,'provider command should propagate on confirmed callback '+JSON.stringify({action,max}));
+  console.log('PASS official provider API mock '+action+' via '+(page===h?'host':'guest')+' in '+max+'ms');
+ }
+ await measureProvider(h,'play');
+ await measureProvider(g,'pause');
  console.log('PASS responsive button parity, real picture click play/pause, independent two-player video clocks and honest unavailable external source',sample,'sustained drift seconds',drifts);
 }finally{await browser.close();server.close();rmSync(dir,{recursive:true,force:true});}

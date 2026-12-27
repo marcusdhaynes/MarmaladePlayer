@@ -15,7 +15,7 @@ try{
  const source=await context.newPage(),room=await context.newPage();
  for(const p of [source,room])p.on('pageerror',e=>errors.push(e.message));
  await source.route('https://licensed.fixture/**',r=>r.request().url().endsWith('.webm')?r.fulfill({path:movie,contentType:'video/webm'}):r.fulfill({contentType:'text/html',body:'<!doctype html><video id="source" width="640" height="360" src="/test.webm" loop></video>'}));
- await room.route('https://room.fixture/**',r=>r.fulfill({contentType:'text/html',body:'<!doctype html><div id="dropZone"><div id="internetSurface" hidden><div id="internetVideo"></div><button id="internetOpen"></button><button id="internetMirror"></button><button id="internetStopMirror"></button><span id="internetNotice"></span></div></div><button id="internetSource"></button><button id="timestampToggle"></button>'}));
+ await room.route('https://room.fixture/**',r=>r.fulfill({contentType:'text/html',body:'<!doctype html><div id="dropZone"><div id="internetSurface" hidden><div id="internetVideo"></div><button id="internetMirror"></button><button id="internetStopMirror"></button><span id="internetNotice"></span></div></div><button id="internetSource"></button><button id="timestampToggle"></button>'}));
  const queue=[];
  await room.exposeFunction('nativeOut',m=>queue.push(typeof m==='string'?JSON.parse(m):m));
  await source.exposeFunction('nativeIn',m=>queue.push({response:m}));
@@ -31,10 +31,10 @@ try{
   for(let pass=1;pass<=3;pass++){
    const session=String(pass).padStart(32,'0');stallReadsUntil=Date.now()+4000;
    await room.evaluate(d=>window.postMessage({source:'minternet-marmalade',type:'selected',...d},location.origin),{url:sourceUrl,session,protocol:2});
-   await room.waitForFunction(()=>document.querySelector('#internetOpen').hidden&&document.querySelector('#internetMirror').hidden,null,{timeout:5000});
+   await room.waitForFunction(()=>!document.querySelector('#internetOpen')&&document.querySelector('#internetMirror').hidden,null,{timeout:5000});
    await room.evaluate(d=>window.postMessage({source:'marmalade-sync-extension',type:'sync-selected-source',url:d,selectionId:'stale-extension-selection'},location.origin),sourceUrl);
    await room.waitForFunction(()=>document.querySelector('#internetLocalMirror')?.videoWidth>=640,null,{timeout:30000});
-   assert.equal(await room.locator('#internetOpen').isVisible(),false);
+   assert.equal(await room.locator('#internetOpen').count(),0);
    assert.equal(await room.locator('#internetMirror').isVisible(),false);
    const sample=await room.locator('#internetLocalMirror').evaluate(async v=>{const c=document.createElement('canvas');c.width=64;c.height=36;const cx=c.getContext('2d');const frame=()=>{cx.drawImage(v,0,0,64,36);return [...cx.getImageData(0,0,64,36).data];};const a=frame();await new Promise(r=>setTimeout(r,450));const b=frame();return {w:v.videoWidth,h:v.videoHeight,changed:a.filter((x,i)=>Math.abs(x-b[i])>12).length,audio:v.srcObject.getAudioTracks().length};});
    assert(sample.changed>100,'decoded video must move, not just have a stream object');assert.equal(sample.audio,1);
