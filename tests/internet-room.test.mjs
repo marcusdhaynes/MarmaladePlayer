@@ -1,3 +1,4 @@
+import {runInNewContext} from 'node:vm';
 import test from 'node:test';import assert from 'node:assert/strict';import {readFileSync} from 'node:fs';const read=p=>readFileSync(p,'utf8'),html=read('index.html'),app=read('internet-sync.js'),bg=read('extension/sync-background.js'),bridge=read('extension/sync-bridge.js');
 test('Internet source uses existing room data path, not a separate Peer',()=>{assert.match(html,/function hostStatus\(\) \{\s*if\(state.source==='internet'\)return window.MarmaladeInternet.packet/);assert.match(html,/if\(data.mediaKind==='internet'\)\{window.MarmaladeInternet.receive/);assert.match(app,/void a.createRoom\(\)/);assert.doesNotMatch(app,/new (?:window\.)?Peer\(/);assert.match(app,/api.send\(api.state.guestConn/);});
 test('original encoder excluded; local mirror is separate',()=>{assert.match(html,/state.source==='hosted'\|\|state.source==='internet'/);assert.match(html,/function startBroadcast\(\) \{\s*if\(state.source==='internet'\)/);assert.match(app,/v.srcObject=next/);assert.match(app,/stream.getTracks\(\).forEach\(t=>t.stop\(\)\)/);});
@@ -12,3 +13,23 @@ test('native selection starts local video acquisition after room acknowledgement
 test('native attachment keeps its own control channel and mirror result',()=>{assert.match(app,/nativeAttached&&nativeSelected&&source\?\.url===new URL\(d.url\).href/);assert.match(app,/if\(!p\|\|d.source!==p.expected\)return/);assert.match(app,/if\(autoPhase==='idle'\)note/);assert.match(app,/phase\('playing'\)/);assert.match(app,/tries\+\+>=8/);});
 
 test('native protocol 2 uses string IPC and explicit native acknowledgement before starting capture',()=>{assert.match(app,/JSON.stringify\(message\)/);assert.match(app,/d.type==='selection-ready'/);assert.match(app,/selection.ready=true;startNativeMirror\(selection\)/);assert.match(app,/selection.protocol===1\)\{startNativeMirror/);});
+
+
+test('official embed variants classify only exact HTTPS provider hosts and preserve privacy-enhanced embeds',()=>{
+ const expression=app.slice(app.indexOf('const origin='),app.indexOf('const valid='));
+ const parse=runInNewContext(expression+';parse',{URL});
+ const id='abcdefghijk';
+ for(const url of ['https://youtu.be/'+id,'https://www.youtube.com/watch?v='+id,'https://m.youtube.com/shorts/'+id,'https://youtube.com/live/'+id]){
+  assert.equal(parse(url).kind,'youtube');assert.equal(parse(url).url,'https://www.youtube.com/watch?v='+id);
+ }
+ for(const url of ['https://www.youtube-nocookie.com/embed/'+id,'https://youtube-nocookie.com/embed/'+id]){
+  assert.equal(parse(url).kind,'youtube');assert.equal(parse(url).url,'https://www.youtube-nocookie.com/embed/'+id);assert.equal(parse(url).privacyHost,true);
+ }
+ for(const url of ['https://youtube.com.example.test/watch?v='+id,'https://example.test/watch?v='+id,'https://www.youtube.com:8443/watch?v='+id,'https://www.youtube-nocookie.com/watch?v='+id]){
+  assert.equal(parse(url).kind,'external');
+ }
+ assert.equal(parse('https://licensed.example/movie.ogv').kind,'direct');
+ assert.equal(parse('https://licensed.example/movie.webm?token=private'),null);
+ assert.equal(parse('https://user:password@licensed.example/movie.mp4'),null);
+ assert.equal(parse('http://licensed.example/movie.mp4'),null);
+});
