@@ -169,7 +169,7 @@ try {
         'User can still override the default filter when needed');
     }
     assert.deepEqual(await page.locator('.stage-quick-actions button').evaluateAll(buttons=>buttons.map(b=>b.id)),
-      ['broadcastToggle','localCopyButton','copyLink','marmaladeAccount'],'Broadcast, Local, Share, Account order');
+      ['broadcastToggle','localCopyButton','copyLink','marmaladeAccount','internetSource'],'Broadcast, Local, Share, Account, Internet order');
     assert.equal(await page.locator('#mediaInfoToggle').count(),1,'Information available via movie title');
     assert.equal(await page.locator('#broadcastToggle').getAttribute('aria-pressed'),'false');
     const order = await page.locator('.theater-bottom button').evaluateAll(buttons=>buttons.map(b=>b.id));
