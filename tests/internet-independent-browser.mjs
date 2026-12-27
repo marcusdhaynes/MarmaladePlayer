@@ -101,7 +101,11 @@ try{
  for(let i=0;i<4;i++){await sync();await g.waitForTimeout(350);}
  await g.waitForFunction(()=>document.querySelector('#internetVideo>video').paused);
  await g.evaluate(()=>{window.controlRequests=0;window.addEventListener('message',e=>{if(e.data?.source==='marmalade-sync-page'&&e.data.action==='read')window.controlRequests++;});window.MarmaladeInternet.receive({internet:{url:'https://licensed.fixture/watch',kind:'external',id:'external-no-tab'},clock:{seq:1,time:2,playing:true,rate:1,duration:20}});});
+ await g.evaluate(()=>{window.externalPopouts=0;window.open=()=>{window.externalPopouts++;return null;};window.MarmaladeInternet.open();document.getElementById('internetSource').click();window.postMessage({source:'marmalade-sync-extension',type:'sync-mirror-error',error:'Stale capture notice'},location.origin);});
  await g.waitForTimeout(4100);
+ assert.equal(await g.evaluate(()=>window.externalPopouts),0,'unattached external guest must not open any tab when joining or clicking internet control');
+ assert.equal(await g.locator('#internetMirror').isVisible(),false);
+ assert.equal(await g.locator('#internetStopMirror').isVisible(),false);
  assert.equal(await g.evaluate(()=>window.controlRequests),0,'unattached guest must not poll absent extension');
  assert.match(await g.locator('#internetNotice').textContent(),/needs its own permitted player/);
  assert.equal(await g.locator('#playPause').isDisabled(),true);
