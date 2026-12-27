@@ -59,5 +59,7 @@ jobs:
       - run: node tests/internet-room-browser.mjs
       - name: Install fixture encoder
         run: sudo apt-get update -qq && sudo apt-get install -y -qq ffmpeg
+      - name: Verify independent video, synchronization, and player controls
+        run: node tests/internet-independent-browser.mjs
       - name: Verify real decoded local video and audio in an existing room
         run: node tests/local-mirror-browser.mjs
