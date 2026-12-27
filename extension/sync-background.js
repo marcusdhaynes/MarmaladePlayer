@@ -20,15 +20,16 @@ async function attach(tabId,frameId,mirror){
  await chrome.storage.session.set({partyTab:party.id,[key]:{tabId,frameId,topOrigin:origin(tab.url),frameOrigin:origin(frame.url),documentId:frame.documentId||null,selectedUrl:tab.url,pendingSelection:true,selectionId:crypto.randomUUID()}});
  const selected=(await chrome.storage.session.get(key))[key];await chrome.tabs.sendMessage(party.id,{type:'sync-selected-source',url:tab.url,selectionId:selected.selectionId}).catch(()=>{});
  // Wait for the actual room runtime to acknowledge, not merely the content script.
- let accepted=false;
+ let accepted=false,independent=false;
  for(let attempt=0;attempt<48;attempt++){
   const current=(await chrome.storage.session.get(key))[key];
   if(current?.selectionId!==selected.selectionId)throw Error('Video selection changed.');
-  if(!current.pendingSelection){accepted=true;break;}
+  if(!current.pendingSelection){accepted=true;independent=current.independent===true;break;}
   await chrome.tabs.sendMessage(party.id,{type:'sync-selected-source',url:tab.url,selectionId:selected.selectionId}).catch(()=>{});
   await sleep(250);
  }
  if(!accepted){await chrome.tabs.update(party.id,{active:true}).catch(()=>{});throw Error('Marmaladeum did not acknowledge the video. Reload the room and verify the website is updated.');}
+ if(independent){await badge(tabId,'');await chrome.tabs.update(party.id,{active:true}).catch(()=>{});return {ok:true,independent:true};}
  await badge(tabId,'SYNC');
  if(mirror){try{
   if(!chrome.tabCapture?.getMediaStreamId)throw Error('Local mirroring is unavailable in this browser.');
@@ -44,7 +45,7 @@ chrome.runtime.onMessage.addListener((m,s,reply)=>{
  if(popup(s)&&m?.type==='sync-attach'&&Number.isInteger(m.tabId)&&Number.isInteger(m.frameId)&&m.frameId>=0){attach(m.tabId,m.frameId,m.mirror===true).then(reply,e=>reply({ok:false,error:e.message}));return true;}
  if(s.tab?.id&&allowed(s.url)&&m?.type==='sync-register'){chrome.storage.session.set({partyTab:s.tab.id}).then(()=>reply({ok:true}),()=>reply({ok:false}));return true;}
  if(s.tab?.id&&allowed(s.url)&&m?.type==='sync-discover'){const key='target:'+s.tab.id;chrome.storage.session.get(key).then(async data=>{const t=data[key];if(t?.pendingSelection){reply({ok:true,url:t.selectedUrl,selectionId:t.selectionId});}else reply({ok:true});},()=>reply({ok:false}));return true;}
- if(s.tab?.id&&allowed(s.url)&&m?.type==='sync-ack-selection'){const key='target:'+s.tab.id;chrome.storage.session.get(key).then(async data=>{const t=data[key];if(t?.selectionId===m.selectionId)await chrome.storage.session.set({[key]:{...t,pendingSelection:false}});reply({ok:true});},()=>reply({ok:false}));return true;}
+ if(s.tab?.id&&allowed(s.url)&&m?.type==='sync-ack-selection'){const key='target:'+s.tab.id;chrome.storage.session.get(key).then(async data=>{const t=data[key];if(t?.selectionId===m.selectionId)await chrome.storage.session.set({[key]:{...t,pendingSelection:false,independent:m.independent===true}});reply({ok:true});},()=>reply({ok:false}));return true;}
  if(!s.tab?.id||!allowed(s.url)||m?.type!=='sync-command'||!['read','play','pause','seek','rate','detach'].includes(m.action)||m.action==='seek'&&(!Number.isFinite(m.time)||m.time<0||m.time>1e8)||m.action==='rate'&&(!Number.isFinite(m.rate)||m.rate<.25||m.rate>4))return false;
  (async()=>{try{
  const key='target:'+s.tab.id;const target=(await chrome.storage.session.get(key))[key];if(m.action==='detach'){if(target&&exact(m.expectedUrl)!==exact(target.selectedUrl)){reply({ok:false,error:'Stale detach ignored'});return;}await chrome.storage.session.remove(key);await chrome.tabs.sendMessage(s.tab.id,{type:'sync-mirror-stop'}).catch(()=>{});if(target)await badge(target.tabId,'');reply({ok:true,result:true});return;}

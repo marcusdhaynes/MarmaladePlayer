@@ -1,7 +1,7 @@
 /* Existing-room Internet Sync. No additional Peer instance or invitation format. */
 (()=>{'use strict';
 const $=id=>document.getElementById(id);
-let api,source=null,local=null,remote=null,seq=0,version='',gen=0,busy=false,stream=null,mirrorRequest=0,adapter=null,opened=false,pending=new Map(),queue=Promise.resolve(),pendingSource=null,keepAttachment=false,mirrorBaseMuted=false,nativeAttached=false,nativeSelected=null,nativeMirror=null,autoPhase='idle',extensionSelected=null,externalAttached=false,kickPending=false;
+let api,source=null,local=null,remote=null,seq=0,version='',gen=0,busy=false,stream=null,mirrorRequest=0,adapter=null,opened=false,pending=new Map(),queue=Promise.resolve(),pendingSource=null,keepAttachment=false,mirrorBaseMuted=false,nativeAttached=false,nativeSelected=null,nativeMirror=null,autoPhase='idle',extensionSelected=null,externalAttached=false,kickPending=false,selectionHandoff=null,initialHandoff=null;
 const origin=v=>{try{const u=new URL(v);return u.protocol==='https:'&&!u.username&&!u.password&&u.href.length<=4096?u.origin:'';}catch{return '';}};
 function parse(v){if(!origin(v))return null;const u=new URL(v);if([...u.searchParams.keys()].some(k=>/token|signature|credential|password|auth|key/i.test(k)))return null;let id='';if(u.hostname==='youtu.be')id=u.pathname.split('/')[1];if(['youtube.com','www.youtube.com','m.youtube.com'].includes(u.hostname))id=u.searchParams.get('v')||(/^\/(shorts|embed|live)\//.test(u.pathname)?u.pathname.split('/')[2]:'');if(/^[\w-]{11}$/.test(id))return {kind:'youtube',url:'https://www.youtube.com/watch?v='+id,id};if(/\.(mp4|webm|ogv|m4v)$/i.test(u.pathname))return {kind:'direct',url:u.href};return {kind:'external',url:u.href};}
 const valid=s=>!!(s&&Number.isFinite(s.time)&&s.time>=0&&s.time<=1e8&&typeof s.playing==='boolean'&&Number.isFinite(s.rate)&&s.rate>=.25&&s.rate<=4);
@@ -11,9 +11,19 @@ function note(s){const notice=$('internetNotice');notice.textContent=s;notice.hi
 // the connection result or cause a successful mirror to appear disconnected.
 function phase(next){autoPhase=next;const automatic=next==='connecting'||next==='playing';$('internetMirror').hidden=automatic||source?.kind!=='external';updateActions();}
 function controlError(e){if(autoPhase==='idle')note(String(e?.message||e));}
-function bridge(action,time,rate){return new Promise((resolve,reject)=>{const id=crypto.randomUUID(),expected=nativeAttached?'minternet-marmalade':'marmalade-sync-extension',timer=setTimeout(()=>{pending.delete(id);reject(Error(nativeAttached?'Minternet did not respond to the playback-control request.':'The extension did not respond to the playback-control request.'));},3000);pending.set(id,{resolve,reject,timer,expected});const data={id,action,time,rate,expectedUrl:source?.url||''};if(nativeAttached&&window.chrome?.webview?.postMessage){nativePost(data);}else window.postMessage({source:'marmalade-sync-page',...data},location.origin);});}
+function selectedPost(selection,data){
+ if(selection.native){const message={minternetMarmalade:1,...data};window.chrome?.webview?.postMessage(selection.protocol===2?JSON.stringify(message):message);}
+ else window.postMessage({source:'marmalade-sync-page',...data},location.origin);
+}
+function bridge(action,time,rate,selection=null){return new Promise((resolve,reject)=>{
+ const native=selection?selection.native:nativeAttached,id=crypto.randomUUID(),expected=native?'minternet-marmalade':'marmalade-sync-extension';
+ const timer=setTimeout(()=>{pending.delete(id);reject(Error(native?'Minternet did not respond to the playback-control request.':'The extension did not respond to the playback-control request.'));},3000);
+ pending.set(id,{resolve,reject,timer,expected});
+ const data={id,action,time,rate,expectedUrl:selection?.url||source?.url||''};
+ if(selection)selectedPost(selection,data);else if(nativeAttached&&window.chrome?.webview?.postMessage){nativePost(data);}else window.postMessage({source:'marmalade-sync-page',...data},location.origin);
+});}
 function stopMirror(){mirrorRequest++;const old=nativeMirror;nativeMirror=null;old?.close();if(stream){stream.getTracks().forEach(t=>t.stop());stream=null;}const v=$('internetLocalMirror');if(v){v.srcObject=null;v.remove();}$('internetStopMirror').hidden=true;updateActions();}
-function reset(){if(source?.kind==='external'&&externalAttached&&!keepAttachment)void bridge('detach').catch(()=>{});gen++;stopMirror();adapter?.destroy?.();if(!keepAttachment){nativeAttached=false;nativeSelected=null;}adapter=null;source=null;autoPhase='idle';extensionSelected=null;externalAttached=false;local=null;remote=null;seq=0;version='';busy=false;kickPending=false;opened=false;queue=Promise.resolve();$('internetSurface').hidden=true;$('dropZone').classList.remove('internet-active');$('internetVideo').replaceChildren();for(const p of pending.values()){clearTimeout(p.timer);p.reject(Error('Video changed'));}pending.clear();}
+function reset(){if(source?.kind==='external'&&externalAttached&&!keepAttachment)void bridge('detach').catch(()=>{});gen++;stopMirror();adapter?.destroy?.();if(!keepAttachment){nativeAttached=false;nativeSelected=null;}adapter=null;source=null;autoPhase='idle';extensionSelected=null;externalAttached=false;local=null;remote=null;seq=0;version='';busy=false;kickPending=false;initialHandoff=null;opened=false;queue=Promise.resolve();$('internetSurface').hidden=true;$('dropZone').classList.remove('internet-active');$('internetVideo').replaceChildren();for(const p of pending.values()){clearTimeout(p.timer);p.reject(Error('Video changed'));}pending.clear();}
 function nativePost(data){if(!window.chrome?.webview?.postMessage)throw Error('Minternet local mirror bridge is unavailable.');const message={minternetMarmalade:1,...data};window.chrome.webview.postMessage(nativeSelected?.protocol===2||data.action==='discover'?JSON.stringify(message):message);}
 async function decoded(v){if(v.readyState>=2&&v.videoWidth>0)return;await new Promise((resolve,reject)=>{const done=()=>{if(v.readyState>=2&&v.videoWidth>0){cleanup();resolve();}};const cleanup=()=>{clearTimeout(timer);v.removeEventListener('loadeddata',done);v.removeEventListener('resize',done);};const timer=setTimeout(()=>{cleanup();reject(Error('No decoded picture from the selected source.'));},8000);v.addEventListener('loadeddata',done);v.addEventListener('resize',done);done();});}
 async function mirror(acquire,tabCapture=false,native=false){
@@ -60,9 +70,9 @@ function youtube(){if(window.YT?.Player)return Promise.resolve(window.YT);if(!yt
 function build(s){const g=gen;$('internetMirror').hidden=s.kind!=='external';$('internetStopMirror').hidden=true;note('');
  if(s.kind==='external'){adapter={read:()=>externalAttached?bridge('read'):null,apply:c=>externalAttached?bridge(c.action,c.time,c.rate):Promise.resolve()};note(api.state.role==='guest'?'This website needs its own permitted player. Open the original video and connect it to this room.':'Open the original video and connect it using Minternet or the Marmaladeum extension.');return;}
  if(s.kind==='direct'){const v=document.createElement('video');v.src=s.url;v.preload='metadata';v.playsInline=true;v.controls=false;$('internetVideo').append(v);adapter={read:()=>v.readyState?{time:v.currentTime,playing:!v.paused&&!v.ended,rate:v.playbackRate,duration:Number.isFinite(v.duration)?v.duration:0,buffering:!v.paused&&v.readyState<3}:null,apply:async c=>{if(c.action==='seek')v.currentTime=c.time;else if(c.action==='rate')v.playbackRate=c.rate;else if(c.action==='play')await v.play();else v.pause();},destroy:()=>{v.pause();v.removeAttribute('src');v.load();}};v.addEventListener('error',()=>{if(g===gen)note('This video URL could not be played here. Check access at the original website.');});for(const e of ['loadedmetadata','play','pause','seeked','ratechange','ended','waiting','playing'])v.addEventListener(e,()=>{if(g===gen&&api.state.role==='host')requestTick();});note('');return;}
- void youtube().then(YT=>{if(g!==gen)return;const mount=document.createElement('div');$('internetVideo').append(mount);const y=new YT.Player(mount,{videoId:s.id,playerVars:{playsinline:1,origin:location.origin},events:{onReady:()=>{if(g===gen){note('');requestTick();}},onStateChange:()=>{if(g===gen&&api.state.role==='host')requestTick();},onPlaybackRateChange:()=>{if(g===gen&&api.state.role==='host')requestTick();},onError:()=>{if(g===gen)note('YouTube embed unavailable · open the original site.');}}});adapter={read:()=>{const n=y.getCurrentTime?.(),st=y.getPlayerState?.();return Number.isFinite(n)?{time:n,playing:st===1||st===3,buffering:st===3,rate:y.getPlaybackRate?.()||1,duration:y.getDuration?.()||0}:null;},apply:async c=>{if(c.action==='seek')y.seekTo(c.time,true);else if(c.action==='rate')y.setPlaybackRate(c.rate);else if(c.action==='play')y.playVideo();else y.pauseVideo();},destroy:()=>y.destroy()};}).catch(e=>{if(g===gen)note(e.message);});
+ void youtube().then(YT=>{if(g!==gen)return;const mount=document.createElement('div');$('internetVideo').append(mount);const y=new YT.Player(mount,{videoId:s.id,playerVars:{playsinline:1,origin:location.origin,...(initialHandoff?.clock.time>0?{start:Math.floor(initialHandoff.clock.time)}:{})},events:{onReady:()=>{if(g===gen){note('');requestTick();}},onStateChange:()=>{if(g===gen&&api.state.role==='host')requestTick();},onPlaybackRateChange:()=>{if(g===gen&&api.state.role==='host')requestTick();},onError:()=>{if(g===gen)note('YouTube embed unavailable · open the original site.');}}});adapter={read:()=>{const n=y.getCurrentTime?.(),st=y.getPlayerState?.();return Number.isFinite(n)?{time:n,playing:st===1||st===3,buffering:st===3,rate:y.getPlaybackRate?.()||1,duration:y.getDuration?.()||0}:null;},apply:async c=>{if(c.action==='seek')y.seekTo(c.time,true);else if(c.action==='rate')y.setPlaybackRate(c.rate);else if(c.action==='play')y.playVideo();else y.pauseVideo();},destroy:()=>y.destroy()};}).catch(e=>{if(g===gen)note(e.message);});
 }
-function activate(s,host,vid,attached=false){const a=api;if(!a)return;if(host&&a.state.role!=='host')a.selectRole('host');keepAttachment=attached;try{a.removeMedia({preserveGuestAudio:!host});}finally{keepAttachment=false;}source=s;version=vid||crypto.randomUUID();a.state.source='internet';a.state.fileReady=true;a.state.hostStreamLive=false;a.state.remoteFileName=new URL(s.url).hostname;a.el.fileName.textContent=a.state.remoteFileName;$('internetSurface').hidden=false;$('dropZone').classList.add('internet-active');a.showStage(true);build(s);if(attached&&s.kind==='external'){phase('connecting');note('Connecting selected video automatically…');}a.updateRoomPanel();a.updateBroadcastIndicator();if(host&&!a.state.peer&&!a.state.connecting)void a.createRoom();if(host)a.syncState();}
+function activate(s,host,vid,attached=false,resume=null){const a=api;if(!a)return;if(host&&a.state.role!=='host')a.selectRole('host');keepAttachment=attached;try{a.removeMedia({preserveGuestAudio:!host});}finally{keepAttachment=false;}source=s;version=vid||crypto.randomUUID();initialHandoff=resume;a.state.source='internet';a.state.fileReady=true;a.state.hostStreamLive=false;a.state.remoteFileName=new URL(s.url).hostname;a.el.fileName.textContent=a.state.remoteFileName;$('internetSurface').hidden=false;$('dropZone').classList.add('internet-active');a.showStage(true);build(s);if(attached&&s.kind==='external'){phase('connecting');note('Connecting selected video automatically…');}a.updateRoomPanel();a.updateBroadcastIndicator();if(host&&!a.state.peer&&!a.state.connecting)void a.createRoom();if(host)a.syncState();}
 function choose(v,attached=false){const s=parse(v);if(!s){api?.notify('Use a public HTTPS video page without private credentials or signed tokens.');return;}if(attached){s.kind='external';s.url=new URL(v).href;delete s.id;}if(api.state.role==='guest'&&(api.state.guestConn?.open||api.state.connecting)){if(source?.kind==='external'&&origin(source.url)===origin(s.url)&&new URL(source.url).pathname===new URL(s.url).pathname&&new URL(source.url).search===new URL(s.url).search){note('Video connected');return;}api.notify('Open the host’s video to connect this room.');return;}if(attached&&source?.kind==='external'&&source.url===s.url){note('Video connected');return;}activate(s,true,undefined,attached);}
 function clock(){return api?.state.role==='guest'?remote:local;}
 function packet(){
@@ -80,14 +90,58 @@ function command(action,value){if(source?.kind==='external'&&!externalAttached)r
  // It must not pause a host already playing the same independent video.
  const v=source?.kind==='direct'&&$('internetVideo').querySelector('video');
  if(api?.state.role==='guest'&&remote?.playing&&(action==='toggle'||action==='play')&&v?.paused){void v.play().then(()=>{note('');requestTick();}).catch(e=>note(e.message));return;}
- const c=translate(action,value);if(!c)return;if(api.state.role==='guest')api.send(api.state.guestConn,{type:'internet-command',id:version,action:c.action,time:c.time});else perform(c);}
-function hostCommand(d){if(d.id!==version||!['play','pause','seek'].includes(d.action))return;perform(translate(d.action,d.time));}
+ const c=translate(action,value);if(!c)return;if(api.state.role==='host'&&initialHandoff)initialHandoff=null;if(api.state.role==='guest')api.send(api.state.guestConn,{type:'internet-command',id:version,action:c.action,time:c.time});else perform(c);}
+function hostCommand(d){if(d.id!==version||!['play','pause','seek'].includes(d.action))return;const c=translate(d.action,d.time);if(c){initialHandoff=null;perform(c);}}
+function detachSelection(selection){
+ if(selectionHandoff!==selection)return;
+ // Native detach is session-scoped by the host. The extension's pending
+ // selection acknowledgement must remain visible until its attach loop
+ // completes; its unused association is cleaned when the original closes.
+ if(selection.native)selectedPost(selection,{action:'detach',id:crypto.randomUUID(),expectedUrl:selection.url,session:selection.id});
+}
+async function resumeIndependent(p,n,g){
+ const handoff=initialHandoff;if(!handoff||handoff.done)return n;
+ const c=handoff.clock;
+ if(!handoff.started){
+  // Wait for the independent player metadata before comparing durations
+  // or applying the original clock. No source credentials or media bytes
+  // are imported; each participant plays the same public supported URL.
+  if(c.duration>0&&!(n.duration>0)){
+   if(source?.kind==='youtube'&&c.playing&&!handoff.wakeRequested){handoff.wakeRequested=true;try{await p.apply({action:'play'});}catch{}}
+   return n;
+  }
+  if(c.duration>0&&n.duration>0&&Math.abs(c.duration-n.duration)>Math.max(5,c.duration*.03)){initialHandoff=null;note('The independent video does not match the original duration.');return n;}
+  handoff.started=true;
+  try{
+   if(n.duration>0)await p.apply({action:'seek',time:Math.max(0,Math.min(n.duration,c.time))});
+   if(gen!==g||initialHandoff!==handoff)return n;
+   if(Math.abs(n.rate-c.rate)>.025)await p.apply({action:'rate',rate:c.rate});
+   if(gen!==g||initialHandoff!==handoff)return n;
+   if(c.playing)await p.apply({action:'play'});
+   if(gen!==g||initialHandoff!==handoff)return n;
+   const latest=await p.read();if(valid(latest))n=latest;
+  }catch(e){if(gen===g){initialHandoff=null;note(String(e?.message||e)+' · Press Play to continue.');}return n;}
+ }
+ // Stop the original only after this independent player has confirmed
+ // playback, never simply because a selection was acknowledged.
+ if((!c.playing||n.playing&&!n.buffering)&&gen===g&&initialHandoff===handoff){
+  handoff.done=true;initialHandoff=null;
+  if(c.playing&&selectionHandoff===handoff.selection){
+   void bridge('pause',undefined,undefined,handoff.selection).then(state=>{
+    if(!state?.playing&&gen===g)detachSelection(handoff.selection);
+    else if(gen===g)note('Independent playback started. The original player may still be playing.');
+   }).catch(()=>{if(gen===g)note('Independent playback started. You can close the original tab.');});
+  }else detachSelection(handoff.selection);
+ }
+ return n;
+}
 function requestTick(){if(busy){kickPending=true;return;}void tick();}
 async function tick(){
  if(!api||api.state.source!=='internet'||!adapter||busy)return;
  const g=gen,p=adapter;busy=true;
  try{
-  const n=await p.read();if(gen!==g||!valid(n))return;local=n;
+  let n=await p.read();if(gen!==g||!valid(n))return;
+  if(api.state.role==='host'&&initialHandoff){n=await resumeIndependent(p,n,g);if(gen!==g)return;}local=n;
   if(api.state.role==='host'){renderTransport();api.syncState();return;}
   const r=remote;
   if(!r||!api.state.guestWelcomeConfirmed||r.ad||n.ad||performance.now()-r.at>12000)return;
@@ -114,8 +168,32 @@ async function tick(){
 function open(){if(!source)return;if(source.kind!=='external'){if(api.state.role==='guest'){
  // Preserve the join button's user activation rather than waiting for the next timer to request playback.
  const v=source.kind==='direct'&&$('internetVideo').querySelector('video');if(v&&remote?.playing&&!remote.buffering&&v.paused)void v.play().then(()=>void tick()).catch(e=>{if(e?.name==='NotAllowedError')note('Tap the video to start playback and synchronize with the host.');});else void tick();}return;}if(opened)return;opened=true;const w=window.open(source.url,'_blank','noopener,noreferrer');note('Connect the original video with the Marmaladeum extension, then return here.');}
+function acceptIndependentSelection(d,s){
+ const native=d.source==='minternet-marmalade',id=native?d.session:d.selectionId;
+ if(typeof id!=='string'||!id||id.length>128||native&&!/^[a-f0-9]{32}$/.test(id))return false;
+ const selection={key:d.source+':'+id,native,protocol:d.protocol,url:new URL(d.url).href,id};
+ if(selectionHandoff?.key===selection.key)return true;
+ // A joined guest already receives the host's independent URL/clock;
+ // attaching a tab must not replace another participant's movie.
+ if(api.state.role==='guest'&&(api.state.guestConn?.open||api.state.connecting))return true;
+ selectionHandoff=selection;const g=gen;
+ void(async()=>{
+  let snapshot=null;
+  try{const current=await bridge('read',undefined,undefined,selection);if(valid(current)&&!current.ad)snapshot=current;}catch{}
+  if(gen!==g||selectionHandoff!==selection)return;
+  activate(s,true,undefined,false,snapshot?{clock:snapshot,selection,started:false,done:false}:null);
+  if(native)selectedPost(selection,{action:'ack-selection',session:id,expectedUrl:selection.url});
+  else selectedPost(selection,{action:'ack-selection',selectionId:id,independent:true});
+  if(!snapshot)note('Original playback position unavailable. Press Play to start.');
+  requestTick();
+ })();
+ return true;
+}
 function acceptSelection(d){
  if(!api){if(!pendingSource||pendingSource.source!=='minternet-marmalade'||d.source==='minternet-marmalade')pendingSource=d;return;}
+ const recognized=parse(d.url);
+ if(d.source!=='minternet-marmalade'&&selectionHandoff?.native&&selectionHandoff.url===new URL(d.url).href&&source?.url===recognized?.url)return;
+ if(recognized&&recognized.kind!=='external'&&acceptIndependentSelection(d,recognized))return;
  // Native toolbar attachment takes priority over an old extension discovery
  // for the same page. Do not switch its control channel halfway through capture.
  if(d.source!=='minternet-marmalade'&&nativeAttached&&nativeSelected&&source?.url===new URL(d.url).href)return;
