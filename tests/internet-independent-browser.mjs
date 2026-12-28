@@ -107,7 +107,7 @@ try{
  assert.equal(await g.locator('#internetMirror').count(),0);
  assert.equal(await g.locator('#internetStopMirror').isVisible(),false);
  assert.equal(await g.evaluate(()=>window.controlRequests),0,'unattached guest must not poll absent extension');
- assert.match(await g.locator('#internetNotice').textContent(),/needs its own permitted player/);
+ assert.match(await g.locator('#internetNotice').textContent(),/Independent playback is unavailable/);
  assert.equal(await g.locator('#playPause').isDisabled(),true);
  // Test the supported official provider adapter's asynchronous callbacks without
  // obtaining or playing any third-party movie. Its public API mock delays
@@ -144,6 +144,24 @@ try{
  }
  await measureProvider(h,'play');
  await measureProvider(g,'pause');
+ // A privacy-enhanced official embed is a supported source, retains its
+ // provider domain, and is not mistaken for an arbitrary third-party page.
+ h.once('dialog',d=>d.accept('https://www.youtube-nocookie.com/embed/abcdefghijk'));
+ await h.locator('#internetSource').click();
+ await Promise.all([h,g].map(p=>p.waitForFunction(()=>document.querySelector('#internetVideo>iframe')?.src.startsWith('https://www.youtube-nocookie.com/embed/abcdefghijk?')&&window.MarmaladeInternet.packet().internet.kind==='youtube')));
+ for(const p of [h,g]){
+  assert.equal(await p.locator('#internetNotice').isVisible(),false);
+  assert.equal(await p.locator('#internetVideo>iframe').evaluate(f=>new URL(f.src).searchParams.get('enablejsapi')),'1');
+  assert.equal(await p.locator('#internetVideo>iframe').evaluate(f=>new URL(f.src).searchParams.get('origin')),new URL(url).origin);
+ }
+ await measureProvider(h,'play');
+ await measureProvider(g,'pause');
+ console.log('PASS official privacy-enhanced iframe and synchronized controls with original provider domain preserved');
+ await g.evaluate(()=>window.provider.events.onError({data:150,target:window.provider}));
+ assert.match(await g.locator('#internetNotice').textContent(),/owner does not permit embedding/);
+ assert.equal(await g.context().pages().length,1,'provider restriction never opens another tab');
+
+
  // Simulate a user-selected existing native Watch Together attachment
  // carrying only source URL and permitted playback metadata. The independently
  // decoded generated file, not a mirror, must start near the original time.
