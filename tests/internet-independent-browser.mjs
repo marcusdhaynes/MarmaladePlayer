@@ -162,7 +162,44 @@ try{
  assert.equal(await g.context().pages().length,1,'provider restriction never opens another tab');
 
 
- // Simulate a user-selected existing native Watch Together attachment
+
+ // Official Vimeo adapter contract, using an isolated provider API mock.
+ // No third-party movie or private credentials are fetched.
+ for(const page of [h,g])await page.evaluate(()=>{
+  window.providerEvents=[];
+  window.Vimeo={Player:class{
+   constructor(frame){this.frame=frame;this.time=0;this.paused=true;this.since=Date.now();this.rate=1;this.events={};window.vimeoPlayer=this;}
+   on(e,fn){this.events[e]=fn;}
+   async ready(){await new Promise(r=>setTimeout(r,30));}
+   async getCurrentTime(){return this.time+(!this.paused?(Date.now()-this.since)/1000*this.rate:0);}
+   async getPaused(){return this.paused;}
+   async getEnded(){return false;}
+   async getPlaybackRate(){return this.rate;}
+   async getDuration(){return 30;}
+   async setCurrentTime(t){this.time=t;this.since=Date.now();return t;}
+   async setPlaybackRate(r){this.time=await this.getCurrentTime();this.since=Date.now();this.rate=r;return r;}
+   async change(paused){if(this.paused===paused)return;await new Promise(r=>setTimeout(r,60));this.time=await this.getCurrentTime();this.since=Date.now();this.paused=paused;window.providerEvents.push({type:paused?'pause':'play',at:Date.now()});this.events[paused?'pause':'play']?.();}
+   play(){return this.change(false);}
+   pause(){return this.change(true);}
+   async destroy(){this.frame.remove();this.destroyed=true;}
+  }};
+ });
+ h.once('dialog',d=>d.accept('https://vimeo.com/123456'));
+ await h.locator('#internetSource').click();
+ await Promise.all([h,g].map(p=>p.waitForFunction(()=>window.vimeoPlayer&&window.MarmaladeInternet.clock()?.duration===30&&window.MarmaladeInternet.packet().internet.kind==='vimeo')));
+ for(const p of [h,g]){
+  assert.equal(await p.locator('#internetVideo>iframe').evaluate(f=>f.src),'https://player.vimeo.com/video/123456');
+  assert.equal(await p.locator('#internetNotice').isVisible(),false);
+  assert.equal(p.context().pages().length,1);
+ }
+ await measureProvider(h,'play');
+ await measureProvider(g,'pause');
+ await h.evaluate(()=>window.MarmaladeInternet.command('seek',12));
+ await Promise.all([h,g].map(p=>p.waitForFunction(async()=>Math.abs(await window.vimeoPlayer.getCurrentTime()-12)<.5)));
+ await g.evaluate(()=>window.vimeoPlayer.events.error({name:'PrivacyError'}));
+ assert.match(await g.locator('#internetNotice').textContent(),/owner restricts playback or embedding/);
+ console.log('PASS official Vimeo adapter mock: independent host/guest controls, no source tab, privacy restriction preserved');
+  // Simulate a user-selected existing native Watch Together attachment
  // carrying only source URL and permitted playback metadata. The independently
  // decoded generated file, not a mirror, must start near the original time.
  const original=await browser.newPage();
