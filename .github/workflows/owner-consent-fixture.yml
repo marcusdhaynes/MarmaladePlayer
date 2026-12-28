@@ -1,0 +1,25 @@
+name: Owner consent isolated browser fixture
+on:
+  push:
+    branches: [owner-consent-release]
+permissions:
+  contents: read
+jobs:
+  browser:
+    runs-on: ubuntu-latest
+    timeout-minutes: 8
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/checkout@v4
+        with:
+          repository: marcusdhaynes/Somniel
+          ref: 5f54ccd3c66c5e3d49b36ba36257f76569d9467e
+          path: canonical-owner-fixture
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+      - run: npm install --no-save playwright
+      - run: npx playwright install --with-deps chromium
+      - run: node tests/owner-consent-browser.cjs
+        env:
+          CANONICAL_OWNER_DIR: canonical-owner-fixture/public/somniel-login/v1
