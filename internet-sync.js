@@ -13,6 +13,10 @@ function parse(v){
  else if(u.hostname==='youtu.be'&&!u.port)id=u.pathname.split('/')[1];
  else if(['youtube.com','www.youtube.com','m.youtube.com'].includes(u.hostname)&&!u.port)id=u.pathname==='/watch'?u.searchParams.get('v')||'':(/^\/(shorts|embed|live)\//.test(u.pathname)?u.pathname.split('/')[2]:'');
  if(/^[\w-]{11}$/.test(id))return {kind:'youtube',url:privacyHost?'https://www.youtube-nocookie.com/embed/'+id:'https://www.youtube.com/watch?v='+id,id,privacyHost};
+ // Only public numeric Vimeo links: unlisted hashes, passwords and private
+ // links are deliberately not normalized into shareable room URLs.
+ const vimeoId=!u.port&&u.searchParams.size===0&&!u.hash&&(['vimeo.com','www.vimeo.com'].includes(u.hostname)?u.pathname.match(/^\/([1-9][0-9]{0,11})\/?$/):u.hostname==='player.vimeo.com'?u.pathname.match(/^\/video\/([1-9][0-9]{0,11})\/?$/):null);
+ if(vimeoId)return {kind:'vimeo',url:'https://vimeo.com/'+vimeoId[1],id:vimeoId[1]};
  if(/\.(mp4|webm|ogv|m4v)$/i.test(u.pathname))return {kind:'direct',url:u.href};
  return {kind:'external',url:u.href};
 }
@@ -21,7 +25,7 @@ function updateActions(){const actions=$('internetActions');if(actions)actions.h
 function note(s){const notice=$('internetNotice');notice.textContent=s;notice.hidden=!s;updateActions();}
 // Automatic attachment owns its own status. Control polling must not replace
 // the connection result or cause a successful mirror to appear disconnected.
-const unsupportedMessage='Independent playback is unavailable for this website. Choose an embeddable YouTube video or an authorized public MP4 / WebM / Ogg video URL for everyone to watch here.';
+const unsupportedMessage='Independent playback is unavailable for this website. Choose an embeddable YouTube or Vimeo video, or an authorized public MP4 / WebM / Ogg URL.';
 function phase(next){autoPhase=next;updateActions();}
 function controlError(e){if(autoPhase==='idle')note(String(e?.message||e));}
 function selectedPost(selection,data){
@@ -80,9 +84,33 @@ function startNativeMirror(selection){
 }
 let ytAPI;
 function youtube(){if(window.YT?.Player)return Promise.resolve(window.YT);if(!ytAPI)ytAPI=new Promise((res,rej)=>{const t=setTimeout(()=>rej(Error('YouTube API unavailable')),15000);window.onYouTubeIframeAPIReady=()=>{clearTimeout(t);res(window.YT);};const script=document.createElement('script');script.src='https://www.youtube.com/iframe_api';script.onerror=()=>{clearTimeout(t);rej(Error('YouTube API unavailable'));};document.head.append(script);}).catch(e=>{ytAPI=null;throw e;});return ytAPI;}
+let vimeoAPI;
+function vimeo(){if(window.Vimeo?.Player)return Promise.resolve(window.Vimeo);if(!vimeoAPI)vimeoAPI=new Promise((resolve,reject)=>{
+ const script=document.createElement('script');script.src='https://player.vimeo.com/api/player.js';
+ const fail=()=>{clearTimeout(timer);script.remove();reject(Error('Vimeo player API unavailable.'));};
+ const timer=setTimeout(fail,15000);script.onload=()=>{if(!window.Vimeo?.Player)return fail();clearTimeout(timer);resolve(window.Vimeo);};script.onerror=fail;document.head.append(script);
+ }).catch(e=>{vimeoAPI=null;throw e;});return vimeoAPI;}
+function bounded(p,ms=5000){let t;return Promise.race([Promise.resolve(p),new Promise((_,reject)=>{t=setTimeout(()=>reject(Error('Vimeo player did not respond.')),ms);})]).finally(()=>clearTimeout(t));}
+function vimeoError(e){return ['PrivacyError','PasswordError'].includes(e?.name)?'The Vimeo video owner restricts playback or embedding. Choose another video.':'Vimeo playback is unavailable here. Check that this public video permits embedding.';}
+function buildVimeo(s,g){
+ void vimeo().then(async V=>{
+  if(g!==gen)return;
+  const frame=document.createElement('iframe');frame.src='https://player.vimeo.com/video/'+s.id;frame.title='Vimeo video player';frame.allow='autoplay; fullscreen; picture-in-picture; encrypted-media';frame.allowFullscreen=true;$('internetVideo').append(frame);
+  const player=new V.Player(frame);let ready=false,failed=false,buffering=false,seeking=false;
+  const fail=e=>{if(g===gen){failed=true;local=null;note(vimeoError(e));}};
+  const changed=()=>{if(g===gen&&ready&&!failed)requestTick();};
+  adapter={read:async()=>{if(!ready||failed)return null;const [time,paused,ended,rate,duration]=await bounded(Promise.all([player.getCurrentTime(),player.getPaused(),player.getEnded(),player.getPlaybackRate(),player.getDuration()]));return {time,playing:!paused&&!ended,buffering,seeking,rate,duration:Number.isFinite(duration)?duration:0};},apply:async c=>{if(!ready||failed)return;try{await bounded(c.action==='seek'?player.setCurrentTime(c.time):c.action==='rate'?player.setPlaybackRate(c.rate):c.action==='play'?player.play():player.pause());}catch(e){if(['PrivacyError','PasswordError'].includes(e?.name))fail(e);throw Error(vimeoError(e));}},destroy:()=>{ready=false;void Promise.resolve(player.destroy()).catch(()=>{});}};
+  for(const e of ['play','playing','pause','ended','playbackratechange','durationchange'])player.on(e,changed);
+  player.on('bufferstart',()=>{buffering=true;changed();});player.on('bufferend',()=>{buffering=false;changed();});
+  player.on('seeking',()=>{seeking=true;changed();});player.on('seeked',()=>{seeking=false;changed();});
+  player.on('error',e=>{if(['PasswordError','PrivacyError'].includes(e?.name))fail(e);});
+  try{await bounded(player.ready(),15000);if(g===gen&&!failed){ready=true;note('');requestTick();}}catch(e){fail(e);}
+ }).catch(e=>{if(g===gen)note(vimeoError(e));});
+}
 function build(s){const g=gen;$('internetStopMirror').hidden=true;note('');
  if(s.kind==='external'){adapter={read:()=>externalAttached?bridge('read'):null,apply:c=>externalAttached?bridge(c.action,c.time,c.rate):Promise.resolve()};note(unsupportedMessage);return;}
  if(s.kind==='direct'){const v=document.createElement('video');v.src=s.url;v.preload='metadata';v.playsInline=true;v.controls=false;$('internetVideo').append(v);adapter={read:()=>v.readyState?{time:v.currentTime,playing:!v.paused&&!v.ended,rate:v.playbackRate,duration:Number.isFinite(v.duration)?v.duration:0,buffering:!v.paused&&v.readyState<3}:null,apply:async c=>{if(c.action==='seek')v.currentTime=c.time;else if(c.action==='rate')v.playbackRate=c.rate;else if(c.action==='play')await v.play();else v.pause();},destroy:()=>{v.pause();v.removeAttribute('src');v.load();}};v.addEventListener('error',()=>{if(g===gen)note('This video URL could not be played here. Check access at the original website.');});for(const e of ['loadedmetadata','play','pause','seeked','ratechange','ended','waiting','playing'])v.addEventListener(e,()=>{if(g===gen&&api.state.role==='host')requestTick();});note('');return;}
+ if(s.kind==='vimeo'){buildVimeo(s,g);return;}
  void youtube().then(YT=>{if(g!==gen)return;const mount=document.createElement(s.privacyHost?'iframe':'div');if(s.privacyHost){const params=new URLSearchParams({enablejsapi:'1',playsinline:'1',origin:location.origin,...(initialHandoff?.clock.time>0?{start:String(Math.floor(initialHandoff.clock.time))}:{})});mount.src='https://www.youtube-nocookie.com/embed/'+s.id+'?'+params;mount.title='YouTube video player';mount.allow='autoplay; encrypted-media; picture-in-picture';mount.allowFullscreen=true;}$('internetVideo').append(mount);const y=new YT.Player(mount,{videoId:s.id,playerVars:{playsinline:1,origin:location.origin,...(initialHandoff?.clock.time>0?{start:Math.floor(initialHandoff.clock.time)}:{})},events:{onReady:()=>{if(g===gen){note('');requestTick();}},onStateChange:()=>{if(g===gen&&api.state.role==='host')requestTick();},onPlaybackRateChange:()=>{if(g===gen&&api.state.role==='host')requestTick();},onError:e=>{if(g===gen){if([101,150].includes(e?.data))note('The video owner does not permit embedding. Choose another video to watch together.');else if(e?.data===100)note('This YouTube video is private, removed or unavailable. Choose another video.');else note('YouTube playback is unavailable in this player. Check that the video allows embedding.');}}}});adapter={read:()=>{const n=y.getCurrentTime?.(),st=y.getPlayerState?.();return Number.isFinite(n)?{time:n,playing:st===1||st===3,buffering:st===3,rate:y.getPlaybackRate?.()||1,duration:y.getDuration?.()||0}:null;},apply:async c=>{if(c.action==='seek')y.seekTo(c.time,true);else if(c.action==='rate')y.setPlaybackRate(c.rate);else if(c.action==='play')y.playVideo();else y.pauseVideo();},destroy:()=>y.destroy()};}).catch(e=>{if(g===gen)note(e.message);});
 }
 function activate(s,host,vid,attached=false,resume=null){const a=api;if(!a)return;if(host&&a.state.role!=='host')a.selectRole('host');keepAttachment=attached;try{a.removeMedia({preserveGuestAudio:!host});}finally{keepAttachment=false;}source=s;version=vid||crypto.randomUUID();initialHandoff=resume;a.state.source='internet';a.state.fileReady=true;a.state.hostStreamLive=false;a.state.remoteFileName=new URL(s.url).hostname;a.el.fileName.textContent=a.state.remoteFileName;$('internetSurface').hidden=false;$('dropZone').classList.add('internet-active');a.showStage(true);build(s);if(attached&&s.kind==='external'){phase('connecting');note('Connecting selected video automatically…');}a.updateRoomPanel();a.updateBroadcastIndicator();if(host&&!a.state.peer&&!a.state.connecting)void a.createRoom();if(host)a.syncState();}
@@ -222,7 +250,7 @@ function acceptSelection(d){
  else if(d.selectionId){const duplicate=extensionSelected===d.selectionId;extensionSelected=d.selectionId;window.postMessage({source:'marmalade-sync-page',action:'ack-selection',selectionId:d.selectionId},location.origin);if(!duplicate){phase('connecting');note('Connecting selected video automatically…');const selectedId=d.selectionId;setTimeout(()=>{if(extensionSelected===selectedId&&autoPhase==='connecting'&&!stream){phase('failed');note('The browser did not provide a local capture. Open the original video if capture is unavailable.');}},22000);}}
  void tick();
 }
-function install(a){api=a;$('internetSource').onclick=()=>{if(a.state.role==='guest'&&(a.state.guestConn?.open||a.state.connecting)){if(source){open();}else a.notify('The host chooses the video.');return;}const v=window.prompt('Embeddable YouTube or authorized public video URL (shared with your room):');if(v){choose(v);if(source?.kind==='external')open();}};$('internetStopMirror').onclick=()=>{stopMirror();phase('idle');note('Local mirror stopped.');};if(pendingSource){const p=pendingSource;pendingSource=null;acceptSelection(p);}window.postMessage({source:'marmalade-sync-page',action:'discover'},location.origin);
+function install(a){api=a;$('internetSource').onclick=()=>{if(a.state.role==='guest'&&(a.state.guestConn?.open||a.state.connecting)){if(source){open();}else a.notify('The host chooses the video.');return;}const v=window.prompt('Embeddable YouTube / Vimeo or authorized public video URL (shared with your room):');if(v){choose(v);if(source?.kind==='external')open();}};$('internetStopMirror').onclick=()=>{stopMirror();phase('idle');note('Local mirror stopped.');};if(pendingSource){const p=pendingSource;pendingSource=null;acceptSelection(p);}window.postMessage({source:'marmalade-sync-page',action:'discover'},location.origin);
  if(window.chrome?.webview?.postMessage){let tries=0;const discover=()=>{if(api!==a||nativeSelected||tries++>=8)return;try{nativePost({action:'discover'});if(tries===2)window.chrome.webview.postMessage({minternetMarmalade:1,action:'discover'});}catch{}setTimeout(discover,700);};discover();}
  const prefix='#internet-video=';if(location.hash.startsWith(prefix)){let value='';try{value=decodeURIComponent(location.hash.slice(prefix.length));history.replaceState(history.state,'',location.pathname+location.search);}catch{}if(parse(value)&&a.state.role==='host'){const yes=window.confirm('Watch this online video in your Marmaladeum room? The video link is shared with room members.');if(yes){choose(value);if(source?.kind==='external')note(unsupportedMessage);}}}}
 window.addEventListener('message',e=>{if(e.source!==window||e.origin!==location.origin||!['marmalade-sync-extension','minternet-marmalade'].includes(e.data?.source))return;const d=e.data;

@@ -33,3 +33,18 @@ test('official embed variants classify only exact HTTPS provider hosts and prese
  assert.equal(parse('https://user:password@licensed.example/movie.mp4'),null);
  assert.equal(parse('http://licensed.example/movie.mp4'),null);
 });
+
+test('Vimeo support accepts only public exact numeric provider URLs, not unlisted or lookalike URLs',()=>{
+ const expression=app.slice(app.indexOf('const origin='),app.indexOf('const valid='));
+ const parse=runInNewContext(expression+';parse',{URL});
+ for(const url of ['https://vimeo.com/123456','https://www.vimeo.com/123456/','https://player.vimeo.com/video/123456']){
+  assert.equal(parse(url).kind,'vimeo');assert.equal(parse(url).url,'https://vimeo.com/123456');
+ }
+ for(const url of ['https://vimeo.com/123456/secret','https://player.vimeo.com/video/123456?h=secret','https://vimeo.com.example.test/123456','https://vimeo.com:8443/123456','https://vimeo.com/123456#private']){
+  assert.equal(parse(url).kind,'external');
+ }
+ assert.equal(parse('https://user:password@vimeo.com/123456'),null);
+ assert.equal(parse('https://vimeo.com/123456?token=private'),null);
+ assert.match(app,/https:\/\/player\.vimeo\.com\/api\/player\.js/);
+ assert.match(app,/PrivacyError/);
+});
