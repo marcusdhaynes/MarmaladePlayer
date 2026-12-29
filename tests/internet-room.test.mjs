@@ -48,3 +48,15 @@ test('Vimeo support accepts only public exact numeric provider URLs, not unliste
  assert.match(app,/https:\/\/player\.vimeo\.com\/api\/player\.js/);
  assert.match(app,/PrivacyError/);
 });
+
+test('Internet video indicator is not a false broadcast and mirrors use the main stop gesture',()=>{
+ assert.doesNotMatch(html,/id="internetStopMirror"/);
+ assert.doesNotMatch(app,/internetStopMirror|Local video and audio mirror · no movie transmission to guests/);
+ assert.match(html,/dataset.internetPlayback=mode/);
+ assert.match(html,/el.broadcastToggle.setAttribute\('aria-pressed','false'\)/);
+ assert.match(app,/function playbackIndicator\(/);
+ assert.match(read('internet-sync.css'),/#dropZone\.internet-active[^{}]*\.theater-controls\{pointer-events:auto!important\}/);
+ assert.match(app,/function markStopped\(/);
+ assert.match(app,/stoppedSelections.has\(key\)/);
+ assert.match(html,/function stopPlaybackToPicker\([\s\S]*?MarmaladeInternet\?\.markStopped\(\)/);
+});

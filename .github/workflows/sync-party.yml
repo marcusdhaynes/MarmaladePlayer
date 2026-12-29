@@ -4,7 +4,7 @@ on:
     branches: [main]
   workflow_dispatch:
   pull_request:
-    paths: ['sync-party*','internet-sync*','local-mirror.js','tests/local-mirror-browser.mjs','index.html','extension/**','tests/sync-party*','tests/sync-mirror*','tests/internet-room*','tests/extension*','scripts/build-media-extensions.mjs','.github/workflows/sync-party.yml']
+    paths: ['sync-party*','internet-sync*','local-mirror.js','tests/local-mirror-browser.mjs','index.html','extension/**','tests/sync-party*','tests/sync-mirror*','tests/internet-*','tests/extension*','scripts/build-media-extensions.mjs','.github/workflows/sync-party.yml']
 concurrency:
   group: ${{ github.workflow }}-${{ github.event.pull_request.number || github.ref }}
   cancel-in-progress: ${{ github.event_name == 'pull_request' }}
@@ -54,12 +54,14 @@ jobs:
       - uses: actions/setup-node@v4
         with:
           node-version: '22'
-      - run: npm install --no-save --no-package-lock playwright@1.56.1
+      - run: npm install --no-save --no-package-lock playwright@1.56.1 peerjs@1.5.5 peer@1.0.2
       - run: npx playwright install --with-deps chromium
       - run: node tests/internet-room-browser.mjs
       - name: Install fixture encoder
         run: sudo apt-get update -qq && sudo apt-get install -y -qq ffmpeg
       - name: Verify independent video, synchronization, and player controls
         run: node tests/internet-independent-browser.mjs
+      - name: Verify actual local signaling, guest invite and independent video without another tab
+        run: node tests/internet-live-room-browser.mjs
       - name: Verify real decoded local video and audio in an existing room
         run: node tests/local-mirror-browser.mjs
