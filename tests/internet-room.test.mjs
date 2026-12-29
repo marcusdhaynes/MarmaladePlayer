@@ -55,6 +55,7 @@ test('Internet video indicator is not a false broadcast and mirrors use the main
  assert.match(html,/dataset.internetPlayback=mode/);
  assert.match(html,/el.broadcastToggle.setAttribute\('aria-pressed','false'\)/);
  assert.match(app,/function playbackIndicator\(/);
+ assert.match(read('internet-sync.css'),/#dropZone\.internet-active \.theater-controls\{pointer-events:auto\}/);
  assert.match(app,/function markStopped\(/);
  assert.match(app,/stoppedSelections.has\(key\)/);
  assert.match(html,/function stopPlaybackToPicker\([\s\S]*?MarmaladeInternet\?\.markStopped\(\)/);

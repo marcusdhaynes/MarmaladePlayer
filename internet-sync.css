@@ -2,3 +2,9 @@
 /* Share identical responsive sizing with the adjacent room buttons. */
 #internetSource{flex:none}
 #internetVideo>video{position:static;visibility:visible;min-height:0;min-width:0}
+/* Internet playback reserves a bottom control band. Keep that band's hit
+   targets available even after a visual fade so hover/touch/keyboard can
+   reach the controls on the first gesture rather than hit the video surface.
+   Fades elsewhere and the embedded provider's own controls are unchanged. */
+#dropZone.internet-active .theater-controls{pointer-events:auto}
+#dropZone.internet-active .theater-controls:hover,#dropZone.internet-active .theater-controls:focus-within{opacity:1;transform:translateY(0)}

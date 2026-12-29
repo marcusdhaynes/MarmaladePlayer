@@ -57,6 +57,12 @@ try{
    await room.evaluate(()=>{window.stoppedTracks=document.querySelector('#internetLocalMirror').srcObject.getTracks();});
    await room.waitForFunction(()=>window.MarmaladeAddonBridge.state.peer?.open);
    const button=room.locator('#playPause');
+   // Reproduce an untouched/faded control band before a real pointer hold.
+   // The video layer must not intercept the button's first gesture.
+   await room.mouse.move(0,0);
+   await room.evaluate(()=>document.querySelector('#dropZone').classList.remove('controls-visible'));
+   await button.scrollIntoViewIfNeeded();
+   assert(await button.evaluate(b=>{const r=b.getBoundingClientRect(),hit=document.elementFromPoint(r.x+r.width/2,r.y+r.height/2);return hit===b||b.contains(hit);}), 'A faded internet control remains hit-testable above the playback surface');
    if(pass===3){await button.focus();await room.keyboard.down(' ');await room.waitForTimeout(700);await room.keyboard.up(' ');}
    else{await button.hover();await room.mouse.down();await room.waitForTimeout(700);await room.mouse.up();}
    await source.waitForFunction(()=>!document.querySelector('#source').muted,null,{timeout:10000});

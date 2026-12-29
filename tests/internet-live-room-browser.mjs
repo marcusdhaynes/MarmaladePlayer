@@ -51,7 +51,7 @@ try{
  await host.waitForFunction(()=>window.MarmaladeAddonBridge.state.peer?.open&&!document.querySelector('#hostActive').hidden&&document.querySelector('#internetVideo>video')?.readyState>=2,null,{timeout:15000});
  const invite=await host.locator('#inviteLink').inputValue();
  assert.match(new URL(invite).searchParams.get('room'),/^[A-Z2-9]{12}$/);
- await host.locator('#playPause').click({force:true});
+ await host.locator('#playPause').click();
  await host.waitForFunction(()=>window.MarmaladeInternet.playbackIndicator()==='shared');
  await guest.goto(invite,{waitUntil:'domcontentloaded'});
  await guest.locator('#guestWelcomeJoin').click({timeout:20000});
@@ -63,9 +63,9 @@ try{
  assert(Math.abs(h.time-g.time)<.55,'Independent room drift: '+JSON.stringify({h,g}));
  assert.equal(host.context().pages().length,1);assert.equal(guest.context().pages().length,1);
  assert.equal(await host.evaluate(()=>window.roomCreateCount),1);
- await guest.locator('#playPause').click({force:true});
+ await guest.locator('#playPause').click();
  await Promise.all([host,guest].map(p=>p.waitForFunction(()=>document.querySelector('#internetVideo>video')?.paused,null,{timeout:4000})));
- await host.locator('#playPause').click({force:true});
+ await host.locator('#playPause').click();
  await Promise.all([host,guest].map(p=>p.waitForFunction(()=>!document.querySelector('#internetVideo>video')?.paused,null,{timeout:4000})));
  assert.equal(await host.evaluate(()=>window.roomCreateCount),1,'No second room on playback resume');
  console.log('PASS actual PeerJS room creation, guest invite, independent decoded URLs, no source tab and synchronized host/guest controls, drift',Math.abs(h.time-g.time));
