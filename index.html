@@ -9404,6 +9404,9 @@ html[data-reduce-transparency="true"] .guest-welcome-card{background:var(--surfa
     if(event.isComposing||event.ctrlKey||event.metaKey||event.altKey||
        isKeyboardEditor(event.target))return;
     const space=event.key===' '||event.code==='Space';
+    // The focused internet Play/Pause control owns its accessible hold gesture.
+    // Other focused controls still use the global space shortcut.
+    if(space&&event.target===el.play&&(state.source==='internet'||keyboardPlayPress))return;
     const left=event.key==='ArrowLeft',right=event.key==='ArrowRight';
     if(!space&&!left&&!right)return;
     event.preventDefault();
@@ -9418,6 +9421,7 @@ html[data-reduce-transparency="true"] .guest-welcome-card{background:var(--surfa
   document.addEventListener('keyup',event=>{
     if(event.isComposing||event.ctrlKey||event.metaKey||event.altKey||
        isKeyboardEditor(event.target))return;
+    if((event.key===' '||event.code==='Space')&&event.target===el.play&&(state.source==='internet'||keyboardPlayPress))return;
     if(event.key===' '||event.code==='Space'||event.key==='ArrowLeft'||event.key==='ArrowRight'){
       event.preventDefault();
       event.stopImmediatePropagation();
