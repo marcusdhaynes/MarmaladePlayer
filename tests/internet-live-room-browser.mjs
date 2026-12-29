@@ -69,4 +69,4 @@ try{
  await Promise.all([host,guest].map(p=>p.waitForFunction(()=>!document.querySelector('#internetVideo>video')?.paused,null,{timeout:4000})));
  assert.equal(await host.evaluate(()=>window.roomCreateCount),1,'No second room on playback resume');
  console.log('PASS actual PeerJS room creation, guest invite, independent decoded URLs, no source tab and synchronized host/guest controls, drift',Math.abs(h.time-g.time));
-}finally{await browser.close();try{signaling.close?.();}catch{}web.close();rmSync(dir,{recursive:true,force:true});}
+}catch(error){console.error(error);process.exitCode=1;}finally{await browser.close();try{signaling.close?.();}catch{}web.close();rmSync(dir,{recursive:true,force:true});process.exit(process.exitCode||0);}
