@@ -24,13 +24,14 @@ try{
  for(const p of [h,g]){
   await p.route('**/*',async r=>{
    const u=r.request().url();
+   if(u===url+'relay-config.json')return r.fulfill({contentType:'application/json',body:JSON.stringify({iceServers:[{urls:'turn:fixture.invalid:3478',username:'fixture',credential:'fixture'}]})});
    if(u.startsWith(url))return r.continue();
    if(u===source){
     const range=r.request().headers().range?.match(/^bytes=(\d+)-(\d*)$/);
     if(range){const start=+range[1],end=Math.min(data.length-1,range[2]?+range[2]:data.length-1);return r.fulfill({status:206,contentType:'video/webm',headers:{'Content-Range':`bytes ${start}-${end}/${data.length}`,'Accept-Ranges':'bytes'},body:data.subarray(start,end+1)});}
     return r.fulfill({contentType:'video/webm',body:data,headers:{'Accept-Ranges':'bytes'}});
    }
-   if(u.includes('peerjs@'))return r.fulfill({contentType:'application/javascript',body:'window.Peer=class {on(){} destroy(){}};'});
+   if(u.includes('peerjs@'))return r.fulfill({contentType:'application/javascript',body:'window.roomCreates=0;window.Peer=class {constructor(id){this.id=id;this.open=false;this.handlers={};window.roomCreates++;setTimeout(()=>{this.open=true;this.handlers.open?.(id);},10);} on(e,fn){this.handlers[e]=fn;} destroy(){this.destroyed=true;this.open=false;}};'});
    return r.abort();
   });
   await p.goto(url,{waitUntil:'domcontentloaded'});
@@ -42,12 +43,14 @@ try{
   assert(a&&b&&Math.abs(a.width-b.width)<1&&Math.abs(a.height-b.height)<1,'Internet control matches adjacent account button: '+JSON.stringify({width,a,b}));
  }
  await h.setViewportSize({width:1280,height:850});
- await h.evaluate(()=>{const s=window.MarmaladeAddonBridge.state;s.peer={open:true};});
  h.once('dialog',d=>d.accept(source));
  await h.locator('#internetSource').click();
  const video='#internetVideo>video';
  await h.waitForFunction(()=>document.querySelector('#internetVideo>video')?.readyState>=2);
- await h.waitForFunction(()=>!document.getElementById('playPause').disabled);
+ await h.waitForFunction(()=>!document.getElementById('playPause').disabled&&window.MarmaladeAddonBridge.state.peer?.open&&!document.getElementById('hostActive').hidden);
+ const inviteCode=await h.evaluate(()=>({code:window.MarmaladeAddonBridge.state.code,link:document.querySelector('#inviteLink').value,creates:window.roomCreates}));
+ assert.match(inviteCode.code,/^[A-Z2-9]{12}$/);assert.equal(inviteCode.creates,1);assert.equal(new URL(inviteCode.link).searchParams.get('room'),inviteCode.code);
+ console.log('PASS supported source automatically registers one existing room and presents its invite URL');
  const stage=await h.locator('#internetVideo').boundingBox();
  assert(stage&&stage.width>100&&stage.height>100);
  await h.mouse.click(stage.x+stage.width/2,stage.y+stage.height/2);
@@ -65,6 +68,7 @@ try{
  for(let i=0;i<5;i++){await sync();await g.waitForTimeout(450);const times=await Promise.all([h,g].map(p=>p.locator(video).evaluate(v=>v.currentTime)));drifts.push(Math.abs(times[0]-times[1]));}
  assert(Math.max(...drifts)<.45,'sustained independent sync: '+JSON.stringify(drifts));
  assert.equal(g.context().pages().length,1,'independent guest needs no source tab');
+ for(const p of [h,g]){await p.waitForFunction(()=>document.querySelector('#broadcastToggle').dataset.internetPlayback==='shared');assert.equal(await p.locator('#broadcastToggle').getAttribute('aria-pressed'),'false');assert.equal(await p.locator('#broadcastToggle').evaluate(b=>getComputedStyle(b).color),'rgb(145, 210, 255)');assert.equal(await p.locator('#internetStopMirror').count(),0);}
  // The app's real host-state and guest-command paths, relayed with a fixed
  // 25 ms one-way delay. Do not call the guest reconcile timer manually.
  for(const page of [h,g]){
@@ -86,7 +90,9 @@ try{
   console.log('PASS shared picture '+action+' via '+(page===h?'host':'guest')+' button in '+max+'ms (25ms simulated one-way relay)');
  }
  await measureControl(h,'pause');
+ await Promise.all([h,g].map(p=>p.waitForFunction(()=>document.querySelector('#broadcastToggle').dataset.internetPlayback==='')));
  await measureControl(g,'play');
+ await Promise.all([h,g].map(p=>p.waitForFunction(()=>document.querySelector('#broadcastToggle').dataset.internetPlayback==='shared')));
  // Stop synthetic auto-relay before exercising the previous independent
  // picture-click fixture, which explicitly forwards the guest command.
  await h.evaluate(()=>window.MarmaladeAddonBridge.state.connections.delete('fixture-guest'));
@@ -105,7 +111,7 @@ try{
  await g.waitForTimeout(4100);
  assert.equal(await g.evaluate(()=>window.externalPopouts),0,'unattached external guest must not open any tab when joining or clicking internet control');
  assert.equal(await g.locator('#internetMirror').count(),0);
- assert.equal(await g.locator('#internetStopMirror').isVisible(),false);
+ assert.equal(await g.locator('#internetStopMirror').count(),0);
  assert.equal(await g.evaluate(()=>window.controlRequests),0,'unattached guest must not poll absent extension');
  assert.match(await g.locator('#internetNotice').textContent(),/Independent playback is unavailable/);
  assert.equal(await g.locator('#playPause').isDisabled(),true);
@@ -261,11 +267,13 @@ try{
    await page.evaluate(()=>{window.failurePopouts=0;window.open=()=>{window.failurePopouts++;return null;};window.postMessage({source:'marmalade-sync-extension',type:'sync-mirror-error',error:'Fixture capture denied'},location.origin);});
    await page.waitForFunction(()=>document.querySelector('#internetNotice').textContent.includes('Fixture capture denied'));
    assert.equal(await page.locator('#internetMirror').count(),0);
-   assert.equal(await page.locator('#internetStopMirror').isVisible(),false);
+   assert.equal(await page.locator('#internetStopMirror').count(),0);
    assert.equal(await page.locator('#internetLocalMirror').count(),0);
    assert.equal(await page.evaluate(()=>window.failurePopouts),0);
  }
  console.log('PASS host and guest attached capture failures retain honest status without retry or popout');
 
+ assert.equal(await h.evaluate(()=>window.roomCreates),1,'source handoffs and changes must reuse one signaled room');
+ assert.equal(await h.evaluate(()=>window.MarmaladeAddonBridge.state.code),inviteCode.code);
  console.log('PASS responsive button parity, real picture click play/pause, independent two-player video clocks and honest unavailable external source',sample,'sustained drift seconds',drifts);
 }finally{await browser.close();server.close();rmSync(dir,{recursive:true,force:true});}

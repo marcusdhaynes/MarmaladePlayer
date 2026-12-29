@@ -331,6 +331,7 @@ body.theater-open{overflow:hidden}
 .stage-quick-actions .quick-broadcast-btn{width:33px;min-width:33px;padding:4px!important;color:#f67d7d!important;border-color:#ad4444b5!important;background:#27151acc!important}
 .stage-quick-actions .quick-broadcast-btn[aria-pressed=true]{color:#8ce5aa!important;border-color:#4ca875d1!important;background:#122b20db!important}
 .stage-quick-actions .quick-broadcast-btn:disabled{opacity:.65!important}
+.stage-quick-actions .quick-broadcast-btn[data-internet-playback=shared],.stage-quick-actions .quick-broadcast-btn[data-internet-playback=local]{color:#91d2ff!important;border-color:#4289d0!important;background:#112a45!important;opacity:1!important}
 .theater-title-info{background:transparent;border:0;color:inherit;padding:0;margin:0;min-width:0;display:flex;align-items:center;text-align:left;cursor:pointer}
 .theater-title-info strong{white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
 .theater-title-info:hover strong,.theater-title-info:focus-visible strong{color:#ffd29e;text-decoration:underline}
@@ -676,7 +677,7 @@ html[data-reduce-transparency="true"] .guest-welcome-card{background:var(--surfa
       <section class="screen-column" aria-label="Video player">
         <div class="stage" id="dropZone" tabindex="0" aria-label="Video theater, tap to reveal controls">
           <video id="player" playsinline preload="metadata"></video>
-          <div id="internetSurface" hidden><div id="internetVideo"></div><div id="internetActions"><button type="button" id="internetStopMirror" hidden>Stop Mirror</button><span id="internetNotice" role="status"></span></div></div>
+          <div id="internetSurface" hidden><div id="internetVideo"></div><div id="internetActions"><span id="internetNotice" role="status"></span></div></div>
           <svg class="adaptive-gamma-definitions" width="0" height="0" aria-hidden="true" focusable="false" xmlns="http://www.w3.org/2000/svg"><defs><filter id="adaptiveBrightnessGamma" color-interpolation-filters="sRGB" x="0" y="0" width="100%" height="100%"><feComponentTransfer><feFuncR id="adaptiveGammaR" type="gamma" amplitude="1" exponent="1" offset="0"/><feFuncG id="adaptiveGammaG" type="gamma" amplitude="1" exponent="1" offset="0"/><feFuncB id="adaptiveGammaB" type="gamma" amplitude="1" exponent="1" offset="0"/></feComponentTransfer></filter></defs></svg>
           <video id="hostMonitor" playsinline preload="metadata" aria-hidden="true" tabindex="-1"></video>
 
@@ -1500,6 +1501,7 @@ html[data-reduce-transparency="true"] .guest-welcome-card{background:var(--surfa
   }
   // A deliberate leave as a guest: drop the room and show the host start page.
   function leaveGuestRoomToStart(reason){
+    if(state.source==='internet')window.MarmaladeInternet?.markStopped();
     clearGuestSession(reason);
     el.joinInput.value='';
     if(state.role==='guest')selectRole('host');
@@ -4458,6 +4460,7 @@ html[data-reduce-transparency="true"] .guest-welcome-card{background:var(--surfa
     // Browsers may synthesize a click when the held control becomes disabled.
     // Ignore that RELEASE click; only a later, deliberate picker press can open it.
     state.stopPickerUntil=performance.now()+900;
+    if(state.source==='internet')window.MarmaladeInternet?.markStopped();
     // Tell guests not to auto-rejoin a room that was intentionally stopped.
     broadcast({type:'playback-stopped'});
     stopHostRecovery();
@@ -4514,7 +4517,14 @@ html[data-reduce-transparency="true"] .guest-welcome-card{background:var(--surfa
   }
 
   function updateBroadcastIndicator(){
-    if(state.source==='internet'){el.broadcastToggle.disabled=true;el.broadcastToggle.setAttribute('aria-pressed','false');el.broadcastToggle.title='Internet Sync · no broadcast required';return;}
+    if(state.source==='internet'){
+      const mode=window.MarmaladeInternet?.playbackIndicator()||'';
+      el.broadcastToggle.dataset.internetPlayback=mode;
+      el.broadcastToggle.disabled=true;el.broadcastToggle.setAttribute('aria-pressed','false');
+      const label=mode==='shared'?'Internet video playing · independent room playback':mode==='local'?'Internet video playing locally · not transmitted to guests':'Internet Sync · not broadcasting';
+      el.broadcastToggle.setAttribute('aria-label',label);el.broadcastToggle.title=label;return;
+    }
+    delete el.broadcastToggle.dataset.internetPlayback;
     const hosted=state.role==='host'&&state.source==='hosted'&&
       state.peer?.open&&state.fileReady;
     const live=state.role==='host'?(!!state.broadcasting||!!hosted):
@@ -8821,7 +8831,7 @@ html[data-reduce-transparency="true"] .guest-welcome-card{background:var(--surfa
     }else{state.autoBufferSuppressed=false;void startBroadcast().finally(updateBroadcastIndicator);}
   });
   el.endRoom.addEventListener('click',()=>{
-    if(state.source==='internet')removeMedia();
+    if(state.source==='internet'){window.MarmaladeInternet?.markStopped();removeMedia();}
     broadcast({type:'playback-stopped'});
     stopHostRecovery();
     clearHostSession();
@@ -8913,15 +8923,15 @@ html[data-reduce-transparency="true"] .guest-welcome-card{background:var(--surfa
   });
   let keyboardPlayPress=false;
   el.play.addEventListener('keydown',event=>{
-    if(event.key!=='Enter')return;
-    // Enter normally clicks on keydown; defer it so a hold cannot pause first.
+    if(event.key!=='Enter'&&event.key!==' ')return;
+    // Defer the native keyboard click so a hold cannot pause first.
     event.preventDefault();
     if(event.repeat||keyboardPlayPress)return;
     keyboardPlayPress=true;
     beginPlayHold();
   });
   el.play.addEventListener('keyup',event=>{
-    if(event.key!=='Enter')return;
+    if(event.key!=='Enter'&&event.key!==' ')return;
     event.preventDefault();
     if(!keyboardPlayPress)return;
     keyboardPlayPress=false;
