@@ -62,7 +62,8 @@ try{
    await room.mouse.move(0,0);
    await room.evaluate(()=>document.querySelector('#dropZone').classList.remove('controls-visible'));
    await button.scrollIntoViewIfNeeded();
-   assert(await button.evaluate(b=>{const r=b.getBoundingClientRect(),hit=document.elementFromPoint(r.x+r.width/2,r.y+r.height/2);return hit===b||b.contains(hit);}), 'A faded internet control remains hit-testable above the playback surface');
+   const hitTest=await button.evaluate(b=>{const r=b.getBoundingClientRect(),hit=document.elementFromPoint(r.x+r.width/2,r.y+r.height/2),parent=b.closest('.theater-controls'),stage=b.closest('#dropZone');return {ok:hit===b||b.contains(hit),hit:hit?.id||hit?.tagName,button:getComputedStyle(b).pointerEvents,parent:getComputedStyle(parent).pointerEvents,stage:stage.className,box:{x:r.x,y:r.y,w:r.width,h:r.height}};});
+   assert(hitTest.ok,'A faded internet control remains hit-testable above the playback surface: '+JSON.stringify(hitTest));
    if(pass===3){await button.focus();await room.keyboard.down(' ');await room.waitForTimeout(700);await room.keyboard.up(' ');}
    else{await button.hover();await room.mouse.down();await room.waitForTimeout(700);await room.mouse.up();}
    await source.waitForFunction(()=>!document.querySelector('#source').muted,null,{timeout:10000});

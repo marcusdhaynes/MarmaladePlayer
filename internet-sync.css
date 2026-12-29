@@ -6,5 +6,5 @@
    targets available even after a visual fade so hover/touch/keyboard can
    reach the controls on the first gesture rather than hit the video surface.
    Fades elsewhere and the embedded provider's own controls are unchanged. */
-#dropZone.internet-active .theater-controls{pointer-events:auto}
-#dropZone.internet-active .theater-controls:hover,#dropZone.internet-active .theater-controls:focus-within{opacity:1;transform:translateY(0)}
+#dropZone.internet-active.has-video:not(.controls-visible):not(.guest-welcome-open):not(.pip-interactive):not(.mini-pip-visible):not(.floating-player) .theater-controls{pointer-events:auto!important}
+#dropZone.internet-active.has-video:not(.guest-welcome-open):not(.pip-interactive):not(.mini-pip-visible):not(.floating-player) .theater-controls:hover,#dropZone.internet-active.has-video:not(.guest-welcome-open):not(.pip-interactive):not(.mini-pip-visible):not(.floating-player) .theater-controls:focus-within{opacity:1!important;transform:translateY(0)}
