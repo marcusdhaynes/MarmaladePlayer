@@ -25,6 +25,12 @@ jobs:
       - run: node scripts/validate-mkv-decoder-assets.mjs
       - run: node desktop/scripts/prepare-web.mjs && node mobile/scripts/prepare-web.mjs
       - run: node --test tests/native-package-assets.test.mjs
+      - name: Qualify current bundled Somniel Login in actual staged shells
+        run: |
+          node --test tests/current-somniel-recovery.test.mjs tests/provider-policy-recovery.test.mjs
+          npm install --no-save --no-package-lock playwright@1.56.1
+          google-chrome --version
+          node tests/current-somniel-recovery-browser.cjs
   browser:
     runs-on: ubuntu-24.04
     strategy:

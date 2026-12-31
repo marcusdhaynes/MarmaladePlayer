@@ -2,8 +2,16 @@
    Local copies remain only as load-failure recovery fallback. */
 import {ownerConsent} from './owner-consent.mjs';
 const _somnielBase='https://marcusdhaynes.github.io/Somniel/somniel-login/v1/';
-const _accountManager=await import(_somnielBase+'account-manager.mjs?load='+Date.now()).catch(()=>import('./account-manager.mjs?v=20261203-compact-account'));
-const _identityModule=await import(_somnielBase+'identity.mjs?load='+Date.now()).catch(()=>import('./somniel-identity.js?v=20261202-v1'));
+const nativeShell=!!window.__TAURI_INTERNALS__||!!window.Capacitor?.isNativePlatform?.()||['android','ios'].includes(window.Capacitor?.getPlatform?.())||['https://localhost','http://localhost','https://tauri.localhost','http://tauri.localhost','tauri://localhost'].includes(location.origin);
+const liveModule=async(name,local,check)=>{
+ if(nativeShell)return import(local);
+ let timer;
+ try{const value=await Promise.race([import(_somnielBase+name+'?load='+Date.now()),new Promise((_,reject)=>{timer=setTimeout(()=>reject(Error('Somniel Login unavailable')),4000)})]);if(!check(value))throw Error('Incompatible Somniel module');return value;}
+ catch{return import(local);}finally{clearTimeout(timer);}
+};
+const [_accountManager,_identityModule]=await Promise.all([
+ liveModule('account-manager.mjs','./account-manager.mjs?v=20261203-compact-account',m=>typeof m.readUsername==='function'),
+ liveModule('identity.mjs','./somniel-identity.js?v=20261231-policy',m=>typeof m.SomnielIdentity==='function')]);
 const {readUsername,normalizeUsername,validUsername}=_accountManager;
 const {SomnielIdentity,PROJECT,PUBLIC_KEY}=_identityModule;
 const bridge=window.MarmaladeAddonBridge,layout=window.MarmaladeSettingsLayout;
@@ -29,13 +37,13 @@ async function start(){
  dialog.addEventListener('close',()=>accountButton.setAttribute('aria-expanded','false'));
  dialog.addEventListener('click',e=>{if(e.target===dialog){const r=dialog.getBoundingClientRect();if(e.clientX<r.left||e.clientX>r.right||e.clientY<r.top||e.clientY>r.bottom)close();}});
  function openFriends(section='friends'){if(!globalUsername)return;close();if(el.settingsPanel.hidden)el.settingsBtn.click();layout.activate('party');if(section==='nickname'){$('mpProfileForm').hidden=false;$('mpHandle').focus();}else if(section==='activity'){$('mpShareActivity').focus();$('mpShareActivity').scrollIntoView({block:'nearest'});}else{selectTab('friends');$('mpFriendsTab').focus();}}
- let panel;
- try{panel=await import('https://marcusdhaynes.github.io/Somniel/somniel-login/v1/panel.mjs?load='+Date.now());const version=String(panel.VERSION||'').split('.').map(Number);if(typeof panel.mountSomnielLogin!=='function'||typeof panel.showSomnielAccount!=='function'||typeof panel.showSomnielSignIn!=='function'||!(version[0]>1||(version[0]===1&&version[1]>=4)))throw Error('Shared account view not available yet');}
- catch{panel=await import('./somniel-login-template.js?v=20261203-compact-account');}
- const consent=await ownerConsent(identity);
+ const panel=await liveModule('panel.mjs','./somniel-login-template.js?v=20261231-panel',m=>{const [major,minor,patch]=String(m?.VERSION||'').split('.').map(Number);return (major>1||(major===1&&(minor>10||(minor===10&&patch>=1))))&&typeof m.mountSomnielLogin==='function'&&typeof m.showSomnielAccount==='function'&&typeof m.showSomnielSignIn==='function';});
+ const consent=nativeShell||panel.RECOVERY_SNAPSHOT?null:await ownerConsent(identity);
  const root=$('mpLoginMount');const mounted=panel.mountSomnielLogin(root,{appName:'Marmaladeum',compact:true,theme:'host',inlineAccount:true,shellagramConsent:consent?{officialOwnerApprovalReady:true,startOfficialOwnerApproval:args=>consent.afterPkce(args)}:null});root.classList.add('mp-reference-login');
  const authStatus=t=>{$('accountInlineStatus').textContent=t;};
- function availability(){panel.applyProviderAvailability(root,providerStatus,busy);for(const id of ['accountLogin','accountSignup','showLogin','showSignup','backToLogin','resendEmail'])$(id).disabled=busy;}
+ function availability(){panel.applyProviderAvailability(root,nativeShell?{}:providerStatus,busy);for(const id of ['accountLogin','accountSignup','showLogin','showSignup','backToLogin','resendEmail'])$(id).disabled=busy;}
+ if(nativeShell){const note=node('p','Use the published Marmaladeum website for official Google or Telegram sign-in. The installed app does not yet have a qualified native authorization return.','mp-muted');note.id='mpNativeLoginAvailability';root.append(note);}
+
  function screen(next){mode=next;const signup=next==='signup',verify=next==='verify';$('authForm').hidden=verify;$('verificationPanel').hidden=!verify;for(const id of ['signupNameRow','signupEmailRow','signupPasswordRow','accountSignup'])$(id).hidden=!signup;$('accountLogin').hidden=signup;for(const id of ['confirmEmail','confirmPassword','signupName'])$(id).required=signup;$('accountPassword').autocomplete=signup?'new-password':'current-password';$('showLogin').setAttribute('aria-pressed',String(next==='login'));$('showSignup').setAttribute('aria-pressed',String(next!=='login'));$('authTitle').textContent=verify?'Verify Your Email':signup?'Create Your Account':'Welcome Back';$('authSubtitle').textContent=verify?'Confirm your email to continue.':signup?'One account for all Somniel apps.':'Sign in with your Somniel account to continue.';$('accountPassword').value='';$('confirmPassword').value='';authStatus(next==='login'?'Signed out.':'');}
  async function authRun(fn){if(busy)return;busy=true;availability();try{await fn();}catch(e){authStatus(e.message||'Authentication failed.');if(user)status(e.message);}finally{busy=false;availability();}}
  const CALLBACK='https://marcusdhaynes.github.io/Somniel/somniel-login/account/';
